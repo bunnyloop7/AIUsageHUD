@@ -1,6 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/aiusage-core", "apps/desktop/src-tauri"]
+members = [
+    "crates/aiusage-core",
+    "crates/aiusage-shell",
+    "crates/aiusage-ffi",
+    "apps/desktop/src-tauri",
+]
 
 [workspace.package]
 version = "0.1.0"

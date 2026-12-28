@@ -1,11 +1,11 @@
-use crate::hub::{Cause, Change, Hub};
-use crate::i18n::Lang;
-use crate::placement::{self, Anchor, Rect, Screen, Side};
 use crate::platform::{self, Accessibility, Material, Signal};
 use crate::settings;
 use crate::tray::Tray;
 use aiusage_core::config::{Invalid, Language, Rejected};
 use aiusage_core::{HudConfig, ProviderId, SnapshotDTO};
+use aiusage_shell::hub::{Cause, Change, Hub};
+use aiusage_shell::i18n::Lang;
+use aiusage_shell::placement::{self, Anchor, Rect, Screen, Side};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};

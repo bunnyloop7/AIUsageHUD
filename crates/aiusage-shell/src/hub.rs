@@ -16,7 +16,7 @@ use std::hash::{BuildHasher, Hasher};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
@@ -30,6 +30,9 @@ pub struct Hub {
     store: Option<Store>,
     cancel: Arc<AtomicBool>,
     running: AtomicUsize,
+    timer: Mutex<Option<JoinHandle<()>>>,
+    closed: AtomicBool,
+    publishing: AtomicUsize,
     publish: Publish,
 }
 
@@ -95,6 +98,14 @@ impl Inner {
             .iter()
             .filter_map(|p| self.snapshots.get(p).cloned())
             .collect()
+    }
+}
+
+struct Busy<'a>(&'a AtomicUsize);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -241,6 +252,9 @@ impl Hub {
             store,
             cancel: Arc::new(AtomicBool::new(false)),
             running: AtomicUsize::new(0),
+            timer: Mutex::new(None),
+            closed: AtomicBool::new(false),
+            publishing: AtomicUsize::new(0),
             publish: Box::new(publish),
         }
     }
@@ -279,9 +293,17 @@ impl Hub {
         self.store.as_ref().map(|s| s.dir().to_path_buf())
     }
 
+    fn emit(&self, snap: Option<&SnapshotDTO>, providers: &[ProviderId], all: &[SnapshotDTO]) {
+        self.publishing.fetch_add(1, Ordering::SeqCst);
+        let _busy = Busy(&self.publishing);
+        if !self.closed.load(Ordering::SeqCst) {
+            (self.publish)(snap, providers, all);
+        }
+    }
+
     pub fn start(self: &Arc<Self>) {
         let hub = Arc::clone(self);
-        let _ = thread::Builder::new()
+        let spawned = thread::Builder::new()
             .name("poll-timer".into())
             .spawn(move || {
                 if hub.fixture.is_some() {
@@ -291,6 +313,9 @@ impl Hub {
                 hub.detect();
                 hub.run();
             });
+        if let Ok(handle) = spawned {
+            *self.timer.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle);
+        }
     }
 
     fn detect(&self) {
@@ -315,7 +340,7 @@ impl Hub {
         }
         let (providers, all) = (inner.providers(), inner.ordered());
         drop(inner);
-        (self.publish)(None, &providers, &all);
+        self.emit(None, &providers, &all);
     }
 
     fn save(&self, inner: &mut Inner) {
@@ -500,7 +525,7 @@ impl Hub {
         let after = inner.config.clone();
         let (providers, all) = (inner.providers(), inner.ordered());
         self.poke(inner);
-        (self.publish)(None, &providers, &all);
+        self.emit(None, &providers, &all);
         Ok(Change { before, after })
     }
 
@@ -516,11 +541,23 @@ impl Hub {
     pub fn shutdown(&self) {
         let mut inner = self.lock();
         inner.stopped = true;
+        self.closed.store(true, Ordering::SeqCst);
         self.cancel.store(true, Ordering::SeqCst);
         self.poke(inner);
+        let timer = self
+            .timer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(timer) = timer {
+            let _ = timer.join();
+        }
         let until = Instant::now() + SHUTDOWN_WAIT;
         while self.running.load(Ordering::SeqCst) > 0 && Instant::now() < until {
             thread::sleep(Duration::from_millis(20));
+        }
+        while self.publishing.load(Ordering::SeqCst) > 0 {
+            thread::sleep(Duration::from_millis(1));
         }
     }
 
@@ -554,7 +591,7 @@ impl Hub {
             inner.snapshots.insert(merged.provider, merged.clone());
             (merged, inner.providers(), inner.ordered())
         };
-        (self.publish)(Some(&merged), &providers, &all);
+        self.emit(Some(&merged), &providers, &all);
     }
 }
 
@@ -566,8 +603,8 @@ mod tests {
     use serde_json::json;
 
     fn fixture() -> Vec<SnapshotDTO> {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../tests/fixtures/hud_snapshots.json");
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/hud_snapshots.json");
         load_fixture(&path)
     }
 
@@ -964,5 +1001,25 @@ mod tests {
         assert_eq!(hub.issue(), Some(SaveIssue::Session));
         hub.shutdown();
         assert!(!store.dir().exists());
+    }
+
+    #[test]
+    fn nothing_is_published_after_shutdown() {
+        let seen = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&seen);
+        let hub = Arc::new(Hub::new(Some(fixture()), None, move |_, _, _| {
+            thread::sleep(Duration::from_millis(2));
+            count.fetch_add(1, Ordering::SeqCst);
+        }));
+        hub.start();
+        hub.shutdown();
+        assert!(hub.timer.lock().unwrap().is_none());
+        assert_eq!(hub.publishing.load(Ordering::SeqCst), 0);
+        let after = seen.load(Ordering::SeqCst);
+        hub.refresh();
+        hub.patch(&patch(json!({"warnAt": 50}))).unwrap();
+        hub.shutdown();
+        assert_eq!(seen.load(Ordering::SeqCst), after);
+        assert_eq!(hub.snapshots().len(), 5);
     }
 }

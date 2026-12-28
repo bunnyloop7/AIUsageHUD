@@ -35,10 +35,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "aiusage-ffi"
+version = "0.1.0"
+dependencies = [
+ "aiusage-core",
+ "aiusage-shell",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "aiusage-shell"
+version = "0.1.0"
+dependencies = [
+ "aiusage-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aiusagehud"
 version = "0.1.0"
 dependencies = [
  "aiusage-core",
+ "aiusage-shell",
  "block2",
  "objc2",
  "objc2-app-kit",

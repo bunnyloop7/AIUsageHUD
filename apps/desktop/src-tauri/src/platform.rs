@@ -1,4 +1,4 @@
-use crate::placement::Rect;
+use aiusage_shell::placement::Rect;
 use tauri::{Monitor, WebviewWindow};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]

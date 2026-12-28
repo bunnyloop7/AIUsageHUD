@@ -1,17 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod donut;
-mod hub;
 mod hud;
-mod i18n;
-mod placement;
 mod platform;
 mod settings;
 mod tray;
 
 use aiusage_core::Store;
-use hub::Hub;
-use i18n::Lang;
+use aiusage_shell::hub::{self, Hub};
+use aiusage_shell::i18n::Lang;
 use platform::Material;
 use std::path::Path;
 use std::sync::Arc;

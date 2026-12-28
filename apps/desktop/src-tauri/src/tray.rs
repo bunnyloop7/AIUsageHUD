@@ -1,8 +1,8 @@
-use crate::donut;
 use crate::hud;
-use crate::i18n::{self, Lang};
 use crate::platform;
 use aiusage_core::{HudConfig, Level, SnapshotDTO};
+use aiusage_shell::donut;
+use aiusage_shell::i18n::{self, Lang};
 use std::sync::{Mutex, PoisonError};
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};

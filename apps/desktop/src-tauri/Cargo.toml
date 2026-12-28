@@ -15,6 +15,7 @@ tauri-build = { version = "2.6", features = [] }
 
 [dependencies]
 aiusage-core = { path = "../../../crates/aiusage-core" }
+aiusage-shell = { path = "../../../crates/aiusage-shell" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2.11", features = ["tray-icon", "macos-private-api"] }

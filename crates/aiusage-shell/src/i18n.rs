@@ -2,7 +2,11 @@ use serde::Serialize;
 use serde_json::Value;
 use std::sync::OnceLock;
 
-const STRINGS: &str = include_str!("../../src/strings.json");
+const STRINGS: &str = include_str!("../../../apps/desktop/src/strings.json");
+
+pub fn raw_strings_json() -> &'static str {
+    STRINGS
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]

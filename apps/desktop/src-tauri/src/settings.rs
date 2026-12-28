@@ -1,10 +1,10 @@
-use crate::hub::{Hub, SaveIssue};
 use crate::hud::{self, Shell};
-use crate::i18n::{self, Lang};
 use crate::platform::{self, Accessibility};
 use aiusage_core::config::Rejected;
 use aiusage_core::headline::tool_name;
 use aiusage_core::{HudConfig, ProviderId, SnapshotDTO};
+use aiusage_shell::hub::{Hub, SaveIssue};
+use aiusage_shell::i18n::{self, Lang};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::sync::Arc;
