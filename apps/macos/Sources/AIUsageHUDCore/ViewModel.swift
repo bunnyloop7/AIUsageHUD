@@ -24,6 +24,8 @@ public struct DataRow: Equatable, Sendable {
     public var urgentAt: Int64?
     public var instead: String?
     public var resetSeenAt: Int64?
+    public var paceExpectedPercent: Double?
+    public var recommendedNext: Bool
     public var stale: Bool
     public var observedAt: Int64?
     public var trouble: String?
@@ -208,6 +210,8 @@ public func buildRows(_ snaps: [Snapshot], _ order: [String], _ mode: Layout = .
                     urgentAt: head.urgentAt,
                     instead: head.instead,
                     resetSeenAt: head.resetSeenAt,
+                    paceExpectedPercent: head.paceExpectedPercent,
+                    recommendedNext: i == 0 && s.isRecommended,
                     stale: s.stale,
                     observedAt: s.observedAt,
                     trouble: s.trouble,
@@ -234,6 +238,36 @@ public func buildRows(_ snaps: [Snapshot], _ order: [String], _ mode: Layout = .
 public func shownPercent(_ used: Double, _ display: DisplayMode) -> Double {
     let clamped = min(100, max(0, used))
     return display == .remaining ? 100 - clamped : clamped
+}
+
+public func shownPaceMark(_ expected: Double?, _ display: DisplayMode) -> Double? {
+    guard let expected, expected.isFinite else { return nil }
+    return shownPercent(expected, display)
+}
+
+public func paceNote(_ lang: Lang, _ expected: Double?, _ display: DisplayMode) -> String {
+    guard let mark = shownPaceMark(expected, display) else { return "" }
+    return text(lang, "ui.pace", text(lang, display == .remaining ? "ui.left" : "ui.used", formatPercent(mark)))
+}
+
+public func syncRecommended(_ snaps: [String: Snapshot], _ all: [Snapshot]) -> [String: Snapshot] {
+    let starred = Set(all.filter(\.isRecommended).map(\.provider))
+    var out = snaps
+    for (key, var snap) in snaps {
+        let on = starred.contains(key)
+        if snap.isRecommended != on {
+            snap.recommendedNext = on
+            out[key] = snap
+        }
+    }
+    return out
+}
+
+public let statusLineFile = "claude-statusline.json"
+
+public func statusLinePath(_ dataDir: String?) -> String {
+    guard let dataDir, !dataDir.isEmpty else { return statusLineFile }
+    return dataDir.hasSuffix("/") ? dataDir + statusLineFile : "\(dataDir)/\(statusLineFile)"
 }
 
 public func toneOf(_ level: Level, _ resetSeenAt: Int64?, _ now: Int64) -> Tone {
@@ -450,10 +484,12 @@ public func rowTitle(_ lang: Lang, _ row: DataRow, _ display: DisplayMode, _ for
     }
     let parts = [
         "\(row.name) \(row.label) \(amount)",
+        row.recommendedNext ? text(lang, "ui.recommended") : "",
         toneWord(lang, tone),
         row.instead.map { text(lang, "ui.instead", $0, row.label) } ?? "",
         reset,
         shows ? outlookNote(lang, row.outlook, row.runsOutAt, row.resetsAt, now, timeZone) : "",
+        paceNote(lang, row.paceExpectedPercent, display),
         row.stale ? text(lang, "ui.updated", age) : "",
         row.stale ? (row.trouble ?? "") : "",
         row.stale ? hintText(lang, row.hint) : "",

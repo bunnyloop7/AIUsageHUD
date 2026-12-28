@@ -1,10 +1,19 @@
 use super::{Ctx, Parsed, contains_any, not_installed, parse_iso_ms, run_failure, spend};
+use crate::activity;
 use crate::model::{ProviderId, SnapshotDTO, Trouble, TroubleSeverity, UsageWindow};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use serde_json::Value;
+use std::fs;
+use std::io::Read;
 use std::time::Duration;
+
+pub const STATUS_LINE_FILE: &str = "claude-statusline.json";
+const STATUS_LINE_CAP: u64 = 256 * 1024;
+const STATUS_LINE_FRESH: i64 = 5 * 60_000;
+const STATUS_LINE_AHEAD: i64 = 60_000;
+const SECONDS_BELOW: f64 = 10_000_000_000.0;
 
 const ARGS: &[&str] = &[
     "-p",
@@ -52,6 +61,11 @@ impl ClaudeUsage {
 
 pub(crate) fn read(ctx: &Ctx) -> SnapshotDTO {
     let provider = ProviderId::Claude;
+    if !ctx.opts.manual
+        && let Some(snap) = from_status_line(ctx)
+    {
+        return snap;
+    }
     let Some(path) = ctx.path else {
         return not_installed(provider, "Claude Code CLI (claude)");
     };
@@ -79,6 +93,70 @@ pub(crate) fn read(ctx: &Ctx) -> SnapshotDTO {
         }
         Parsed::Failed(_) => SnapshotDTO::failed(provider, true, run_failure("claude", &out)),
     }
+}
+
+fn from_status_line(ctx: &Ctx) -> Option<SnapshotDTO> {
+    let file = ctx.opts.claude_status_line_file.as_deref()?;
+    let mtime = activity::file_time(file)?;
+    let mut text = String::new();
+    fs::File::open(file)
+        .ok()?
+        .take(STATUS_LINE_CAP)
+        .read_to_string(&mut text)
+        .ok()?;
+    let (usage, observed_at) = parse_status_line(&text, Some(mtime), ctx.now)?;
+    let mut snap = SnapshotDTO::ok(ProviderId::Claude, observed_at.min(ctx.now));
+    snap.installed = ctx.path.is_some();
+    snap.five_hour = usage.five_hour.map(|w| w.normalized(ctx.now));
+    snap.seven_day = usage.seven_day.map(|w| w.normalized(ctx.now));
+    Some(snap)
+}
+
+fn stamp(value: &Value) -> Option<i64> {
+    if let Some(text) = value.as_str() {
+        return parse_iso_ms(text);
+    }
+    let n = value.as_f64().filter(|n| n.is_finite() && *n > 0.0)?;
+    let ms = if n < SECONDS_BELOW { n * 1000.0 } else { n };
+    Some(ms.round() as i64)
+}
+
+fn pick<'a>(obj: &'a Value, keys: &[&str]) -> Option<&'a Value> {
+    keys.iter().find_map(|k| obj.get(*k))
+}
+
+fn status_window(limits: &Value, key: &str) -> Option<UsageWindow> {
+    let w = limits.get(key)?;
+    let pct = pick(w, &["used_percentage", "usedPercent"])?
+        .as_f64()
+        .filter(|p| p.is_finite() && (0.0..=100.0).contains(p))?;
+    let resets = pick(w, &["resets_at", "resetsAt"]).and_then(stamp);
+    Some(UsageWindow::new(pct, resets))
+}
+
+pub fn parse_status_line(
+    text: &str,
+    mtime_ms: Option<i64>,
+    now: i64,
+) -> Option<(ClaudeUsage, i64)> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    let limits = v.get("rate_limits").filter(|l| l.is_object())?;
+    let observed_at = pick(&v, &["observedAt", "observed_at"])
+        .and_then(stamp)
+        .or(mtime_ms)?;
+    if observed_at > now + STATUS_LINE_AHEAD || now - observed_at > STATUS_LINE_FRESH {
+        return None;
+    }
+    let usage = ClaudeUsage {
+        five_hour: status_window(limits, "five_hour"),
+        seven_day: status_window(limits, "seven_day"),
+        ..ClaudeUsage::default()
+    };
+    let open = |w: &Option<UsageWindow>| {
+        w.as_ref()
+            .is_some_and(|w| w.resets_at.is_none_or(|r| r > now))
+    };
+    (open(&usage.five_hour) || open(&usage.seven_day)).then_some((usage, observed_at))
 }
 
 pub fn is_auth_error(text: &str) -> bool {

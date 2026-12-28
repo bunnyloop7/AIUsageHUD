@@ -375,3 +375,74 @@ private let m: Int64 = 60_000
     #expect(langFor(os: .ko, chosen: .auto) == .ko && langFor(os: .ko, chosen: .en) == .en)
     #expect(Lang.fromLocale("ko-KR") == .ko && Lang.fromLocale("ja-JP") == .en && Lang.fromLocale("") == .en)
 }
+
+@Test func evenPaceMarkFlipsWithTheNumbersShown() {
+    _ = stringsLoaded
+    #expect(shownPaceMark(nil, .used) == nil)
+    #expect(shownPaceMark(.nan, .used) == nil)
+    #expect(shownPaceMark(42.5, .used) == 42.5)
+    #expect(shownPaceMark(42.5, .remaining) == 57.5)
+    #expect(shownPaceMark(0, .remaining) == 100)
+    #expect(shownPaceMark(120, .used) == 100)
+    #expect(paceNote(.ko, 28.6, .used) == "균등 기준 29% 사용")
+    #expect(paceNote(.en, 28.6, .remaining) == "Even pace 71% left")
+    #expect(paceNote(.en, nil, .used) == "")
+    let marks = buildRows(fixture(), order, .dual2Line).compactMap(\.data).map { r in
+        "\(r.label):\(r.paceExpectedPercent.map { String(format: "%g", $0) } ?? "nil")"
+    }
+    #expect(marks == ["7d:28.6", "7d:14.3", "5h:0.3", "7d:14.2", "5h:20", "7d:28.6"])
+    let plain = buildRows([Snapshot(provider: "kiro", headline: head("Kiro", "Ki", 10))], order)[0].data!
+    #expect(plain.paceExpectedPercent == nil)
+    let now = fixture().compactMap(\.observedAt).max()!
+    let claude = buildRows(fixture(), order)[0].data!
+    #expect(rowTitle(.en, claude, .used, .countdown, now).contains("Even pace 29% used"))
+}
+
+@Test func recommendedStarSitsOnTheFirstRowOfOneTool() {
+    _ = stringsLoaded
+    func two(_ provider: String, _ name: String, _ star: Bool) -> Snapshot {
+        let short = String(name.prefix(2))
+        let week = Headline(name: name, short: short, kind: .sevenDay, label: "7d", percent: 20)
+        return Snapshot(provider: provider, headline: head(name, short, 10), rows: [head(name, short, 10), week], recommendedNext: star)
+    }
+    let snaps = [two("claude", "Claude", false), two("codex", "Codex", true)]
+    func stars(_ mode: Layout) -> [String] {
+        buildRows(snaps, order, mode).compactMap(\.data).map { "\($0.name):\($0.cont):\($0.recommendedNext)" }
+    }
+    #expect(stars(.compact1Line) == ["Claude:false:false", "Codex:false:true"])
+    #expect(stars(.dual2Line) == ["Claude:false:false", "Claude:true:false", "Codex:false:true", "Codex:true:false"])
+    #expect(buildRows(fixture(), order).compactMap(\.data).allSatisfy { !$0.recommendedNext })
+    let row = buildRows(snaps, order)[1].data!
+    #expect(rowTitle(.en, row, .used, .countdown, 0).contains(" · Recommended next tool"))
+    #expect(!rowTitle(.en, buildRows(snaps, order)[0].data!, .used, .countdown, 0).contains("Recommended"))
+    #expect(text(.ko, "ui.recommended") == "다음 추천 도구")
+
+    var stale = ["claude": two("claude", "Claude", true), "codex": two("codex", "Codex", false)]
+    stale = syncRecommended(stale, snaps)
+    #expect(stale["claude"]?.isRecommended == false && stale["codex"]?.isRecommended == true)
+    #expect(syncRecommended(stale, []).values.allSatisfy { !$0.isRecommended })
+}
+
+@Test func statusLineCacheSettingIsOptionalAndOffByDefault() throws {
+    _ = stringsLoaded
+    #expect(statusLinePath(nil) == "claude-statusline.json")
+    #expect(statusLinePath("") == "claude-statusline.json")
+    #expect(statusLinePath("/Users/me/Library/Application Support/AIUsageHUD") == "/Users/me/Library/Application Support/AIUsageHUD/claude-statusline.json")
+    #expect(statusLinePath("/data/") == "/data/claude-statusline.json")
+    for lang in Lang.allCases {
+        #expect(text(lang, "settings.claude.statusLine") != "settings.claude.statusLine")
+        #expect(text(lang, "settings.claude.statusLine.note", "X").contains("X"))
+    }
+    let base = """
+    {"providers":[],"layout":"compact1Line","compactWindows":{},"display":"used","resetFormat":"countdown","appearance":"auto",
+     "highContrast":false,"contentProtection":true,"warnAt":75.0,"critAt":90.0,"language":"auto","topOffset":0.0,"cliPaths":{},
+     "pinned":false,"pill":false,"shortcut":null,"positions":{},"lastMonitor":null
+    """
+    let old = try JSONDecoder().decode(Config.self, from: Data((base + "}").utf8))
+    #expect(!old.claudeStatusLine)
+    let on = try JSONDecoder().decode(Config.self, from: Data((base + #","claudeStatusLine":true}"#).utf8))
+    #expect(on.claudeStatusLine)
+    let back = try JSONDecoder().decode(Config.self, from: JSONEncoder().encode(on))
+    #expect(back == on)
+    #expect(!Config().claudeStatusLine)
+}

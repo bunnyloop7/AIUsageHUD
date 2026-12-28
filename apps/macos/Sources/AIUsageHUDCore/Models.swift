@@ -127,6 +127,7 @@ public struct Headline: Codable, Equatable, Sendable {
     public var urgentAt: Int64?
     public var instead: String?
     public var resetSeenAt: Int64?
+    public var paceExpectedPercent: Double?
 
     public init(
         name: String,
@@ -140,7 +141,8 @@ public struct Headline: Codable, Equatable, Sendable {
         runsOutAt: Int64? = nil,
         urgentAt: Int64? = nil,
         instead: String? = nil,
-        resetSeenAt: Int64? = nil
+        resetSeenAt: Int64? = nil,
+        paceExpectedPercent: Double? = nil
     ) {
         self.name = name
         self.short = short
@@ -154,6 +156,7 @@ public struct Headline: Codable, Equatable, Sendable {
         self.urgentAt = urgentAt
         self.instead = instead
         self.resetSeenAt = resetSeenAt
+        self.paceExpectedPercent = paceExpectedPercent
     }
 }
 
@@ -177,6 +180,7 @@ public struct Snapshot: Codable, Equatable, Sendable {
     public var headline: Headline?
     public var rows: [Headline]?
     public var compact: Headline?
+    public var recommendedNext: Bool?
 
     public init(
         provider: String,
@@ -197,7 +201,8 @@ public struct Snapshot: Codable, Equatable, Sendable {
         short: String? = nil,
         headline: Headline? = nil,
         rows: [Headline]? = nil,
-        compact: Headline? = nil
+        compact: Headline? = nil,
+        recommendedNext: Bool? = nil
     ) {
         self.provider = provider
         self.status = status
@@ -218,9 +223,11 @@ public struct Snapshot: Codable, Equatable, Sendable {
         self.headline = headline
         self.rows = rows
         self.compact = compact
+        self.recommendedNext = recommendedNext
     }
 
     public var isLocked: Bool { locked ?? false }
+    public var isRecommended: Bool { recommendedNext ?? false }
 }
 
 public struct ProviderEntry: Codable, Equatable, Sendable {
@@ -264,6 +271,13 @@ public struct Config: Codable, Equatable, Sendable {
     public var shortcut: String?
     public var positions: [String: Offset]
     public var lastMonitor: String?
+    public var claudeStatusLine: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case providers, layout, compactWindows, display, resetFormat, appearance, highContrast, contentProtection
+        case warnAt, critAt, language, topOffset, cliPaths, pinned, pill, shortcut, positions, lastMonitor
+        case claudeStatusLine
+    }
 
     public init(
         providers: [ProviderEntry] = [],
@@ -283,7 +297,8 @@ public struct Config: Codable, Equatable, Sendable {
         pill: Bool = false,
         shortcut: String? = nil,
         positions: [String: Offset] = [:],
-        lastMonitor: String? = nil
+        lastMonitor: String? = nil,
+        claudeStatusLine: Bool = false
     ) {
         self.providers = providers
         self.layout = layout
@@ -303,6 +318,30 @@ public struct Config: Codable, Equatable, Sendable {
         self.shortcut = shortcut
         self.positions = positions
         self.lastMonitor = lastMonitor
+        self.claudeStatusLine = claudeStatusLine
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        providers = try c.decode([ProviderEntry].self, forKey: .providers)
+        layout = try c.decode(Layout.self, forKey: .layout)
+        compactWindows = try c.decode([String: CompactWindow].self, forKey: .compactWindows)
+        display = try c.decode(DisplayMode.self, forKey: .display)
+        resetFormat = try c.decode(ResetFormat.self, forKey: .resetFormat)
+        appearance = try c.decode(Appearance.self, forKey: .appearance)
+        highContrast = try c.decode(Bool.self, forKey: .highContrast)
+        contentProtection = try c.decode(Bool.self, forKey: .contentProtection)
+        warnAt = try c.decode(Double.self, forKey: .warnAt)
+        critAt = try c.decode(Double.self, forKey: .critAt)
+        language = try c.decode(Language.self, forKey: .language)
+        topOffset = try c.decode(Double.self, forKey: .topOffset)
+        cliPaths = try c.decode([String: String].self, forKey: .cliPaths)
+        pinned = try c.decode(Bool.self, forKey: .pinned)
+        pill = try c.decode(Bool.self, forKey: .pill)
+        shortcut = try c.decodeIfPresent(String.self, forKey: .shortcut)
+        positions = try c.decode([String: Offset].self, forKey: .positions)
+        lastMonitor = try c.decodeIfPresent(String.self, forKey: .lastMonitor)
+        claudeStatusLine = try c.decodeIfPresent(Bool.self, forKey: .claudeStatusLine) ?? false
     }
 }
 

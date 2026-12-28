@@ -1,7 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import strings from "./strings.json" with { type: "json" };
-import { invalidText, issueText, missingWindows, moved, shortcutFrom, statusOf, toggled, type KeyPress } from "./settings-model.ts";
+import {
+  invalidText,
+  issueText,
+  missingWindows,
+  moved,
+  shortcutFrom,
+  statusLinePath,
+  statusOf,
+  toggled,
+  type KeyPress,
+} from "./settings-model.ts";
 import type { Headline, ProviderEntry, Snapshot } from "./view.ts";
 
 const list: ProviderEntry[] = [
@@ -102,4 +112,16 @@ test("a limit is marked missing only when the tool reported usage without it", (
     missingWindows({ ...base, provider: "codex", fiveHour: { usedPercent: 1 }, sevenDay: { usedPercent: 2 } }),
     ["monthly"],
   );
+});
+
+test("the statusLine cache path follows the data folder", () => {
+  assert.equal(statusLinePath(null), "claude-statusline.json");
+  assert.equal(statusLinePath(""), "claude-statusline.json");
+  assert.equal(statusLinePath("/Users/me/Library/Application Support/AIUsageHUD"), "/Users/me/Library/Application Support/AIUsageHUD/claude-statusline.json");
+  assert.equal(statusLinePath("/data/"), "/data/claude-statusline.json");
+  assert.equal(statusLinePath("C:\\Users\\me\\AppData\\Roaming\\AIUsageHUD"), "C:\\Users\\me\\AppData\\Roaming\\AIUsageHUD\\claude-statusline.json");
+  for (const lang of ["ko", "en"] as const) {
+    assert.ok(strings[lang]["settings.claude.statusLine"].length > 0);
+    assert.ok(strings[lang]["settings.claude.statusLine.note"].includes("{t}"));
+  }
 });

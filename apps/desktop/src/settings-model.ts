@@ -34,6 +34,14 @@ export interface Status {
 
 type Windows = Pick<Snapshot, "fiveHour" | "sevenDay" | "monthly">;
 
+export const STATUS_LINE_FILE = "claude-statusline.json";
+
+export function statusLinePath(dataDir: string | null): string {
+  if (!dataDir) return STATUS_LINE_FILE;
+  const sep = dataDir.includes("\\") && !dataDir.includes("/") ? "\\" : "/";
+  return dataDir.endsWith(sep) ? `${dataDir}${STATUS_LINE_FILE}` : `${dataDir}${sep}${STATUS_LINE_FILE}`;
+}
+
 export function missingWindows(snap: Snapshot | null): CompactWindow[] {
   if (!snap) return [];
   const slots = snap.slots ?? [];

@@ -33,6 +33,7 @@ pub struct Shell {
     frame: Mutex<Frame>,
     shown: AtomicBool,
     shortcut_error: Mutex<Option<String>>,
+    star: Mutex<Option<ProviderId>>,
 }
 
 impl Shell {
@@ -48,6 +49,7 @@ impl Shell {
             }),
             shown: AtomicBool::new(false),
             shortcut_error: Mutex::new(None),
+            star: Mutex::new(None),
         }
     }
 
@@ -274,15 +276,26 @@ fn signal(app: &AppHandle, s: Signal) {
     }
 }
 
+fn star_moved(last: &mut Option<ProviderId>, all: &[SnapshotDTO]) -> bool {
+    let now = all.iter().find(|s| s.recommended_next).map(|s| s.provider);
+    std::mem::replace(last, now) != now
+}
+
 pub fn publish(
     app: &AppHandle,
     snap: Option<&SnapshotDTO>,
     providers: &[ProviderId],
     all: &[SnapshotDTO],
 ) {
+    let moved = app.try_state::<Shell>().is_some_and(|shell| {
+        star_moved(
+            &mut shell.star.lock().unwrap_or_else(PoisonError::into_inner),
+            all,
+        )
+    });
     let _ = match snap {
-        Some(snap) => app.emit("snapshot", snap),
-        None => app.emit(
+        Some(snap) if !moved => app.emit("snapshot", snap),
+        _ => app.emit(
             "lineup",
             Lineup {
                 providers,
@@ -612,6 +625,30 @@ pub fn drag_end(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_moved_star_resends_the_whole_lineup() {
+        let star = |p: ProviderId, on: bool| SnapshotDTO {
+            recommended_next: on,
+            ..SnapshotDTO::ok(p, 0)
+        };
+        let mut last = None;
+        assert!(!star_moved(&mut last, &[star(ProviderId::Codex, false)]));
+        let codex = [
+            star(ProviderId::Claude, false),
+            star(ProviderId::Codex, true),
+        ];
+        assert!(star_moved(&mut last, &codex));
+        assert!(!star_moved(&mut last, &codex));
+        let claude = [
+            star(ProviderId::Claude, true),
+            star(ProviderId::Codex, false),
+        ];
+        assert!(star_moved(&mut last, &claude));
+        assert_eq!(last, Some(ProviderId::Claude));
+        assert!(star_moved(&mut last, &[star(ProviderId::Claude, false)]));
+        assert_eq!(last, None);
+    }
 
     #[test]
     fn language_setting_overrides_the_system() {

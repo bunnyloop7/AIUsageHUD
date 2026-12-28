@@ -406,6 +406,14 @@ struct SettingsView: View {
                 onCommit: { model.patch(["cliPaths": [id: $0.trimmingCharacters(in: .whitespaces)]]) }
             )
             errorSlot("cliPaths.\(id)")
+            if id == "claude" {
+                check(
+                    "claudeStatusLine",
+                    "settings.claude.statusLine",
+                    store.config.claudeStatusLine,
+                    note: store.t("settings.claude.statusLine.note", statusLinePath(store.dataDir))
+                )
+            }
         }
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))

@@ -69,6 +69,8 @@ pub struct Headline {
     pub instead: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reset_seen_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pace_expected_percent: Option<f64>,
 }
 
 pub fn tool_name(provider: ProviderId) -> &'static str {
@@ -218,10 +220,11 @@ impl Ctx<'_> {
             0.0
         };
         let snap = self.snap;
+        let observed_at = snap.observed_at.unwrap_or(self.now);
         let (mut outlook, mut runs_out_at) = pace::outlook(&Reading {
             kind,
             percent,
-            observed_at: snap.observed_at.unwrap_or(self.now),
+            observed_at,
             resets_at: w.resets_at,
             samples: self
                 .pace
@@ -249,6 +252,7 @@ impl Ctx<'_> {
             reset_seen_at: w
                 .reset_seen_at
                 .filter(|&at| level == Level::Normal && just_reset(Some(at), self.now)),
+            pace_expected_percent: pace::expected_percent(kind, observed_at, w.resets_at),
         }
     }
 
@@ -717,6 +721,43 @@ mod tests {
             (Outlook::Unknown, None)
         );
     }
+    #[test]
+    fn every_line_carries_the_even_pace_mark() {
+        let mut claude = SnapshotDTO::ok(ProviderId::Claude, NOW);
+        claude.five_hour = at(20.0, 4 * HOUR);
+        claude.seven_day = at(30.0, 42 * HOUR);
+        claude.extra_usage = at(50.0, 24 * HOUR);
+        let all = lines(&claude, CompactWindow::Auto);
+        let marks: Vec<_> = all.rows.iter().map(|r| r.pace_expected_percent).collect();
+        assert_eq!(marks, [Some(20.0), Some(75.0)]);
+        let top = all.headline.unwrap();
+        assert_eq!(
+            (top.kind, top.pace_expected_percent),
+            (WindowKind::ExtraUsage, None)
+        );
+        let mut old = SnapshotDTO::ok(ProviderId::Claude, NOW - HOUR);
+        old.five_hour = at(20.0, 4 * HOUR);
+        assert_eq!(
+            lines(&old, CompactWindow::Auto).rows[0].pace_expected_percent,
+            None
+        );
+        old.five_hour = at(20.0, 3 * HOUR);
+        assert_eq!(
+            lines(&old, CompactWindow::Auto).rows[0].pace_expected_percent,
+            Some(20.0)
+        );
+        let mut open = SnapshotDTO::ok(ProviderId::Codex, NOW);
+        open.five_hour = Some(UsageWindow::new(20.0, None));
+        assert_eq!(
+            lines(&open, CompactWindow::Auto).rows[0].pace_expected_percent,
+            None
+        );
+        let json = serde_json::to_value(&lines(&claude, CompactWindow::Auto).rows[0]).unwrap();
+        assert_eq!(json["paceExpectedPercent"], 20.0);
+        let none = serde_json::to_value(&lines(&open, CompactWindow::Auto).rows[0]).unwrap();
+        assert!(none.get("paceExpectedPercent").is_none());
+    }
+
     #[test]
     fn decorate_fills_the_display_fields() {
         let mut snap = SnapshotDTO::failed(

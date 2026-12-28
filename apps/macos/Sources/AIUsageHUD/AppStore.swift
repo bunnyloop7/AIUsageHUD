@@ -85,7 +85,9 @@ final class AppStore: ObservableObject {
     func handle(_ json: String) {
         guard let event = try? JSONDecoder().decode(HubEventPayload.self, from: Data(json.utf8)) else { return }
         if event.kind == "snapshot", let snap = event.snapshot {
-            snapshots[snap.provider] = snap
+            var next = snapshots
+            next[snap.provider] = snap
+            snapshots = syncRecommended(next, event.snapshots)
             if let i = tools.firstIndex(where: { $0.id == snap.provider }) {
                 tools[i].snapshot = snap
             }

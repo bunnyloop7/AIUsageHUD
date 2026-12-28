@@ -82,6 +82,22 @@ fn length(kind: WindowKind, resets_at: i64) -> Option<i64> {
     }
 }
 
+pub fn period(kind: WindowKind, resets_at: i64) -> Option<i64> {
+    match kind {
+        WindowKind::FiveHour => Some(5 * HOUR),
+        _ => length(kind, resets_at),
+    }
+}
+
+pub fn expected_percent(kind: WindowKind, observed_at: i64, resets_at: Option<i64>) -> Option<f64> {
+    let reset = resets_at?;
+    let span = period(kind, reset).filter(|&s| s > 0)?;
+    let elapsed = observed_at - (reset - span);
+    (elapsed > 0 && elapsed < span)
+        .then(|| ((elapsed as f64 / span as f64) * 1000.0).round() / 10.0)
+        .map(|p| p.clamp(0.0, 100.0))
+}
+
 pub fn urgent_at(kind: WindowKind, resets_at: i64, runs_out_at: i64) -> Option<i64> {
     length(kind, resets_at)
         .filter(|&l| l > 0)
@@ -376,6 +392,42 @@ mod tests {
             Some(reset - (reset - utc(2026, 2, 28)) / 10)
         );
         assert_eq!(urgent_at(WindowKind::ExtraUsage, reset, hit), None);
+    }
+
+    #[test]
+    fn the_even_pace_mark_follows_the_time_spent_in_the_period() {
+        let five = WindowKind::FiveHour;
+        assert_eq!(expected_percent(five, T0, Some(T0 + 4 * HOUR)), Some(20.0));
+        assert_eq!(
+            expected_percent(five, T0, Some(T0 + 5 * HOUR - MINUTE)),
+            Some(0.3)
+        );
+        assert_eq!(
+            expected_percent(WindowKind::SevenDay, T0, Some(T0 + SEVEN_DAYS / 4)),
+            Some(75.0)
+        );
+        assert_eq!(
+            expected_percent(WindowKind::ModelWeekly, T0, Some(T0 + 3 * 24 * HOUR)),
+            Some(57.1)
+        );
+        let reset = utc(2026, 3, 31);
+        let start = utc(2026, 2, 28);
+        let half = start + (reset - start) / 2;
+        assert_eq!(
+            expected_percent(WindowKind::Monthly, half, Some(reset)),
+            Some(50.0)
+        );
+        assert_eq!(expected_percent(five, T0, Some(T0 + 5 * HOUR)), None);
+        assert_eq!(expected_percent(five, T0, Some(T0 + 6 * HOUR)), None);
+        assert_eq!(expected_percent(five, T0, Some(T0)), None);
+        assert_eq!(expected_percent(five, T0, Some(T0 - HOUR)), None);
+        assert_eq!(expected_percent(five, T0, None), None);
+        assert_eq!(
+            expected_percent(WindowKind::ExtraUsage, T0, Some(T0 + HOUR)),
+            None
+        );
+        assert_eq!(period(five, T0), Some(5 * HOUR));
+        assert_eq!(period(WindowKind::ExtraUsage, T0), None);
     }
 
     #[test]

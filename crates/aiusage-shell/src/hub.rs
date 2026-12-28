@@ -3,23 +3,25 @@ use aiusage_core::config::{ConfigState, Rejected};
 use aiusage_core::locks::LOCKS_FILE;
 use aiusage_core::pace::PACE_FILE;
 use aiusage_core::poll::SCAN_EVERY;
+use aiusage_core::providers::claude::STATUS_LINE_FILE;
 use aiusage_core::{
     Cache, HudConfig, Outcome, Pace, Poller, ProviderId, QueryOptions, SnapshotDTO, Start, Store,
-    UsageWindow, activity, decorate, discover, load_config, mark_resets, merge_snapshot,
-    persist_locks, query, save_config,
+    UsageWindow, activity, apply_recommendations, decorate, discover, load_config, mark_resets,
+    merge_snapshot, persist_locks, query, save_config,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
+const STATUS_LINE_ENV: &str = "AIUSAGEHUD_CLAUDE_STATUSLINE";
 
 type Publish = Box<dyn Fn(Option<&SnapshotDTO>, &[ProviderId], &[SnapshotDTO]) + Send + Sync>;
 
@@ -94,11 +96,24 @@ impl Inner {
     }
 
     fn ordered(&self) -> Vec<SnapshotDTO> {
-        self.providers()
+        let mut list: Vec<SnapshotDTO> = self
+            .providers()
             .iter()
             .filter_map(|p| self.snapshots.get(p).cloned())
-            .collect()
+            .collect();
+        apply_recommendations(&mut list, self.config.warn_at, now_ms());
+        list
     }
+}
+
+pub fn status_line_file(config: &HudConfig, store: Option<&Store>) -> Option<PathBuf> {
+    if !config.claude_status_line {
+        return None;
+    }
+    std::env::var_os(STATUS_LINE_ENV)
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| store.map(|s| s.path(STATUS_LINE_FILE)))
 }
 
 struct Busy<'a>(&'a AtomicUsize);
@@ -118,6 +133,14 @@ pub fn now_ms() -> i64 {
 fn jitter() -> f64 {
     let bits = RandomState::new().build_hasher().finish();
     (bits % 2001) as f64 / 10_000.0 - 0.1
+}
+
+fn latest_activity(provider: ProviderId, status: Option<&Path>) -> Option<i64> {
+    let seen = activity::latest(provider);
+    match status.filter(|_| provider == ProviderId::Claude) {
+        Some(file) => seen.max(activity::file_time(file)),
+        None => seen,
+    }
 }
 
 fn scan_due(next: i64, now: i64) -> bool {
@@ -368,13 +391,18 @@ impl Hub {
                 if inner.stopped {
                     return;
                 }
-                scan_due(inner.next_scan, now_ms())
-                    .then(|| (inner.providers(), inner.config.cli_paths.clone()))
+                scan_due(inner.next_scan, now_ms()).then(|| {
+                    (
+                        inner.providers(),
+                        inner.config.cli_paths.clone(),
+                        self.status_line(&inner.config),
+                    )
+                })
             };
-            if let Some((providers, paths)) = scan {
-                self.scan(&providers, &paths);
+            if let Some((providers, paths, status)) = scan {
+                self.scan(&providers, &paths, status.as_deref());
             }
-            let (plan, paths, until) = {
+            let (plan, paths, status, until) = {
                 let mut inner = self.lock();
                 inner.dirty = false;
                 let plan = inner.poller.poll(now_ms());
@@ -382,10 +410,15 @@ impl Hub {
                 let until = plan
                     .wake_at
                     .map_or(inner.next_scan, |w| w.min(inner.next_scan));
-                (plan.start, inner.config.cli_paths.clone(), until)
+                (
+                    plan.start,
+                    inner.config.cli_paths.clone(),
+                    self.status_line(&inner.config),
+                    until,
+                )
             };
             for start in plan {
-                self.spawn(start, paths.clone());
+                self.spawn(start, paths.clone(), status.clone());
             }
             let inner = self.lock();
             let wait = Duration::from_millis(until.saturating_sub(now_ms()).max(0) as u64);
@@ -398,10 +431,19 @@ impl Hub {
         }
     }
 
-    fn scan(&self, providers: &[ProviderId], paths: &BTreeMap<ProviderId, std::path::PathBuf>) {
+    fn status_line(&self, config: &HudConfig) -> Option<PathBuf> {
+        status_line_file(config, self.store.as_ref())
+    }
+
+    fn scan(
+        &self,
+        providers: &[ProviderId],
+        paths: &BTreeMap<ProviderId, std::path::PathBuf>,
+        status: Option<&Path>,
+    ) {
         let found: Vec<(ProviderId, i64)> = providers
             .iter()
-            .filter_map(|&p| activity::latest(p).map(|at| (p, at)))
+            .filter_map(|&p| latest_activity(p, status).map(|at| (p, at)))
             .collect();
         let locked: Vec<ProviderId> = {
             let inner = self.lock();
@@ -429,7 +471,12 @@ impl Hub {
         inner.next_scan = now + SCAN_EVERY;
     }
 
-    fn spawn(self: &Arc<Self>, start: Start, paths: BTreeMap<ProviderId, std::path::PathBuf>) {
+    fn spawn(
+        self: &Arc<Self>,
+        start: Start,
+        paths: BTreeMap<ProviderId, std::path::PathBuf>,
+        status: Option<PathBuf>,
+    ) {
         let hub = Arc::clone(self);
         let spawned = thread::Builder::new()
             .name(format!("query-{}", start.provider.as_str()))
@@ -440,6 +487,8 @@ impl Hub {
                     custom_paths: paths,
                     cancel: Some(Arc::clone(&hub.cancel)),
                     timeout: None,
+                    claude_status_line_file: status
+                        .filter(|_| start.provider == ProviderId::Claude),
                 };
                 let fresh = query(start.provider, &opts);
                 hub.finish(start.provider, fresh);
@@ -507,7 +556,13 @@ impl Hub {
             let on = next.is_enabled(p);
             if on != inner.config.is_enabled(p) {
                 inner.poller.set_enabled(p, on && live, now);
-            } else if on && live && next.cli_paths.get(&p) != inner.config.cli_paths.get(&p) {
+            } else if on
+                && live
+                && (next.cli_paths.get(&p) != inner.config.cli_paths.get(&p)
+                    || (p == ProviderId::Claude
+                        && next.claude_status_line
+                        && !inner.config.claude_status_line))
+            {
                 inner.poller.nudge(p, now);
             }
         }
@@ -589,7 +644,11 @@ impl Hub {
                 eprintln!("the {CACHE_FILE} file could not be written: {e}");
             }
             inner.snapshots.insert(merged.provider, merged.clone());
-            (merged, inner.providers(), inner.ordered())
+            let all = inner.ordered();
+            merged.recommended_next = all
+                .iter()
+                .any(|s| s.provider == merged.provider && s.recommended_next);
+            (merged, inner.providers(), all)
         };
         self.emit(Some(&merged), &providers, &all);
     }
@@ -940,6 +999,105 @@ mod tests {
         std::fs::remove_file(store.dir()).unwrap();
         hub.patch(&patch(json!({"highContrast": false}))).unwrap();
         assert_eq!(hub.issue(), None);
+        let _ = std::fs::remove_dir_all(store.dir());
+    }
+
+    #[test]
+    fn only_one_tool_carries_the_star_and_it_moves_with_updates() {
+        type Seen = Vec<(Option<SnapshotDTO>, Vec<SnapshotDTO>)>;
+        let seen: Arc<Mutex<Seen>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let hub = Hub::new(None, None, move |s, _, all| {
+            sink.lock().unwrap().push((s.cloned(), all.to_vec()));
+        });
+        hub.patch(&patch(json!({"providers": [
+            {"id": "claude", "enabled": true},
+            {"id": "codex", "enabled": true}
+        ]})))
+        .unwrap();
+        let (now, hour) = (now_ms(), 3_600_000);
+        let snap = |p: ProviderId, seven: f64| {
+            let mut s = SnapshotDTO::ok(p, now);
+            s.five_hour = Some(UsageWindow::new(10.0, Some(now + 5 * hour)));
+            s.seven_day = Some(UsageWindow::new(seven, Some(now + 168 * hour)));
+            s
+        };
+        let stars = |list: &[SnapshotDTO]| {
+            list.iter()
+                .map(|s| (s.provider, s.recommended_next))
+                .collect::<Vec<_>>()
+        };
+        let last = || seen.lock().unwrap().last().cloned().unwrap();
+        hub.store(snap(ProviderId::Codex, 20.0), true);
+        assert_eq!(stars(&hub.snapshots()), [(ProviderId::Codex, false)]);
+        hub.store(snap(ProviderId::Claude, 60.0), true);
+        let (one, all) = last();
+        assert!(!one.unwrap().recommended_next);
+        assert_eq!(
+            stars(&all),
+            [(ProviderId::Claude, false), (ProviderId::Codex, true)]
+        );
+        assert_eq!(stars(&hub.snapshots()), stars(&all));
+
+        hub.store(snap(ProviderId::Claude, 2.0), true);
+        let (one, all) = last();
+        assert!(one.unwrap().recommended_next);
+        assert_eq!(
+            stars(&all),
+            [(ProviderId::Claude, true), (ProviderId::Codex, false)]
+        );
+
+        hub.store(
+            SnapshotDTO::failed(
+                ProviderId::Claude,
+                true,
+                aiusage_core::Trouble::transient("slow"),
+            ),
+            true,
+        );
+        let (one, all) = last();
+        let one = one.unwrap();
+        assert!(one.stale && !one.recommended_next);
+        assert!(all.iter().all(|s| !s.recommended_next));
+        hub.patch(&patch(json!({"warnAt": 15}))).unwrap();
+        assert!(hub.snapshots().iter().all(|s| !s.recommended_next));
+    }
+
+    #[test]
+    fn the_status_line_file_is_used_only_when_turned_on() {
+        let store = scratch("statusline");
+        let mut config = HudConfig::default();
+        assert_eq!(status_line_file(&config, Some(&store)), None);
+        config.claude_status_line = true;
+        assert_eq!(status_line_file(&config, None), None);
+        assert_eq!(
+            status_line_file(&config, Some(&store)),
+            Some(store.path(STATUS_LINE_FILE))
+        );
+        let custom = store.path("custom.json");
+        unsafe { std::env::set_var(STATUS_LINE_ENV, &custom) };
+        assert_eq!(status_line_file(&config, None), Some(custom.clone()));
+        unsafe { std::env::remove_var(STATUS_LINE_ENV) };
+
+        std::fs::create_dir_all(store.dir()).unwrap();
+        let file = store.path(STATUS_LINE_FILE);
+        let later = now_ms() + 86_400_000;
+        std::fs::File::create(&file)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_millis(later as u64))
+            .unwrap();
+        assert_eq!(
+            latest_activity(ProviderId::Claude, Some(&file)),
+            Some(later)
+        );
+        assert_eq!(
+            latest_activity(ProviderId::Codex, Some(&file)),
+            activity::latest(ProviderId::Codex)
+        );
+        assert_eq!(
+            latest_activity(ProviderId::Claude, None),
+            activity::latest(ProviderId::Claude)
+        );
         let _ = std::fs::remove_dir_all(store.dir());
     }
 

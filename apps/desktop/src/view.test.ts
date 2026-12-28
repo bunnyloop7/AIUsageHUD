@@ -21,7 +21,9 @@ import {
   loginCommand,
   outlookCell,
   outlookNote,
+  paceNote,
   pillItems,
+  shownPaceMark,
   shownPercent,
   spanOf,
   text,
@@ -436,4 +438,43 @@ test("text, bars and icons stay readable over a white or black desktop", () => {
       }
     }
   }
+});
+
+test("the even-pace mark flips with the numbers shown and joins the tooltip", () => {
+  assert.equal(shownPaceMark(null, "used"), null);
+  assert.equal(shownPaceMark(Number.NaN, "used"), null);
+  assert.equal(shownPaceMark(42.5, "used"), 42.5);
+  assert.equal(shownPaceMark(42.5, "remaining"), 57.5);
+  assert.equal(shownPaceMark(0, "remaining"), 100);
+  assert.equal(shownPaceMark(120, "used"), 100);
+  assert.equal(shownPaceMark(-3, "remaining"), 100);
+  assert.equal(paceNote("ko", 28.6, "used"), "균등 기준 29% 사용");
+  assert.equal(paceNote("en", 28.6, "remaining"), "Even pace 71% left");
+  assert.equal(paceNote("en", null, "used"), "");
+  const rows = buildRows(fixture, ORDER, "dual2Line");
+  const marks = rows.flatMap((r) => (r.kind === "data" ? [`${r.label}:${r.paceExpectedPercent}`] : []));
+  assert.deepEqual(marks, ["7d:28.6", "7d:14.3", "5h:0.3", "7d:14.2", "5h:20", "7d:28.6"]);
+  const plain: Snapshot = { provider: "kiro", status: "ok", installed: true, stale: false, headline: head("Kiro", "Ki", 10) };
+  const [row] = buildRows([plain], ORDER);
+  assert.ok(row.kind === "data" && row.paceExpectedPercent === null);
+});
+
+test("the recommended star sits on the first row of one tool and names itself", () => {
+  const two = (provider: string, name: string, star: boolean): Snapshot => ({
+    provider,
+    status: "ok",
+    installed: true,
+    stale: false,
+    headline: head(name, name.slice(0, 2), 10),
+    rows: [head(name, name.slice(0, 2), 10), { ...head(name, name.slice(0, 2), 20), kind: "sevenDay", label: "7d" }],
+    recommendedNext: star,
+  });
+  const snaps = [two("claude", "Claude", false), two("codex", "Codex", true)];
+  const stars = (mode: "compact1Line" | "dual2Line") =>
+    buildRows(snaps, ORDER, mode).map((r) => (r.kind === "data" ? `${r.name}:${r.cont}:${r.recommendedNext}` : ""));
+  assert.deepEqual(stars("compact1Line"), ["Claude:false:false", "Codex:false:true"]);
+  assert.deepEqual(stars("dual2Line"), ["Claude:false:false", "Claude:true:false", "Codex:false:true", "Codex:true:false"]);
+  assert.ok(buildRows(fixture, ORDER).every((r) => r.kind === "note" || r.recommendedNext === false));
+  assert.equal(text("ko", "ui.recommended"), "다음 추천 도구");
+  assert.equal(text("en", "ui.recommended"), "Recommended next tool");
 });

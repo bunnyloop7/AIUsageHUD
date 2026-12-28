@@ -44,6 +44,10 @@ fn main() {
             kiro_lock,
         ),
         ("claude model reply engages the safety lock", claude_lock),
+        (
+            "claude statusLine cache answers without starting the CLI",
+            claude_status_line,
+        ),
         ("codex app-server conversation", codex_app_server),
         (
             "opencode stopped service asks for a manual check",
@@ -410,6 +414,96 @@ fn claude_lock() {
     assert_eq!(retried.status, Status::Ok, "{retried:?}");
     assert!(!is_locked(ProviderId::Claude));
     assert!(retried.five_hour.is_some() && retried.seven_day.is_some());
+}
+
+fn claude_status_line() {
+    let fake = FakeEnv::new("claude", "fake-cli");
+    fake.answer(&fs::read_to_string(fixture("claude_usage_stream.jsonl")).unwrap());
+    let file = fake.dir.join("claude-statusline.json");
+    let now = jiff::Timestamp::now().as_millisecond();
+    let s = now / 1000;
+    let cache = format!(
+        r#"{{"rate_limits":{{"five_hour":{{"used_percentage":12,"resets_at":{}}},"seven_day":{{"used_percentage":34,"resets_at":{}}}}}}}"#,
+        s + 3600,
+        now + 86_400_000
+    );
+    fs::write(&file, &cache).unwrap();
+    let with_file = |manual: bool| {
+        let mut opts = fake_options(ProviderId::Claude, manual);
+        opts.claude_status_line_file = Some(file.clone());
+        opts
+    };
+    let snap = query(ProviderId::Claude, &with_file(false));
+    assert_eq!(snap.status, Status::Ok, "{snap:?}");
+    assert!(snap.installed && !snap.stale && !snap.locked);
+    assert_eq!(
+        snap.five_hour
+            .as_ref()
+            .map(|w| (w.used_percent, w.resets_at)),
+        Some((12.0, Some((s + 3600) * 1000)))
+    );
+    assert_eq!(snap.seven_day.as_ref().map(|w| w.used_percent), Some(34.0));
+    assert!(fake.calls().is_empty());
+
+    let missing_cli = {
+        let mut opts = with_file(false);
+        opts.custom_paths
+            .insert(ProviderId::Claude, fake.dir.join("no-such-claude"));
+        opts
+    };
+    let alone = query(ProviderId::Claude, &missing_cli);
+    assert_eq!(alone.status, Status::Ok, "{alone:?}");
+    assert_eq!(
+        alone.installed,
+        aiusage_core::discover::find(ProviderId::Claude, Some(&fake.dir.join("no-such-claude")))
+            .is_some()
+    );
+    assert!(fake.calls().is_empty());
+
+    let manual = query(ProviderId::Claude, &with_file(true));
+    assert_eq!(manual.status, Status::Ok, "{manual:?}");
+    assert_eq!(fake.calls().len(), 1);
+
+    let mut seen = 1;
+    let stale = jiff::Timestamp::from_millisecond(now - 6 * 60_000).unwrap();
+    for (text, aged) in [
+        (cache.as_str(), true),
+        ("{ broken", false),
+        (r#"{"rate_limits":{}}"#, false),
+        (
+            &*format!(
+                r#"{{"rate_limits":{{"five_hour":{{"used_percentage":12,"resets_at":{}}}}}}}"#,
+                s - 5
+            ),
+            false,
+        ),
+    ] {
+        fs::write(&file, text).unwrap();
+        if aged {
+            fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(
+                    std::time::SystemTime::UNIX_EPOCH
+                        + Duration::from_millis(stale.as_millisecond() as u64),
+                )
+                .unwrap();
+        }
+        let back = query(ProviderId::Claude, &with_file(false));
+        seen += 1;
+        assert_eq!(back.status, Status::Ok, "{text} {back:?}");
+        assert!(!back.locked && !is_locked(ProviderId::Claude));
+        assert_eq!(fake.calls().len(), seen, "{text}");
+    }
+    fs::remove_file(&file).unwrap();
+    let gone = query(ProviderId::Claude, &with_file(false));
+    assert_eq!(gone.status, Status::Ok);
+    assert_eq!(fake.calls().len(), seen + 1);
+    let off = query(ProviderId::Claude, &fake_options(ProviderId::Claude, false));
+    assert_eq!(off.status, Status::Ok);
+    assert_eq!(fake.calls().len(), seen + 2);
+    assert!(!is_locked(ProviderId::Claude));
 }
 
 fn codex_app_server() {

@@ -37,7 +37,14 @@ pub fn latest_in(provider: ProviderId, home: &Path) -> Option<i64> {
     }
 }
 
-fn modified_ms(meta: &fs::Metadata) -> Option<i64> {
+pub fn file_time(path: &Path) -> Option<i64> {
+    fs::metadata(path)
+        .ok()
+        .filter(fs::Metadata::is_file)
+        .and_then(|m| modified_ms(&m))
+}
+
+pub(crate) fn modified_ms(meta: &fs::Metadata) -> Option<i64> {
     let at = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
     i64::try_from(at.as_millis()).ok()
 }
@@ -158,6 +165,11 @@ mod tests {
         );
         assert_eq!(latest_in(ProviderId::Kiro, &home), Some(8_000));
         assert_eq!(latest_in(ProviderId::Opencode, &home), None);
+        let status = home.join("data").join("claude-statusline.json");
+        assert_eq!(file_time(&status), None);
+        touch(status.clone(), 11_000);
+        assert_eq!(file_time(&status), Some(11_000));
+        assert_eq!(file_time(&home.join("data")), None);
         let _ = fs::remove_dir_all(&home);
     }
 

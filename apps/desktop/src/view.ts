@@ -37,6 +37,7 @@ export interface Headline {
   urgentAt?: number;
   instead?: string;
   resetSeenAt?: number;
+  paceExpectedPercent?: number;
 }
 
 export interface Snapshot {
@@ -59,6 +60,7 @@ export interface Snapshot {
   headline?: Headline;
   rows?: Headline[];
   compact?: Headline;
+  recommendedNext?: boolean;
 }
 
 export interface ProviderEntry {
@@ -83,6 +85,7 @@ export interface Config {
   pinned: boolean;
   pill: boolean;
   shortcut: string | null;
+  claudeStatusLine: boolean;
 }
 
 export interface DataRow {
@@ -100,6 +103,8 @@ export interface DataRow {
   urgentAt: number | null;
   instead: string | null;
   resetSeenAt: number | null;
+  paceExpectedPercent: number | null;
+  recommendedNext: boolean;
   stale: boolean;
   observedAt: number | null;
   trouble: string | null;
@@ -191,6 +196,8 @@ export function buildRows(snaps: Snapshot[], order: string[], mode: Layout = "co
           urgentAt: head.urgentAt ?? null,
           instead: head.instead ?? null,
           resetSeenAt: head.resetSeenAt ?? null,
+          paceExpectedPercent: head.paceExpectedPercent ?? null,
+          recommendedNext: i === 0 && s.recommendedNext === true,
           stale: s.stale,
           observedAt: s.observedAt ?? null,
           trouble: s.trouble ?? null,
@@ -216,6 +223,17 @@ export function buildRows(snaps: Snapshot[], order: string[], mode: Layout = "co
 export function shownPercent(used: number, display: DisplayMode): number {
   const clamped = Math.min(100, Math.max(0, used));
   return display === "remaining" ? 100 - clamped : clamped;
+}
+
+export function shownPaceMark(expected: number | null, display: DisplayMode): number | null {
+  if (expected === null || !Number.isFinite(expected)) return null;
+  return shownPercent(expected, display);
+}
+
+export function paceNote(lang: Lang, expected: number | null, display: DisplayMode): string {
+  const mark = shownPaceMark(expected, display);
+  if (mark === null) return "";
+  return text(lang, "ui.pace", text(lang, display === "remaining" ? "ui.left" : "ui.used", formatPercent(mark)));
 }
 
 const MINUTE = 60_000;

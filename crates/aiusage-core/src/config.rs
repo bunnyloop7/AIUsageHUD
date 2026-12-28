@@ -24,7 +24,7 @@ pub const DEFAULT_SHORTCUT: &str = if cfg!(target_os = "macos") {
 };
 const MAX_TOP_OFFSET: f64 = 1000.0;
 const MAX_SHORTCUT: usize = 64;
-const KNOWN: [&str; 20] = [
+const KNOWN: [&str; 21] = [
     "version",
     "providers",
     "layout",
@@ -45,6 +45,7 @@ const KNOWN: [&str; 20] = [
     "shortcut",
     "positions",
     "lastMonitor",
+    "claudeStatusLine",
 ];
 const READ_ONLY: [&str; 4] = ["version", "pill", "positions", "lastMonitor"];
 
@@ -152,6 +153,7 @@ pub struct HudConfig {
     pub shortcut: Option<String>,
     pub positions: BTreeMap<String, Offset>,
     pub last_monitor: Option<String>,
+    pub claude_status_line: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -188,6 +190,7 @@ impl Default for HudConfig {
             shortcut: Some(DEFAULT_SHORTCUT.to_string()),
             positions: BTreeMap::new(),
             last_monitor: None,
+            claude_status_line: false,
             extra: Map::new(),
         }
     }
@@ -308,6 +311,7 @@ impl HudConfig {
                 s.as_ref().is_none_or(|s| !s.is_empty())
             })
             .unwrap_or(d.last_monitor),
+            claude_status_line: field(obj, "claudeStatusLine", any).unwrap_or(d.claude_status_line),
             extra: obj
                 .iter()
                 .filter(|(k, _)| !KNOWN.contains(&k.as_str()))
@@ -331,6 +335,7 @@ impl HudConfig {
                 "highContrast" => parse(value).map(|v| next.high_contrast = v),
                 "contentProtection" => parse(value).map(|v| next.content_protection = v),
                 "pinned" => parse(value).map(|v| next.pinned = v),
+                "claudeStatusLine" => parse(value).map(|v| next.claude_status_line = v),
                 "warnAt" => ranged(value, |v| v > 0.0 && v < 100.0).map(|v| next.warn_at = v),
                 "critAt" => ranged(value, |v| v > 0.0 && v <= 100.0).map(|v| next.crit_at = v),
                 "topOffset" => ranged(value, |v| (0.0..=MAX_TOP_OFFSET).contains(&v))
@@ -627,7 +632,7 @@ mod tests {
     fn defaults_and_round_trip() {
         let d = HudConfig::default();
         assert_eq!((d.warn_at, d.crit_at), (75.0, 90.0));
-        assert!(d.pinned && !d.pill && !d.content_protection);
+        assert!(d.pinned && !d.pill && !d.content_protection && !d.claude_status_line);
         assert_eq!(d.shortcut.as_deref(), Some(DEFAULT_SHORTCUT));
         assert_eq!(
             d.top_offset,
@@ -644,6 +649,7 @@ mod tests {
         assert_eq!(v["compactWindows"].as_object().unwrap().len(), 5);
         assert!(v.get("compactWindow").is_none());
         assert_eq!(v["resetFormat"], "countdown");
+        assert_eq!(v["claudeStatusLine"], false);
         assert_eq!(
             v["providers"][0],
             json!({"id": "claude", "enabled": false, "autoOff": true})
@@ -791,9 +797,11 @@ mod tests {
                 "warnAt": 60,
                 "topOffset": 40,
                 "shortcut": " Ctrl+Shift+K ",
-                "pinned": false
+                "pinned": false,
+                "claudeStatusLine": true
             })))
             .unwrap();
+        assert!(next.claude_status_line && !base.claude_status_line);
         assert_eq!(next.layout, Layout::Dual2Line);
         assert_eq!(
             next.look(ProviderId::Claude).compact,
@@ -828,6 +836,7 @@ mod tests {
                 "critAt": 120,
                 "topOffset": "x",
                 "highContrast": 1,
+                "claudeStatusLine": "yes",
                 "positions": {},
                 "lastMonitor": "m2",
                 "pill": false,
@@ -840,6 +849,7 @@ mod tests {
             errors,
             Rejected::from([
                 ("brandNew".into(), Invalid::Unknown),
+                ("claudeStatusLine".into(), Invalid::Type),
                 ("compactWindow".into(), Invalid::Unknown),
                 ("compactWindows.kiro".into(), Invalid::Type),
                 ("compactWindows.nope".into(), Invalid::Unknown),
@@ -1006,6 +1016,11 @@ mod tests {
             (Layout::Dual2Line, 70.0, 85.0)
         );
         assert!(c.extra.is_empty());
+        assert!(!c.claude_status_line);
+        let on = HudConfig::from_value(&json!({"claudeStatusLine": true}));
+        assert!(on.claude_status_line && on.extra.is_empty());
+        let odd = HudConfig::from_value(&json!({"claudeStatusLine": "on"}));
+        assert!(!odd.claude_status_line && odd.extra.is_empty());
         remove(&store);
     }
 

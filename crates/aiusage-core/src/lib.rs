@@ -8,6 +8,7 @@ pub mod model;
 pub mod pace;
 pub mod poll;
 pub mod providers;
+pub mod recommend;
 pub mod redact;
 pub mod runner;
 pub mod store;
@@ -23,4 +24,5 @@ pub use model::{
 pub use pace::{Outlook, Pace};
 pub use poll::{Outcome, Plan, Poller, Start};
 pub use providers::{QueryOptions, query, query_all};
+pub use recommend::{apply_recommendations, recommend_next};
 pub use store::Store;

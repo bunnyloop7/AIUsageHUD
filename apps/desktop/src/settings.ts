@@ -1,6 +1,16 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { issueText, invalidText, missingWindows, moved, shortcutFrom, statusOf, toggled, type Issue } from "./settings-model.ts";
+import {
+  issueText,
+  invalidText,
+  missingWindows,
+  moved,
+  shortcutFrom,
+  statusLinePath,
+  statusOf,
+  toggled,
+  type Issue,
+} from "./settings-model.ts";
 import { applyAccessibility, applyTheme, type Accessibility } from "./theme.ts";
 import { text, untilNextMinute, type CompactWindow, type Config, type Key, type Lang, type Snapshot } from "./view.ts";
 
@@ -174,6 +184,10 @@ function toolItem(tool: Tool): HTMLElement {
   });
   for (const [value, name] of WINDOWS) win.append(el("option", { value }, t(name)));
   win.addEventListener("change", () => void patch({ compactWindows: { [id]: win.value } }));
+  const extra: Node[] =
+    id === "claude"
+      ? [check("claudeStatusLine", "settings.claude.statusLine", t("settings.claude.statusLine.note", statusLinePath(state?.dataDir ?? null)))]
+      : [];
   return el(
     "li",
     { class: "tool", id: `tool-${id}` },
@@ -198,6 +212,7 @@ function toolItem(tool: Tool): HTMLElement {
     el("label", { for: path.id, class: "sub" }, t("settings.tool.path")),
     path,
     errorSlot(`cliPaths.${id}`),
+    ...extra,
   );
 }
 
@@ -364,6 +379,7 @@ function update(): void {
   setValue("topOffset", c.topOffset);
   setValue("pinned", c.pinned);
   setValue("contentProtection", c.contentProtection);
+  setValue("claudeStatusLine", c.claudeStatusLine);
   const protect = find<HTMLInputElement>("f-contentProtection");
   if (protect) protect.disabled = !s.protectionSupported;
   const autostart = find<HTMLInputElement>("f-autostart");

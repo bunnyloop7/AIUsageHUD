@@ -16,7 +16,9 @@ import {
   liveOutlook,
   outlookCell,
   outlookNote,
+  paceNote,
   pillItems,
+  shownPaceMark,
   shownPercent,
   spanOf,
   text,
@@ -51,7 +53,7 @@ const DRAG_THRESHOLD = 4;
 const LEAVE_DELAY = 150;
 const FILL_MOTION = 200;
 
-const ICONS: Record<Exclude<Tone, "normal"> | "note" | "stale" | "urgent", string[]> = {
+const ICONS: Record<Exclude<Tone, "normal"> | "note" | "stale" | "urgent" | "star", string[]> = {
   warn: ["M5 1.4 9 8.6H1z", "M5 4.2v1.9", "M5 7.3v.05"],
   danger: ["M5 1a4 4 0 1 1 0 8 4 4 0 1 1 0-8", "M5 3v2.4", "M5 7v.05"],
   blocked: ["M2.25 4.75h5.5v4.25h-5.5z", "M3.5 4.75V3.4a1.5 1.5 0 0 1 3 0v1.35"],
@@ -59,6 +61,7 @@ const ICONS: Record<Exclude<Tone, "normal"> | "note" | "stale" | "urgent", strin
   note: ["M5 1a4 4 0 1 1 0 8 4 4 0 1 1 0-8", "M3.6 3.6l2.8 2.8", "M6.4 3.6 3.6 6.4"],
   stale: ["M5 1a4 4 0 1 1 0 8 4 4 0 1 1 0-8", "M5 2.9V5l1.4 1"],
   urgent: ["M5 1.5v4.25", "M5 8.25v.05"],
+  star: ["M5 0.8 6.12 3.86 9.37 3.98 6.81 5.99 7.7 9.12 5 7.3 2.3 9.12 3.19 5.99 0.63 3.98 3.88 3.86z"],
 };
 
 function byId<T extends HTMLElement>(id: string): T {
@@ -163,18 +166,29 @@ function dataRow(row: DataRow, now: number): HTMLElement {
   const fill = span("fill");
   showFill(fill, `${row.provider}:${row.cont ? 1 : 0}`, shown);
   bar.append(fill);
+  const paceAt = shownPaceMark(row.paceExpectedPercent, display);
+  const pace = span("pace");
+  pace.setAttribute("aria-hidden", "true");
+  if (paceAt !== null) {
+    const mark = span("pace-mark");
+    mark.style.setProperty("--pace", `${paceAt}%`);
+    pace.append(mark);
+  }
+  const name = cell("name");
+  if (!row.cont) {
+    if (row.recommendedNext) {
+      name.classList.add("has-star");
+      const star = span("star");
+      star.append(icon("star"));
+      name.append(span("name-text", row.name), star);
+    } else {
+      name.textContent = row.name;
+    }
+  }
   const out = cell("out");
   if (urgent) out.append(icon("urgent"));
   if (shows) out.append(document.createTextNode(outlookCell(lang(), row.outlook, row.runsOutAt, now)));
-  el.append(
-    mark,
-    cell("name", row.cont ? "" : row.name),
-    cell("label", row.label),
-    cell("pct", formatPercent(shown)),
-    cell("time", time),
-    out,
-    bar,
-  );
+  el.append(mark, name, cell("label", row.label), cell("pct", formatPercent(shown)), cell("time", time), out, bar, pace);
   const amount = t(display === "remaining" ? "ui.left" : "ui.used", formatPercent(shown));
   const reset =
     future === null
@@ -184,10 +198,12 @@ function dataRow(row: DataRow, now: number): HTMLElement {
         : t("ui.resets", formatCountdown(future - now));
   const parts = [
     `${row.name} ${row.label} ${amount}`,
+    row.recommendedNext ? t("ui.recommended") : "",
     toneWord(lang(), tone),
     row.instead ? t("ui.instead", row.instead, row.label) : "",
     reset,
     shows ? outlookNote(lang(), row.outlook, row.runsOutAt, row.resetsAt, now) : "",
+    paceNote(lang(), row.paceExpectedPercent, display),
     row.stale ? t("ui.updated", age) : "",
     row.stale && row.trouble ? row.trouble : "",
     row.stale ? hintText(lang(), row.hint) : "",

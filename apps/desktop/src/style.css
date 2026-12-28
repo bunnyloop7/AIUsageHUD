@@ -252,6 +252,34 @@ body {
   color: var(--text-2);
 }
 
+.name.has-star {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.name-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.star {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 10px;
+  height: 10px;
+}
+
+.star svg {
+  width: 10px;
+  height: 10px;
+  fill: currentColor;
+  stroke: none;
+}
+
 .row.data .label {
   color: var(--span);
   font-weight: 600;
@@ -307,6 +335,27 @@ body {
   width: var(--fill, 0%);
   border-radius: 1.5px;
   background: var(--span);
+}
+
+.pace {
+  position: absolute;
+  left: 18px;
+  right: 6px;
+  bottom: 1px;
+  height: 5px;
+  pointer-events: none;
+}
+
+.pace-mark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--pace, 0%);
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: var(--text);
+  box-shadow: 0 0 0 0.5px var(--surface-solid);
 }
 
 .tone-warn .mark,
@@ -487,6 +536,17 @@ body {
 
   .dot {
     background: CanvasText;
+    forced-color-adjust: none;
+  }
+
+  .pace-mark {
+    background: CanvasText;
+    box-shadow: 0 0 0 0.5px Canvas;
+    forced-color-adjust: none;
+  }
+
+  .star svg {
+    fill: CanvasText;
     forced-color-adjust: none;
   }
 

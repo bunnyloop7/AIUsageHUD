@@ -169,6 +169,73 @@ fn claude_scoped_and_extra_usage_report() {
 }
 
 #[test]
+fn claude_status_line_cache() {
+    let now = now();
+    let s = now / 1000;
+    let text = format!(
+        r#"{{"session_id":"x","cwd":"/secret/project","transcript_path":"/secret/t.jsonl","model":{{"display_name":"Opus"}},
+            "rate_limits":{{"five_hour":{{"used_percentage":23.5,"resets_at":{}}},"seven_day":{{"used_percentage":41,"resets_at":{}}}}}}}"#,
+        s + 3600,
+        s + 86_400
+    );
+    let (u, at) = claude::parse_status_line(&text, Some(now - 1_000), now).unwrap();
+    assert_eq!(at, now - 1_000);
+    assert_eq!(
+        u.five_hour,
+        Some(UsageWindow::new(23.5, Some(now + 3_600_000)))
+    );
+    assert_eq!(
+        u.seven_day,
+        Some(UsageWindow::new(41.0, Some(now + 86_400_000)))
+    );
+    assert!(u.model_weekly.is_none() && u.extra_usage.is_none());
+
+    let millis = format!(
+        r#"{{"observedAt":{},"rate_limits":{{"five_hour":{{"usedPercent":5,"resetsAt":{}}}}}}}"#,
+        now - 30_000,
+        now + 60_000
+    );
+    let (u, at) = claude::parse_status_line(&millis, None, now).unwrap();
+    assert_eq!(at, now - 30_000);
+    assert_eq!(u.five_hour, Some(UsageWindow::new(5.0, Some(now + 60_000))));
+    assert!(u.seven_day.is_none());
+    let seconds = format!(
+        r#"{{"observed_at":{},"rate_limits":{{"seven_day":{{"used_percentage":9}}}}}}"#,
+        s - 10
+    );
+    let (u, at) = claude::parse_status_line(&seconds, Some(0), now).unwrap();
+    assert_eq!(at, (s - 10) * 1000);
+    assert_eq!(u.seven_day, Some(UsageWindow::new(9.0, None)));
+
+    let fresh = |text: &str, mtime: Option<i64>| claude::parse_status_line(text, mtime, now);
+    let limits = format!(
+        r#"{{"rate_limits":{{"five_hour":{{"used_percentage":10,"resets_at":{}}}}}}}"#,
+        s + 600
+    );
+    assert!(fresh(&limits, Some(now - 5 * 60_000)).is_some());
+    assert!(fresh(&limits, Some(now - 5 * 60_000 - 1)).is_none());
+    assert!(fresh(&limits, Some(now + 60_000)).is_some());
+    assert!(fresh(&limits, Some(now + 60_001)).is_none());
+    assert!(fresh(&limits, None).is_none());
+    let expired = format!(
+        r#"{{"rate_limits":{{"five_hour":{{"used_percentage":10,"resets_at":{}}}}}}}"#,
+        s - 1
+    );
+    assert!(fresh(&expired, Some(now)).is_none());
+    for bad in [
+        "{ broken",
+        "[]",
+        r#"{"rate_limits":null}"#,
+        r#"{"rate_limits":{}}"#,
+        r#"{"rate_limits":{"five_hour":{"used_percentage":140}}}"#,
+        r#"{"rate_limits":{"five_hour":{"used_percentage":"12"}}}"#,
+        r#"{"usage":{"five_hour":{"used_percentage":12}}}"#,
+    ] {
+        assert!(fresh(bad, Some(now)).is_none(), "{bad}");
+    }
+}
+
+#[test]
 fn claude_model_reply_and_sign_in() {
     let turns = r#"{"type":"result","num_turns":1,"result":"ok","usage":{"input_tokens":0,"output_tokens":0}}"#;
     assert_eq!(claude::parse_stream(turns, now()), Parsed::ModelSuspected);

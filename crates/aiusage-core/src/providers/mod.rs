@@ -24,6 +24,7 @@ pub struct QueryOptions {
     pub timeout: Option<Duration>,
     pub custom_paths: BTreeMap<ProviderId, PathBuf>,
     pub cancel: Option<Arc<AtomicBool>>,
+    pub claude_status_line_file: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

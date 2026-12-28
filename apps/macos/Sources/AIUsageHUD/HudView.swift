@@ -90,7 +90,7 @@ struct Palette {
 }
 
 enum Glyph {
-    case warn, danger, blocked, reset, note, stale, urgent
+    case warn, danger, blocked, reset, note, stale, urgent, star
     case pin, pill, hide, refresh, settings
 
     init(_ tone: Tone) {
@@ -108,6 +108,8 @@ enum Glyph {
         default: return 10
         }
     }
+
+    var filled: Bool { self == .star }
 
     func path() -> Path {
         var p = Path()
@@ -147,6 +149,11 @@ enum Glyph {
         case .urgent:
             line([(5, 1.5), (5, 5.75)])
             line([(5, 8.25), (5, 8.3)])
+        case .star:
+            line([
+                (5, 0.8), (6.12, 3.86), (9.37, 3.98), (6.81, 5.99), (7.7, 9.12),
+                (5, 7.3), (2.3, 9.12), (3.19, 5.99), (0.63, 3.98), (3.88, 3.86),
+            ], close: true)
         case .pin:
             line([(5, 1.75), (9, 1.75), (8.4, 5.35), (10.75, 8), (3.25, 8), (5.6, 5.35)], close: true)
             line([(7, 8), (7, 12.25)])
@@ -183,9 +190,14 @@ struct GlyphView: View {
     let glyph: Glyph
 
     var body: some View {
-        glyph.path()
-            .stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-            .frame(width: glyph.box, height: glyph.box)
+        Group {
+            if glyph.filled {
+                glyph.path().fill()
+            } else {
+                glyph.path().stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+            }
+        }
+        .frame(width: glyph.box, height: glyph.box)
     }
 }
 
@@ -413,7 +425,12 @@ struct DataRowView: View {
                         Circle().frame(width: 6, height: 6)
                     }
                 }.foregroundStyle(markColor),
-                name: Text(row.cont ? "" : row.name).font(HudFont.swiftUI(12, .medium)).foregroundStyle(palette.text).truncationMode(.tail),
+                name: HStack(spacing: 2) {
+                    Text(row.cont ? "" : row.name).font(HudFont.swiftUI(12, .medium)).truncationMode(.tail)
+                    if row.recommendedNext && !row.cont {
+                        GlyphView(glyph: .star).fixedSize()
+                    }
+                }.foregroundStyle(palette.text),
                 label: Text(row.label).font(HudFont.swiftUI(11, .semibold)).foregroundStyle(palette.span(span)),
                 pct: Text(pctText).font(HudFont.swiftUI(13, .semibold)).foregroundStyle(palette.tone(tone) ?? palette.text)
                     .spill(36, cellWidth(pctText, 13, .semibold)),
@@ -436,6 +453,15 @@ struct DataRowView: View {
             .frame(width: barWidth, height: 3)
             .clipShape(RoundedRectangle(cornerRadius: 1.5))
             .offset(x: 18, y: HudGeometry.rowHeight - 5)
+            if let pace = shownPaceMark(row.paceExpectedPercent, config.display) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 1.5).fill(palette.surfaceSolid).frame(width: 3, height: 6)
+                    RoundedRectangle(cornerRadius: 1).fill(palette.text).frame(width: 2, height: 5)
+                }
+                .frame(width: 3, height: 6)
+                .offset(x: 18 + barWidth * pace / 100 - 1.5, y: HudGeometry.rowHeight - 6.5)
+                .allowsHitTesting(false)
+            }
         }
         .monospacedDigit()
         .saturation(row.stale && !store.theme.contrast ? 0.25 : 1)

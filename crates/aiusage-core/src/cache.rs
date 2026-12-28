@@ -28,6 +28,7 @@ fn keepable(snap: &SnapshotDTO) -> Option<SnapshotDTO> {
         headline: None,
         rows: Vec::new(),
         compact: None,
+        recommended_next: false,
         ..snap.clone()
     })
 }
