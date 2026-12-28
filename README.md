@@ -3,8 +3,8 @@
 [한국어](#한국어) · [English](#english)
 
 > [!NOTE]
-> **설계 단계입니다. 아직 내려받아 실행할 수 있는 앱이 없습니다.**
-> **Design phase. There is no downloadable app yet.**
+> **개발 중입니다. 공개 릴리스는 아직 없고, 소스에서 직접 빌드할 수 있습니다.**
+> **In development. There is no public release yet; you can build it from source.**
 
 ## 한국어
 
@@ -18,7 +18,9 @@ Windows 10/11과 macOS 14 이상에서 AI 코딩 도구의 5시간·7일·월간
 - **공식 CLI · 0-토큰 조회**: 비밀번호나 브라우저 쿠키, 비공개 API를 읽지 않고 각 도구의 공식 CLI와 로컬 세션 로그만 사용합니다.
 - **단순 `%` 이상의 판단 정보**: 균등 소진 페이스 마크, 현재 속도 기준 예상 소진 시점(`▲`), 지금 가장 여유가 있는 다음 추천 도구(`★`), 상위 한도(7일/월간) 차단 표시, 임계치 돌파·리셋 복구 알림을 함께 보여 줍니다.
 
-### 지원 예정 도구
+> 페이스 마크·소진 예측·추천 도구·알림은 아직 구현 전(M2)입니다.
+
+### 지원 도구
 
 | 도구 | 조회 방식 | 표시 한도 |
 | --- | --- | --- |
@@ -40,10 +42,22 @@ Windows 10/11과 macOS 14 이상에서 AI 코딩 도구의 5시간·7일·월간
 ### 진행 상황
 
 - [x] Windows·macOS 공용 설계 ([docs/DESIGN.md](docs/DESIGN.md))
-- [ ] M0: 양 OS 비활성 클릭(한글 IME 유지)·기본 위치 캡처·5개 CLI 실측·유휴 메모리/CPU 검증
-- [ ] M1: 핵심 MVP (5개 도구 폴링, 초소형 HUD, 알약 접기, 트레이/메뉴바 최소화, 자유 이동)
+- [x] M0 (Windows): 비활성 클릭(한글 IME 유지)·기본 위치·5개 CLI 실측·유휴 메모리/CPU 검증
+- [ ] M0 (macOS): 실제 Mac에서 같은 항목 검증 (현재 CI 빌드·테스트만 통과)
+- [x] M1: 핵심 MVP (5개 도구 폴링, 초소형 HUD, 알약 접기, 트레이/메뉴바 최소화, 자유 이동, 설정 창, 자동 시작)
 - [ ] M2: 페이스 예측, 다음 추천 도구, 알림, 상세 확장, 진단·로그인 실행
-- [ ] M3: 자동 시작 및 Windows/macOS 패키징
+- [ ] M3: 공개 릴리스와 Homebrew Cask (로컬 설치 파일 생성은 가능)
+
+### 소스에서 빌드
+
+Rust(stable)와 Node.js 24가 필요합니다.
+
+```bash
+npm ci
+npm run build
+```
+
+설치 파일은 `target/release/bundle/`에 생깁니다(Windows `nsis/*-setup.exe`, macOS `dmg/*.dmg`). 코드 서명이 없어 처음 실행할 때 OS가 경고할 수 있습니다.
 
 자세한 아키텍처, 경쟁 프로그램 비교, M0 검증 기준은 [설계 문서](docs/DESIGN.md)에 있습니다.
 
@@ -61,7 +75,9 @@ A compact desktop HUD for Windows 10/11 and macOS 14+ that keeps 5-hour, 7-day, 
 - **Official CLIs only, zero tokens**: Queries each tool's official CLI or local session logs without scraping browser cookies, reading passwords, or calling private endpoints.
 - **Actionable pacing signals**: Includes an even-use pace mark, projected run-out time (`▲`), a recommended next tool based on remaining headroom (`★`), longer-window cap warnings, and threshold/reset alerts.
 
-### Planned tools
+> The pace mark, run-out forecast, next-tool recommendation, and alerts are not implemented yet (M2).
+
+### Supported tools
 
 | Tool | Data source | Windows tracked |
 | --- | --- | --- |
@@ -83,10 +99,22 @@ A compact desktop HUD for Windows 10/11 and macOS 14+ that keeps 5-hour, 7-day, 
 ### Status
 
 - [x] Cross-OS design document ([docs/DESIGN.md](docs/DESIGN.md), Korean)
-- [ ] M0: Non-activating focus/IME check, default offset screenshots, live 5-CLI matrix verification, idle RAM/CPU benchmarks on Windows and macOS
-- [ ] M1: Core MVP (5 providers, compact HUD, pill collapse, tray/menu-bar minimize, drag & per-display positioning)
+- [x] M0 (Windows): Non-activating focus/IME check, default position, live 5-CLI verification, idle RAM/CPU benchmarks
+- [ ] M0 (macOS): The same checks on a real Mac (only CI build and tests pass so far)
+- [x] M1: Core MVP (5 providers, compact HUD, pill collapse, tray/menu-bar minimize, drag & per-display positioning, settings window, autostart)
 - [ ] M2: Pace forecast, next-tool recommendation, alerts, inline details, troubleshooting & sign-in triggers
-- [ ] M3: Autostart and Windows/macOS release packaging
+- [ ] M3: Public release and Homebrew Cask (local installers can already be built)
+
+### Build from source
+
+Requires Rust (stable) and Node.js 24.
+
+```bash
+npm ci
+npm run build
+```
+
+Installers are written to `target/release/bundle/` (Windows `nsis/*-setup.exe`, macOS `dmg/*.dmg`). They are not code-signed, so the OS may warn on first launch.
 
 ## License
 

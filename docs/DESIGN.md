@@ -1,7 +1,7 @@
 # AIUsageHUD 설계 문서
 
 - 작성일: 2026-12-28 (KST)
-- 상태: 설계 완료, M0 검증 착수 전 (코드 및 배포 파일 없음)
+- 상태: M1 구현 완료. Windows는 실화면·설치 검증 통과(§6 실측 결과), macOS는 CI 빌드·테스트만 가능하고 실기 검증 전. 공개 릴리스 없음
 - 대상 플랫폼: **Windows 10/11 (x64 / arm64)** 및 **macOS 14+ (Apple Silicon 우선)** 공용
 - 본 문서는 제품·아키텍처·검증 기준의 단일 설계 문서(SSOT)이며, M0 실측 및 구현 중 변경되는 결정은 이 문서에 반영합니다.
 
@@ -15,7 +15,7 @@
 | 핵심 원칙 | ① 화면 점유 최소화 ② 작업 창 포커스·우측 상단 버튼 비침해 ③ 공식 CLI · 0-토큰 · 무(無)자격증명 스크래핑 ④ Windows·macOS 동일 핵심 경험 |
 | 기술 스택 | **순수 Rust 공통 코어(`crates/aiusage-core`) + Tauri v2 초경량 크로스플랫폼 UI(`apps/desktop`, 프레임워크 없는 Vanilla TS/CSS)** |
 | 코어/UI 경계 | 도메인·CLI 실행·파서·폴러·페이스·추천·알림·캐시는 전부 `aiusage-core`가 소유하고, UI 셸은 직렬화 가능한 `SnapshotDTO` / `HudCommand` / `HudConfig` 계약만 소비 |
-| 상태 저장 | OS 표준 로컬 앱 데이터 경로(`%LOCALAPPDATA%\AIUsageHUD` / `~/Library/Application Support/AIUsageHUD`). 계정·텔레메트리·외부 서버 전송 없음 |
+| 상태 저장 | OS 표준 로컬 앱 데이터 경로(`%LOCALAPPDATA%\com.aiusagehud.desktop` / `~/Library/Application Support/com.aiusagehud.desktop`). 계정·텔레메트리·외부 서버 전송 없음 |
 | 배포 | MIT 오픈소스, GitHub Releases(Windows 설치기/포터블, macOS `.dmg`) + macOS Homebrew Tap Cask. 로컬 CLI 실행이 필요해 macOS App Sandbox 및 Mac App Store 배포는 제외 |
 
 **아키텍처 판정: `조건부 채택`.**
@@ -101,6 +101,7 @@
    - **안전 기본선**: 양 OS 공통으로 **경량 반투명 프로스티드 표면**을 보장 기본선으로 두고, OS 네이티브 글래스/아크릴 소재는 **M0 비활성 10분 유지·성능 실측을 통과한 플랫폼/빌드에서만 기본 승격**합니다(실측 미달 시 즉시 프로스티드 기본선으로 자동 폴백).
    - **macOS 26+**: 네이티브 글래스 머티리얼(`NSGlassEffectView`, 창 모서리 반경 연동) 우선 검증·승격, **macOS 14~15**에서는 `NSVisualEffectView`(`.hudWindow`, `behindWindow` 블렌딩)로 자동 폴백합니다.
    - **Windows 11 22H2+**: 상시 비활성 플로팅 창에서 DWM 시스템 백드롭(Mica 및 Transient Acrylic 모두)이 포커스 부재로 단색 평탄화되는지 M0에서 먼저 실측합니다. 비활성 유지가 확인될 때만 Win11 22H2+ DWM Transient Acrylic을 승격하며, **Windows 10 및 Win11 22H2 미만**은 드래그·리사이즈 지연을 유발하는 구형 `SetWindowCompositionAttribute`를 쓰지 않고 경량 프로스티드 표면으로 고정합니다.
+   - **M0 판정 (2026-12-28)**: Windows 11에서 Acrylic은 HUD가 비활성인 동안 단색 회색으로 평탄화되어 **Windows는 프로스티드로 확정**하고 네이티브 경로를 제거했습니다. macOS도 실기 검증 전까지 프로스티드가 기본이며, `AIUSAGEHUD_MATERIAL=native`일 때만 `.hudWindow` 소재를 씁니다.
    - macOS 투명·네이티브 소재 적용에는 Tauri `transparent: true`와 `macOSPrivateApi: true`가 필요하며, §0에서 Mac App Store 배포를 제외했으므로 배포 정책과 충돌하지 않습니다.
    - **외관·투명도·접근성 상호작용 규칙**: 시스템 외관(Light / Dark / Auto)을 실시간 동기화합니다. M2 불투명도 슬라이더(75~100%, 호버 시 100%)는 **전경 텍스트·아이콘 투명도를 절대 낮추지 않고 배경 틴트 레이어에만 적용**(네이티브 글래스/바이브런시 활성 시 틴트 강도 조절로 제한)하며, OS **`투명도 줄이기(Reduce Transparency)`** 활성 시 즉시 불투명 솔리드 표면으로 전환하고 슬라이더를 비활성화합니다.
 2. **단일 모서리 클리핑 · 동심원 지오메트리 & 스페큘러 헤어라인 보더**:
@@ -138,11 +139,13 @@
 ### 2.3 기본 위치(우측 상단 살짝 아래) · 자유 드래그 · 멀티모니터
 
 - **기본 위치 계산 (논리 DIP / pt 단위)**:
-  - **Windows**: 대상 모니터 작업영역(`rcWork`, 작업표시줄 제외) 기준 `x = rcWork.right - width - 14`, `y = rcWork.top + topOffset` (초기 기본값 **`topOffset = 92 DIP`** — 최대화 창 우측 상단의 `— □ ✕` 타이틀바 ~32 DIP + Chrome/Edge/VS Code 탭·주소창·액션바 ~76~88 DIP 회피).
-  - **macOS**: 대상 화면 `visibleFrame`(메뉴바·노치 제외) 기준 `x = visibleFrame.maxX - width - 14`, `y = visibleFrame.maxY - topOffset - height` (초기 기본값 **`topOffset = 88 pt`** — 타이틀바 + Chrome/VS Code 탭·우측 툴바 회피).
+  - **Windows**: 대상 모니터 작업영역(`rcWork`, 작업표시줄 제외) 기준 `x = rcWork.right - width - 14`, `y = rcWork.top + topOffset` (기본값 **`topOffset = 120 DIP`**, M0 캡처로 92에서 조정 — 최대화 창 우측 상단의 `— □ ✕` 타이틀바 ~32 DIP + Chrome/Edge/VS Code 탭·주소창·액션바 ~76~88 DIP 회피).
+  - **macOS**: 대상 화면 `visibleFrame`(메뉴바·노치 제외) 기준 `x = visibleFrame.maxX - width - 14`, `y = visibleFrame.maxY - topOffset - height` (기본값 **`topOffset = 112 pt`**, 실기 캡처 전 추정값 — 타이틀바 + Chrome/VS Code 탭·우측 툴바 회피).
   - 초기 기본값은 M0에서 양 OS 주요 앱(Chrome/Edge, VS Code, Finder/Explorer) 최대화 캡처로 최종 조정하며, 설정에서 `상단 여백(Top Offset)` 조절 및 **"기본 위치로 복귀 (Reset Position)"** 버튼을 항상 제공합니다.
 - **우측 상단 앵커 고정 리사이즈**:
   - 알약 ↔ 기본 HUD ↔ 인라인 상세 확장으로 높이나 너비가 변할 때 **우측 상단 꼭짓점 좌표를 고정**해 창이 엉뚱한 방향으로 튀지 않게 합니다(특히 좌하단 원점을 쓰는 macOS에서 `origin.x`/`origin.y`를 역산).
+  - **호버 툴바 띠**: 툴바는 패널 바깥 24 DIP 띠에 두고 호버 중에만 창을 넓힙니다. 평소 창 크기는 패널과 같아 뒤 창의 클릭을 막지 않습니다. 아래 공간이 모자라면 위쪽에 표시합니다.
+  - **저장 위치와 표시 위치 분리**: 내용이 늘어 작업영역을 벗어나면 표시 위치만 안으로 옮기고, 줄어들면 사용자가 놓은 자리로 돌아갑니다.
 - **자석 스냅 (Magnetic Edge Snap, M2)**:
   - 자유 드래그 시 현재 모니터 작업영역(`rcWork`/`visibleFrame`) 가장자리와 기본 상단 오프셋 가이드 라인 기준 `12 DIP` 이내로 접근하면 부드럽게 흡착합니다. `Shift` 키를 누른 채 드래그하면 스냅을 일시 해제해 자유 배치할 수 있습니다.
 - **모니터별 영구 위치 기억 및 폴백 키**:
@@ -185,9 +188,11 @@
      - macOS: `NSWorkspace.willSleepNotification` / `didWakeNotification` / `screensDidSleepNotification` / `com.apple.screenIsLocked`.
      - 잠자기·잠금 중에는 백그라운드 폴링을 중단하고, 깨어나거나 잠금이 해제되면 리셋 시각 경과 여부를 확인해 즉시 갱신합니다.
 4. **런타임 데이터 경로, 실패 내성("Never Blank") 및 로컬 연동 계약**:
-   - 캐시(`*-limits.json`), 페이스 이력(`pace.json`), 알림 메모리(`alerts.json`), 로그(선택적 디버그 로그)는 반드시 OS 표준 로컬 앱 데이터 폴더에 저장합니다.
-     - Windows: `%LOCALAPPDATA%\AIUsageHUD\`
-     - macOS: `~/Library/Application Support/AIUsageHUD/`
+   - 설정(`config.json`), 캐시(`cache.json`), 안전 잠금(`locks.json`), 페이스 이력(`pace.json`, M2), 알림 메모리(`alerts.json`, M2)는 반드시 OS 표준 로컬 앱 데이터 폴더의 번들 식별자 폴더에 저장합니다. Windows 설치 폴더(`%LOCALAPPDATA%\AIUsageHUD`)와 분리하며, 제거 프로그램의 "앱 데이터 삭제"가 지우는 폴더와 같습니다.
+   - **안전 잠금**: CLI 응답이 내장 사용량 보고가 아니라 모델 응답처럼 보이면 그 도구의 자동 조회를 멈추고 재시작 뒤에도 유지합니다. 사용자가 설정에서 다시 시도하거나 CLI 실행 파일이 바뀌면 풀립니다. CLI 형식이 바뀐 직후의 첫 1회 모델 호출은 막을 수 없습니다.
+   - **활동 감지**: 세션 파일의 수정 시각만 읽고 내용은 읽지 않습니다. Kiro는 조회할 때마다 자체 세션 파일을 쓰므로 조회 시작부터 종료 5초 뒤까지의 쓰기는 활동으로 보지 않습니다.
+     - Windows: `%LOCALAPPDATA%\com.aiusagehud.desktop\`
+     - macOS: `~/Library/Application Support/com.aiusagehud.desktop/`
    - JSON 저장은 임시 파일 작성 후 원자적 `rename`으로 교체합니다.
    - **실패 시 마지막 정상값 유지("Never Blank")**: 백그라운드 CLI 조회가 네트워크 오류·타임아웃·임시 오류로 실패하더라도 직전 정상 스냅샷을 지우지 않고 보존하며 `stale: true`와 직전 관측 시각(`observedAt`)을 유지합니다. UI는 해당 행의 채도를 미세 저하하고 경과 시각(예: `12m 전`)을 표시해 빈 화면이나 깜빡임을 방지합니다.
    - *M2 로컬 읽기 전용 `snapshot.json`*: **폴링으로 스냅샷이 실제 갱신될 때만**(유휴 시 쓰기 0회) 버전(`schemaVersion`, 하위 호환 필드 추가만 허용·삭제/타입 변경 시 메이저 상승)이 명시된 읽기 전용 `snapshot.json`을 앱 데이터 폴더에 원자적으로 기록합니다. Windows에서 외부 리더가 `FILE_SHARE_DELETE` 없이 파일을 열어 `MoveFileEx(REPLACE_EXISTING)` 공유 위반이 발생할 경우 짧은 백오프 재시도(최대 3회: 25/50/100ms) 후 실패하면 HUD 동작을 막지 않고 다음 갱신 주기로 조용히 건너뜁니다. 파일에는 시크릿·토큰·로컬 사용자 경로를 일절 배제해 로컬 스크립트·터미널 상태바가 별도 서버나 중복 CLI 실행 없이 안전하게 읽을 수 있게 합니다.
@@ -270,29 +275,40 @@ AIUsageHUD/
 | 검증 영역 | 측정 시나리오 | 통과 기준 (Pass) | 실패 시 조치 |
 | --- | --- | --- | --- |
 | **1. 포커스 비침해 · 한글 IME · 비활성 호버** | Windows(메모장·VS Code) 및 macOS(VS Code·메모)에서 **한글 IME 조합 중** HUD 마우스 호버(상단 툴바 노출/해제), 핀/접기/새로고침 클릭 및 HUD 드래그 | 원 앱의 활성 상태·캐럿·한글 조합 문자열이 끊기지 않고, 비활성 상태에서도 호버 툴바가 정상 노출·해제됨 (Tauri `focusable(false)` 우선 측정 → 미흡 시 OS 훅/`NSTrackingArea` 브리지 적용 후 재측정) | WebView2/WKWebView 자식 뷰가 포커스 탈취 또는 호버 불능으로 우회 불가 시 UI 셸을 OS 네이티브로 전환 |
-| **2. 유휴 메모리 & CPU (네이티브 소재·동적 아이콘 포함)** | 네이티브 머티리얼 활성(또는 프로스티드 기본선) 상태의 HUD 1창 + 동적 트레이/메뉴바 아이콘(변경 시만 갱신) + `snapshot.json` 기록 조건으로 **유휴 10분 후 / 유휴 1시간 후** 측정 (Windows: PowerShell/Process Explorer로 `AIUsageHUD.exe` + 모든 자식 `msedgewebview2.exe` Private Working Set 합계; macOS: `footprint`로 `AIUsageHUD` + WebContent/Networking/GPU `phys_footprint` 합계; OS 컴포지터 `DWM`/`WindowServer` 자체 메모리는 별도) | 합계 메모리 **≤ 90 MB**, 1시간 평균 유휴 CPU **< 1%**, 설정 창 닫은 뒤 메모리 회수 확인 | 90 MB 초과가 소재/WebView 구조적 한계로 확인되면 경량 프로스티드 기본선으로 강등 후 재측정 → 미달 시 UI 셸만 OS 네이티브로 전환 |
+| **2. 유휴 메모리 & CPU (네이티브 소재·동적 아이콘 포함)** | 네이티브 머티리얼 활성(또는 프로스티드 기본선) 상태의 HUD 1창 + 동적 트레이/메뉴바 아이콘(변경 시만 갱신) + `snapshot.json` 기록 조건으로 **유휴 10분 후 / 유휴 1시간 후** 측정 (Windows: PowerShell/Process Explorer로 `AIUsageHUD.exe` + 모든 자식 `msedgewebview2.exe` Private Working Set 합계; macOS: `footprint`로 `AIUsageHUD` + WebContent/Networking/GPU `phys_footprint` 합계; OS 컴포지터 `DWM`/`WindowServer` 자체 메모리는 별도) | 합계 메모리 **≤ 90 MB**, 유휴 CPU **< 1%**(PC 전체 코어 기준, 코어 1개 기준 수치 병기), 설정 창 닫은 뒤 메모리 회수 확인 | 90 MB 초과가 소재/WebView 구조적 한계로 확인되면 경량 프로스티드 기본선으로 강등 후 재측정 → 미달 시 UI 셸만 OS 네이티브로 전환 |
 | **3. 기본 위치 & 멀티모니터** | 노치 맥북 내장 Retina + 외장 모니터, Windows 기본/고DPI(125~150%)에서 Chrome/Edge·VS Code·Finder/Explorer 최대화 화면에 HUD 띄우고 캡처 | 최대화 창 우측 상단 버튼(`— □ ✕`, 툴바/탭)과 겹침 없음, 알약↔펼침 시 우측 상단 앵커 이동 0px, 모니터 분리/재연결 시 화면 밖 유실 없음 | OS별 기본 `topOffset` 상수 보정 후 재캡처 |
 | **4. 5개 CLI × 양 OS 실행** | Windows·macOS에서 5개 CLI 실제 조회 + 인위적 짧은 타임아웃 유발 테스트 | 설치된 CLI 0-토큰 파싱 성공, Windows 콘솔 깜빡임 0회, 타임아웃 후 잔여 자식 프로세스 0개, 64 KB 초과 출력에서 교착 없음 | 프로바이더별 탐색 경로·종료 로직 수정 |
 | **5. 네이티브 미감 · 비활성 소재 유지 · 접근성 · 캡처 제외** | 양 OS(Win11 22H2+ / Win10 폴백 / macOS 14~15 / 가능 시 macOS 26+)에서 **비활성 상태로 10분 이상 유지**하며 소재 평탄화·모서리 이중 클리핑 확인, Light/Dark·`투명도 줄이기`/`대비 증가`/`동작 줄이기` 전환, `tabular-nums` 정렬 확인, `set_content_protection(true)` ON 후 OS 스크린샷·OBS·브라우저 Meet·Zoom/Teams 각각 캡처 테스트 | 비활성 10분 후에도 채택 소재 유지(평탄화 시 프로스티드 기본선 확정), 이중 클리핑/그림자 잘림 0건, 접근성 토글 시 솔리드/고대비(WCAG AA 4.5:1)/크로스페이드 즉시 반영, 수치 갱신 수평 지터 0px, 캡처 도구별 best-effort 제외 결과 문서화 | 네이티브 소재 미달 OS/빌드는 경량 프로스티드 기본선으로 고정(또는 UI 셸 네이티브 전환); 캡처 도구별 무시 케이스는 설정 툴팁에 명시 |
 
-### M1: 핵심 MVP (`v0.1.0-alpha`)
+#### 실측 결과 (2026-12-28, Windows 11, 배율 100%)
+
+| 영역 | Windows | macOS |
+| --- | --- | --- |
+| 1. 포커스·한글 IME·호버 | 통과: 조합 중 호버·클릭·드래그에도 포커스와 조합 유지 | 미검증(실기 필요) |
+| 2. 유휴 메모리·CPU | M0 빌드 10분 81.9 MB, 1시간 39.6 MB. CPU 전체 0.08~0.10%(코어 1개 기준 0.92~1.17%). M1 빌드 10분 95.7 MB, CPU 전체 0.222%(코어 1개 기준 2.661%)로 **메모리 기준 초과, 원인 확인 필요** | 미검증 |
+| 3. 기본 위치·멀티모니터 | 통과: 앵커 이동 0px, 두 번째 모니터 이동, 재시작 위치 복원. 고DPI 실화면은 미검증(계산 테스트만) | 미검증 |
+| 4. 5개 CLI | 통과: 5개 모두 조회. 강제 타임아웃 후 잔여 프로세스 0개(Claude·Codex·Antigravity·OpenCode, Kiro는 미확인) | CI 단위 테스트만 |
+| 5. 소재·접근성·캡처 제외 | 프로스티드 확정, 라이트·다크·고대비 확인, `WDA_EXCLUDEFROMCAPTURE` 적용 확인. OBS·화상회의 앱은 미검증 | 미검증 |
+
+절전·잠금은 Windows 메시지를 모의로 보내 조회 중단과 재개를 확인했으며, 실제 절전 복귀는 미검증입니다. 설치·실행 중 재설치·제거는 Windows에서 통과했습니다.
+
+### M1: 핵심 MVP (`v0.1.0-alpha`) — 구현 완료
 
 - `crates/aiusage-core`: 5개 프로바이더 파서·폴러·최초 설치 CLI 자동 감지·실패 시 마지막 정상값 유지("Never Blank") 및 3등급 오류 분류·골든 픽스처 `cargo test` 통과
 - 애플형 네이티브 UI 시스템(경량 프로스티드 기본선 + M0 통과 OS/빌드에서 macOS Liquid Glass/Vibrancy·Windows 11 Transient Acrylic 승격, 단일 클리핑 동심원 곡률, 헤어라인 보더, Light/Dark 자동 동기화, `tabular-nums`, 모노크롬 SVG 아이콘, 색각·고대비·투명도 줄이기·동작 줄이기 폴백, Idle Zero-Chrome 호버 툴바 및 스프링 전환)
 - 초소형 HUD(기본 1줄/도구 + 2줄/도구 전환, 도구 순서 변경·숨김), 핀 토글(기본 항상 위), 알약 접기(최고 사용률 1~2개 자동 선정), 2단 최소화 및 동적 메뉴바/트레이 요약·빠른 메뉴, 화면 공유·캡처 제외 프라이버시 토글(best-effort, 기본 OFF), 자유 드래그·모니터별 위치 저장·기본 위치 복귀, 단일 인스턴스, 한/영(KO/EN) UI
-- 양 OS 실빌드 실행 및 핵심 흐름 확인
+- 양 OS 실빌드 실행 및 핵심 흐름 확인 (Windows 완료, macOS 실기 남음)
+- 실사용을 위해 앞당겨 구현: 설정 창, 전역 단축키 변경, 절전·잠금 폴링 일시중지, 커스텀 CLI 경로(이상 M2), 자동 시작, 앱 아이콘, 크로스OS CI, 로컬 NSIS 설치 파일·포터블 zip·ad-hoc 서명 dmg(이상 M3)
 
 ### M2: 인텔리전스 & UX 완성 (`v0.1.0-beta`)
 
 - 균등 소진 페이스 마크, 소진 예측(`▲`), 인라인 소진 속도 미니 SVG 스파크라인 및 페이스 편차 배지, 다음 추천 도구(`★`), 상위 한도 차단(`blockedBy`), 엣지 알림(임계치/리셋) 및 옵트인 OS 네이티브 알림(방해금지 존중·조용한 시간·실패 시 배지 폴백; 설치형/포터블·ad-hoc 배포별 검증 포함)
 - 인라인 상세 확장, Antigravity 모델 그룹 선택, 1클릭 `claude auth login` 및 진단 명령 복사, 1클릭 텍스트 요약 복사(`format_summary` + 셸 클립보드)
-- 자석 스냅(`12 DIP`, `Shift` 일시 해제), 알약 추천(`★`) 1 + 최고 1 규칙 확장 및 수동 고정 도구 지정, 배경 틴트 불투명도 조절(전경 비침해), 전역 단축키 커스터마이징, 절전/잠금 폴링 일시중지, 커스텀 CLI 경로 설정
+- 자석 스냅(`12 DIP`, `Shift` 일시 해제), 알약 추천(`★`) 1 + 최고 1 규칙 확장 및 수동 고정 도구 지정, 배경 틴트 불투명도 조절(전경 비침해)
 - 로컬 읽기 전용 `snapshot.json` 공개 스키마(`schemaVersion` 하위 호환 규칙·Windows 공유 위반 백오프 재시도·시크릿/경로 제외) 및 선택적 외부 Stream Deck 캐시 읽기 연동(옵트인·스키마 검증·자동 폴백)
 
 ### M3: 패키징 및 공개 릴리스 (`v0.1.0`)
 
-- 로그인 시 자동 시작(`tauri-plugin-autostart`), 앱 아이콘 및 트레이/메뉴바 아이콘
-- GitHub Actions 크로스OS CI(Rust `cargo test`/`clippy`, TS 타입체크, Windows + macOS 빌드)
 - 릴리스 승인 후 GitHub Releases (`.exe`/`.msi`/`.zip`, `.dmg`/`.sha256`) 및 `bunnyloop7/homebrew-tap` Cask 배포
 
 ---
@@ -303,3 +319,4 @@ AIUsageHUD/
 | --- | --- |
 | 2026-12-28 | 초기 크로스OS 설계 문서 작성 (`v0.1.0` 기준선: Rust 코어 + Tauri v2, 5개 공식 CLI 0-토큰, M0~M3 로드맵) |
 | 2026-12-28 | 애플형 네이티브 UI 디자인 시스템(OS 적응형 머티리얼·동심원 곡률·헤어라인 보더·네이티브 글꼴/`tabular-nums`·모노크롬 SVG·접근성 폴백·Zero-Chrome 호버 및 스프링 모션), 화면 공유·캡처 제외 프라이버시 토글, 실패 시 마지막 정상값 유지("Never Blank") 및 3등급 오류 분류, 최초 실행 CLI 자동 감지·알약 규칙·자석 스냅·동적 메뉴바/트레이 요약, M2 인라인 소진 속도 스파크라인·페이스 편차·옵트인 OS 알림·요약 복사·로컬 `snapshot.json` 계약 반영 및 M0 검증 기준 5축으로 보강 |
+| 2026-12-28 | M0 Windows 실측 결과와 M1 구현 상태 반영: Windows 프로스티드 확정, 기본 상단 여백 120/112, 호버 툴바를 패널 바깥 띠로 이동, 데이터 폴더를 번들 식별자 폴더로 분리, 안전 잠금·자기 조회 활동 제외 규칙, 유휴 CPU 기준 명시, 설정 창·자동 시작·설치본을 M1로 앞당김 |
