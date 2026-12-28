@@ -1,7 +1,7 @@
 # AIUsageHUD 설계 문서
 
 - 작성일: 2026-12-28 (KST)
-- 상태: M1 구현 완료. Windows 실화면·설치 검증 통과, macOS 1차 실기 검증 완료(§6 실측 결과; 항목 #3 클릭 시 한글 IME 이탈 미해결·#18 장시간 측정 보류). 공개 릴리스 없음
+- 상태: M1 구현 완료. Windows 실화면·설치 검증 통과, macOS 네이티브 `NSPanel` 셸 전환 및 실기 검증 통과(§6 실측 결과; 실제 절전·잠금 복귀, 메뉴바 직접 클릭, 10분·1시간 장시간 대기는 미실행). 공개 릴리스 없음
 - 대상 플랫폼: **Windows 10/11 (x64 / arm64)** 및 **macOS 14+ (Apple Silicon 우선)** 공용
 - 본 문서는 제품·아키텍처·검증 기준의 단일 설계 문서(SSOT)이며, M0 실측 및 구현 중 변경되는 결정은 이 문서에 반영합니다.
 
@@ -13,15 +13,13 @@
 | --- | --- |
 | 제품 | Windows와 macOS에서 5개 AI 코딩 도구(`Claude Code`, `Codex`, `Antigravity`, `Kiro`, `OpenCode Go`)의 사용량·리셋·소진 페이스를 초소형 항상-위(Always-on-Top) HUD로 상시 확인하는 데스크톱 유틸리티 |
 | 핵심 원칙 | ① 화면 점유 최소화 ② 작업 창 포커스·우측 상단 버튼 비침해 ③ 공식 CLI · 0-토큰 · 무(無)자격증명 스크래핑 ④ Windows·macOS 동일 핵심 경험 |
-| 기술 스택 | **순수 Rust 공통 코어(`crates/aiusage-core`) + Tauri v2 초경량 크로스플랫폼 UI(`apps/desktop`, 프레임워크 없는 Vanilla TS/CSS)** |
+| 기술 스택 | **순수 Rust 공통 코어(`crates/aiusage-core`, `crates/aiusage-shell`) + Windows Tauri v2(`apps/desktop`, Vanilla TS/CSS) + macOS 네이티브 AppKit/SwiftUI `NSPanel`(`apps/macos`, C-ABI `crates/aiusage-ffi`)** |
 | 코어/UI 경계 | 도메인·CLI 실행·파서·폴러·페이스·추천·알림·캐시는 전부 `aiusage-core`가 소유하고, UI 셸은 직렬화 가능한 `SnapshotDTO` / `HudCommand` / `HudConfig` 계약만 소비 |
 | 상태 저장 | OS 표준 로컬 앱 데이터 경로(`%LOCALAPPDATA%\com.aiusagehud.desktop` / `~/Library/Application Support/com.aiusagehud.desktop`). 계정·텔레메트리·외부 서버 전송 없음 |
 | 배포 | MIT 오픈소스, GitHub Releases(Windows 설치기/포터블, macOS `.dmg`) + macOS Homebrew Tap Cask. 로컬 CLI 실행이 필요해 macOS App Sandbox 및 Mac App Store 배포는 제외 |
 
-**아키텍처 판정: `조건부 채택`.**
-- **채택 이유**: Windows와 macOS 양쪽에서 단일 UI 코드베이스로 초소형 HUD와 한/영 타이포그래피를 일관되게 유지하면서, OS 민감 영역(프로세스 트리 종료, 무콘솔 실행, 전원/잠금 감지, 파싱, 페이스 계산)은 순수 Rust 코어 하나로 통일할 수 있습니다. Electron(150~300 MB RAM)보다 훨씬 가볍고, 처음부터 Win32/WinUI + SwiftUI 2벌의 네이티브 UI를 유지하는 이중 비용도 피합니다.
-- **통과 조건 (M0 Go/No-Go 게이트)**: §6의 5축 측정 기준(양 OS 한글 IME 유지 비활성 클릭·드래그·호버, 네이티브 소재 포함 자식 WebView 프로세스 유휴 메모리·CPU 상한, 기본 오프셋·멀티모니터 실캡처, 5개 CLI × 양 OS 실측, 네이티브 미감·접근성·화면공유 제외) 통과.
-- **리스크 및 롤백 조건**: Tauri WebView(WebView2 / WKWebView)가 M0에서 ① 비활성 클릭 중 포커스·IME 이탈을 막지 못하거나 ② 자식 프로세스 포함 유휴 메모리 상한(목표 ≤ 90 MB)을 지속 초과하면, `crates/aiusage-core`는 100% 그대로 유지한 채 UI 셸만 OS별 경량 네이티브(Windows Win32/Direct2D, macOS SwiftUI/AppKit `NSPanel`)로 교체합니다.
+**아키텍처 판정: `채택(Windows Tauri v2 + macOS 네이티브 NSPanel 하이브리드)`.**
+- **전환 근거 (2026-12-29 M0 게이트 결과)**: Windows에서는 Tauri v2(WebView2)가 한글 IME 유지와 유휴 메모리(82~85 MB) 기준을 모두 통과해 유지했습니다. 반면 macOS 27.4 실기에서 Tauri `TaoWindow`(`NSWindow` 서브클래스)는 `object_setClass(NSPanel)` 패치 이후에도 클릭 시 WindowServer가 `-[NSApplication _handleActivatedEvent:]`를 보내 한글 IME 조합이 끊기고(`'간ㅏ'`), WebKit 자식 프로세스 포함 유휴 메모리가 ~93 MB(5프로세스)에 달했습니다. 애초 §0 롤백 조건에 따라 순수 Rust 코어(`aiusage-core`, `aiusage-shell`)를 100% 유지하고 macOS UI 셸만 AppKit/SwiftUI `NSPanel`(`apps/macos`) + 얇은 C-ABI(`crates/aiusage-ffi`)로 교체한 결과, 한글 IME 5단계 전부 유지(`'가나'`) 및 2분 유휴 메모리 **21.0 MB(1프로세스)**를 달성했습니다.
 
 ### 기각한 대안 요약
 
@@ -205,8 +203,11 @@
 
 ```mermaid
 flowchart TD
-    UI["apps/desktop UI (Vanilla TS/CSS - HUD, Pill, Settings)"] <-->|"JSON IPC (SnapshotDTO / HudCommand)"| SHELL["Tauri v2 Thin Shell (Window, Tray, Hotkey, SingleInstance)"]
-    SHELL <-->|"Pure Rust API"| CORE["crates/aiusage-core (UI-Agnostic)"]
+    WUI["apps/desktop UI (Windows - Tauri v2 Vanilla TS/CSS)"] <-->|"JSON IPC"| TSHELL["apps/desktop/src-tauri (Windows Tauri Shell)"]
+    MUI["apps/macos (macOS - Native AppKit/SwiftUI NSPanel)"] <-->|"C-ABI Staticlib"| FFI["crates/aiusage-ffi (C-ABI Bridge)"]
+    TSHELL <-->|"Pure Rust API"| RSHELL["crates/aiusage-shell (Hub, Placement, Donut, i18n)"]
+    FFI <-->|"Pure Rust API"| RSHELL
+    RSHELL <-->|"Pure Rust API"| CORE["crates/aiusage-core (UI-Agnostic)"]
 
     CORE --> POL["PollingCoordinator (Backoff, Cooldown, Wake/Lock)"]
     CORE --> DOM["Domain Engine (PaceEngine, HeadroomPicker, AlertTracker, Troubles)"]
@@ -251,9 +252,14 @@ AIUsageHUD/
 ├── Cargo.toml                  # (M0) Rust 워크스페이스 + Cargo.lock 커밋
 ├── package.json                # (M0) 프론트엔드 빌드 스크립트 + package-lock.json 커밋
 ├── crates/
-│   └── aiusage-core/           # (M0) 순수 Rust 코어 + 골든 픽스처 단위 테스트
+│   ├── aiusage-core/           # 순수 Rust 코어 + 골든 픽스처 단위 테스트
+│   ├── aiusage-shell/          # 양 OS 공유 순수 Rust 셸 상태(Hub, Placement, Donut, i18n)
+│   └── aiusage-ffi/            # macOS 네이티브 셸용 C-ABI 정적 라이브러리 브리지
 ├── apps/
-│   └── desktop/                # (M0) Tauri v2 셸 + 초경량 Vanilla TS/CSS HUD UI
+│   ├── desktop/                # Windows Tauri v2 셸 + Vanilla TS/CSS HUD UI
+│   └── macos/                  # macOS 네이티브 AppKit/SwiftUI NSPanel 앱(SwiftPM)
+├── scripts/
+│   └── macos/build-app.sh      # macOS 네이티브 .app / .dmg 빌드·ad-hoc 서명 스크립트
 └── tests/
     └── fixtures/               # (M0) 익명화된 5개 CLI 출력 골든 픽스처
 ```
@@ -287,11 +293,11 @@ AIUsageHUD/
 
 | 영역 | Windows | macOS |
 | --- | --- | --- |
-| 1. 포커스·한글 IME·호버 | 통과: 조합 중 호버·클릭·드래그에도 포커스와 조합 유지 | **부분 통과(호버 통과 / 클릭·드래그 실패)**: `NSTrackingArea(.activeAlways)` 추가 후 비활성 호버(`194↔218pt`) 및 호버 중 한글 조합(`'가나'`) 유지 통과. 단 클릭·드래그 시 WindowServer가 `-[NSApplication _handleActivatedEvent:]`를 보내 `AIUsageHUD`로 활성화되며 조합이 `'간ㅏ'`로 끊김(`object_setClass(NSPanel)` 3회 시도도 동일해 KVO 위험 제거 후 미해결) |
-| 2. 유휴 메모리·CPU | M0 빌드 10분 81.9 MB, 1시간 39.6 MB. CPU 전체 0.08~0.10%(코어 1개 기준 0.92~1.17%). **통과**: v0.1.0 최종 빌드(`5b4ef0f`, 설치본, 5개 도구·두 줄 보기) 10분 82.3 MB, 1시간 84.9 MB. CPU 전체 0.011~0.013%(코어 1개 기준 0.13~0.16%). 개발 중간 빌드에서 한 번 나온 95.7 MB는 최종 빌드에서 재현되지 않음 | **미실행(최종 빌드 미확정·장시간 측정 보류)**: 참고용 15초 스냅샷(설정 창 동시 열림·5프로세스) `93.4 MB`, CPU 전체 `0.033%`(1코어 `0.400%`). 정식 10분·1시간 측정은 #3 해소 후 최종 빌드에서 수행 예정 |
-| 3. 기본 위치·멀티모니터 | 통과: 앵커 이동 0px, 두 번째 모니터 이동, 재시작 위치 복원. 고DPI 실화면은 미검증(계산 테스트만) | **통과**: 기본 위치 `X=1234, Y=145`(노치 메뉴바 33pt·최대화 창 툴바 회피), 알약 접기/펼치기 우측 상단 0px 유지, 드래그 재시작 복원 `(1094, 225)`, Sidecar 외장 모니터 `(2311, 110)` 복원, 미연결·범위 이탈 `(1248, 740)` 클램핑, 전체 화면 Space(`410`) 위 `layer 5` 표시 |
+| 1. 포커스·한글 IME·호버 | 통과: 조합 중 호버·클릭·드래그에도 포커스와 조합 유지 | **통과**: 네이티브 `NSPanel([.borderless, .nonactivatingPanel])` + `FirstMouseHostingView` 전환 후 TextEdit `'간'+'ㅏ'` 5단계(기준·호버·패널 클릭·우측 정렬 새로고침 클릭·드래그) 전부 `'가나'`·TextEdit 포커스 유지. 비활성 호버 `194↔218pt` 정상 |
+| 2. 유휴 메모리·CPU | M0 빌드 10분 81.9 MB, 1시간 39.6 MB. CPU 전체 0.08~0.10%(코어 1개 기준 0.92~1.17%). **통과**: v0.1.0 최종 빌드(`5b4ef0f`, 설치본, 5개 도구·두 줄 보기) 10분 82.3 MB, 1시간 84.9 MB. CPU 전체 0.011~0.013%(코어 1개 기준 0.13~0.16%). 개발 중간 빌드에서 한 번 나온 95.7 MB는 최종 빌드에서 재현되지 않음 | **2분 실측 통과(10분·1시간 장시간 대기 미수행)**: 네이티브 `NSPanel` 빌드(`processes: 1`, 5개 실도구) 120초 연속 유휴 **`21.0 MB`**(`phys-footprint`), CPU 전체 **`0.004%`**(1코어 `0.050%`). Tauri `WKWebView`(93.4 MB·5프로세스) 대비 약 77% 절감 |
+| 3. 기본 위치·멀티모니터 | 통과: 앵커 이동 0px, 두 번째 모니터 이동, 재시작 위치 복원. 고DPI 실화면은 미검증(계산 테스트만) | **통과**: 기본 위치 `X=1234, Y=145`(노치 메뉴바 33pt·최대화 창 툴바 회피), 알약 접기/펼치기 우측 상단 `0.0px` 유지(`274×28`, 아래 빈 곳 클릭 통과), Sidecar 외장 모니터 `(2311, 110)` 복원, 미연결·범위 이탈 `(1248, 806)` 클램핑, 전체 화면 Space(`428`) 위 `layer 3` 표시 |
 | 4. 5개 CLI | 통과: 5개 모두 조회. 강제 타임아웃 후 잔여 프로세스 0개(Claude·Codex·Antigravity·OpenCode, Kiro는 미확인) | **통과**: 일반 셸·최소 PATH·LaunchServices(`open -n`) 모두 5개 CLI 조회 성공. 400ms 강제 타임아웃 후 잔여 자식 프로세스 0개 |
-| 5. 소재·접근성·캡처 제외 | 프로스티드 확정, 라이트·다크·고대비 확인, `WDA_EXCLUDEFROMCAPTURE` 적용 확인. OBS·화상회의 앱은 미검증 | **통과**: 프로스티드 기본(네이티브 `.hudWindow` 비교 확인), 1줄·2줄·한/영·라이트·다크 확인, `NSWorkspace` 브리지로 `투명도 줄이기`·`대비 증가`·`동작 줄이기` 실시간 반영 확인, `NSWindow.sharingType = .none` 적용 및 macOS 27.4 `screencapture` 완전 제외 확인(OBS·화상회의 앱은 미검증) |
+| 5. 소재·접근성·캡처 제외 | 프로스티드 확정, 라이트·다크·고대비 확인, `WDA_EXCLUDEFROMCAPTURE` 적용 확인. OBS·화상회의 앱은 미검증 | **통과**: 프로스티드 기본(네이티브 `.hudWindow` 비교 확인), 픽스처·1줄·2줄·한/영·라이트·다크 확인, `NSWorkspace` 알림 연동으로 `투명도 줄이기`·`대비 증가`·`동작 줄이기` 실시간 반영 확인, `NSWindow.SharingType.none` 적용 및 macOS 27.4 `screencapture` 완전 제외 확인(OBS·화상회의 앱은 미검증) |
 
 절전·잠금은 Windows에서 모의 메시지로 중단·재개를 확인했고 macOS는 옵저버 등록·단위 테스트만 확인했으며, 양 OS 모두 실제 절전·잠금 복귀는 미검증입니다. 설치·덮어쓰기·제거·자동 시작은 양 OS 모두 확인했습니다(macOS는 `.app` 삭제 시 `~/Library/LaunchAgents/AIUsageHUD.plist` 잔존 확인). macOS 메뉴바 아이콘 클릭은 상단 메뉴바 정리 앱·노치 가림으로 미실행입니다. 상세 18개 항목 결과는 [MACOS_TEST.md](MACOS_TEST.md)를 참고합니다.
 
@@ -327,3 +333,4 @@ AIUsageHUD/
 | 2026-12-29 | 도구별 표시 주기(`compactWindows`), 도구 사이 구분선(패널·알약), macOS 실기 테스트 안내([MACOS_TEST.md](MACOS_TEST.md)) 추가, 최종 빌드 유휴 메모리·CPU 실측 반영 |
 | 2026-12-29 | 5시간(하늘색)과 7일·월간(보라색)의 색 구분, 두 줄 보기 둘째 줄을 가장 긴 주기로 변경 |
 | 2026-12-29 | macOS 27.4(arm64) 1차 실기 테스트 결과 반영 및 macOS 전용 수정(비활성 호버 `NSTrackingArea` 브리지, Spaces·전체 화면 `collectionBehavior`, `NSWorkspace` 접근성 실시간 브리지, `accept_first_mouse`, 설정 창 활성화) 적용; 클릭 시 한글 IME 이탈(#3) 미해결 및 #18 장시간 측정 보류 기록 |
+| 2026-12-29 | §0 롤백 조건에 따라 순수 Rust 셸(`crates/aiusage-shell`) 추출 및 C-ABI(`crates/aiusage-ffi`) 추가 후 macOS UI 셸을 네이티브 AppKit/SwiftUI `NSPanel`(`apps/macos`, Windows Tauri 동작 불변)로 전환; 실기 검증에서 한글 IME 5단계 전부 유지(`'가나'`) 및 2분 유휴 메모리 21.0 MB(1프로세스·CPU 0.004%) 달성 |
