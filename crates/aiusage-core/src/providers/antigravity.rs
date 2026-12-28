@@ -1,6 +1,4 @@
-use super::{
-    Ctx, Parsed, contains_any, engage_lock, not_installed, parse_iso_ms, run_failure, spend,
-};
+use super::{Ctx, Parsed, contains_any, not_installed, parse_iso_ms, run_failure, spend};
 use crate::model::{ProviderId, Slot, SnapshotDTO, Status, Trouble, TroubleSeverity, UsageWindow};
 use crate::runner::Output;
 use serde_json::Value;
@@ -57,18 +55,18 @@ pub(crate) fn read(ctx: &Ctx) -> SnapshotDTO {
             Err(t) => return SnapshotDTO::failed(provider, true, t),
         };
     }
-    finish(&out, parse_usage(&out.stdout, ctx.now), ctx.now)
+    finish(ctx, &out, parse_usage(&out.stdout, ctx.now))
 }
 
-fn finish(out: &Output, parsed: Parsed<Vec<Slot>>, now: i64) -> SnapshotDTO {
+fn finish(ctx: &Ctx, out: &Output, parsed: Parsed<Vec<Slot>>) -> SnapshotDTO {
     let provider = ProviderId::Antigravity;
     match parsed {
         Parsed::Ok(slots) => {
-            let mut snap = SnapshotDTO::ok(provider, now);
+            let mut snap = SnapshotDTO::ok(provider, ctx.now);
             snap.slots = slots;
             snap
         }
-        Parsed::ModelSuspected => SnapshotDTO::failed(provider, true, engage_lock(provider)),
+        Parsed::ModelSuspected => SnapshotDTO::failed(provider, true, ctx.engage_lock()),
         Parsed::Failed(_) if is_auth_error(&out.text()) => {
             SnapshotDTO::failed(provider, true, signed_out())
         }

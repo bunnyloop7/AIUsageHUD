@@ -1,3 +1,4 @@
+use crate::headline::Headline;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -27,6 +28,10 @@ impl ProviderId {
             ProviderId::Kiro => "kiro",
             ProviderId::Opencode => "opencode",
         }
+    }
+
+    pub fn index(self) -> usize {
+        self as usize
     }
 
     pub fn parse(name: &str) -> Option<ProviderId> {
@@ -144,6 +149,18 @@ pub struct SnapshotDTO {
     pub trouble: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trouble_severity: Option<TroubleSeverity>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub locked: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headline: Option<Headline>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rows: Vec<Headline>,
+}
+
+pub(crate) fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -203,6 +220,10 @@ impl SnapshotDTO {
             observed_at: None,
             trouble: None,
             trouble_severity: None,
+            locked: false,
+            name: String::new(),
+            headline: None,
+            rows: Vec::new(),
         }
     }
 
@@ -234,6 +255,49 @@ impl SnapshotDTO {
                 .slots
                 .iter()
                 .any(|s| s.five_hour.is_some() || s.seven_day.is_some())
+    }
+
+    fn windows(&self) -> impl Iterator<Item = &UsageWindow> {
+        [
+            &self.five_hour,
+            &self.seven_day,
+            &self.model_weekly,
+            &self.extra_usage,
+            &self.monthly,
+        ]
+        .into_iter()
+        .chain(self.slots.iter().flat_map(|s| [&s.five_hour, &s.seven_day]))
+        .flatten()
+    }
+
+    pub fn windows_mut(&mut self) -> impl Iterator<Item = &mut Option<UsageWindow>> {
+        [
+            &mut self.five_hour,
+            &mut self.seven_day,
+            &mut self.model_weekly,
+            &mut self.extra_usage,
+            &mut self.monthly,
+        ]
+        .into_iter()
+        .chain(
+            self.slots
+                .iter_mut()
+                .flat_map(|s| [&mut s.five_hour, &mut s.seven_day]),
+        )
+    }
+
+    pub fn normalized(mut self, now: i64) -> SnapshotDTO {
+        for w in self.windows_mut() {
+            *w = w.take().map(|w| w.normalized(now));
+        }
+        self
+    }
+
+    pub fn next_reset(&self, now: i64) -> Option<i64> {
+        self.windows()
+            .filter_map(|w| w.resets_at)
+            .filter(|&r| r > now)
+            .min()
     }
 
     pub fn tightest(&self) -> Option<(WindowKind, &UsageWindow)> {
@@ -292,5 +356,9 @@ pub fn merge_snapshot(previous: Option<&SnapshotDTO>, fresh: SnapshotDTO, now: i
         observed_at: previous.observed_at,
         trouble: fresh.trouble,
         trouble_severity: fresh.trouble_severity,
+        locked: fresh.locked,
+        name: fresh.name,
+        headline: None,
+        rows: Vec::new(),
     }
 }

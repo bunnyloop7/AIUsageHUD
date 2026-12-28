@@ -6,15 +6,23 @@ import {
   buildRows,
   formatAge,
   formatCountdown,
-  levelOf,
   pillRows,
   text,
-  tightest,
   untilNextMinute,
+  type Headline,
   type Snapshot,
 } from "./view.ts";
 
 const ORDER = ["claude", "codex", "antigravity", "kiro", "opencode"];
+const SHORT: Record<string, string> = { claude: "Cl", codex: "Cx", kiro: "Ki" };
+const head = (name: string, short: string, percent: number): Headline => ({
+  name,
+  short,
+  kind: "fiveHour",
+  label: "5h",
+  percent,
+  level: "normal",
+});
 const fixture: Snapshot[] = JSON.parse(
   readFileSync(new URL("../../../tests/fixtures/hud_snapshots.json", import.meta.url), "utf8"),
 );
@@ -41,13 +49,6 @@ test("countdown formats", () => {
   assert.equal(untilNextMinute(120_500), 59_500);
 });
 
-test("levels", () => {
-  assert.equal(levelOf(74.9), "normal");
-  assert.equal(levelOf(75), "warn");
-  assert.equal(levelOf(90), "danger");
-  assert.equal(levelOf(100), "blocked");
-});
-
 test("fixture rows cover every state", () => {
   const rows = buildRows(fixture, ORDER);
   assert.deepEqual(
@@ -62,38 +63,18 @@ test("fixture rows cover every state", () => {
   assert.ok(opencode.kind === "note" && opencode.reason === "err.auth");
 });
 
-test("tightest picks the fullest window and antigravity group", () => {
-  const ag: Snapshot = {
-    provider: "antigravity",
-    status: "ok",
-    installed: true,
-    stale: false,
-    slots: [
-      { group: "Gemini Models", fiveHour: { usedPercent: 10 }, sevenDay: { usedPercent: 20 } },
-      { group: "Claude and GPT models", sevenDay: { usedPercent: 55 } },
-    ],
-  };
-  assert.deepEqual(
-    [tightest(ag)?.name, tightest(ag)?.label, tightest(ag)?.window.usedPercent],
-    ["AG·3P", "7d", 55],
-  );
-  const kiro: Snapshot = {
+test("locked tools explain the pause", () => {
+  const locked: Snapshot = {
     provider: "kiro",
-    status: "ok",
+    status: "error",
     installed: true,
     stale: false,
-    monthly: { usedPercent: 30 },
+    locked: true,
+    name: "Kiro",
+    troubleSeverity: "transient",
   };
-  assert.equal(tightest(kiro)?.label, "Mo");
-  const tie: Snapshot = {
-    provider: "codex",
-    status: "ok",
-    installed: true,
-    stale: false,
-    fiveHour: { usedPercent: 40 },
-    sevenDay: { usedPercent: 40 },
-  };
-  assert.equal(tightest(tie)?.label, "5h");
+  const [row] = buildRows([locked], ORDER);
+  assert.ok(row.kind === "note" && row.reason === "err.locked" && row.name === "Kiro");
 });
 
 test("missing tools make no rows unless they report limits", () => {
@@ -104,6 +85,7 @@ test("missing tools make no rows unless they report limits", () => {
     installed: false,
     stale: true,
     fiveHour: { usedPercent: 20 },
+    headline: head("Codex", "Cx", 20),
   };
   const rows = buildRows([missing, remembered], ORDER);
   assert.deepEqual(rows.map((r) => r.provider), ["codex"]);
@@ -116,6 +98,7 @@ test("pill shows the top two by usage with display order on ties", () => {
     installed: true,
     stale: false,
     fiveHour: { usedPercent: p },
+    headline: head(provider, SHORT[provider] ?? provider, p),
   });
   const rows = buildRows([snap("claude", 50), snap("codex", 70), snap("kiro", 50)], ORDER);
   assert.deepEqual(pillRows(rows).map((r) => r.short), ["Cx", "Cl"]);

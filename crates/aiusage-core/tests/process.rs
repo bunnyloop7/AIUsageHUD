@@ -39,7 +39,10 @@ fn main() {
             "a missing program is reported as not found",
             missing_program,
         ),
-        ("kiro safety lock and manual retry without --v2", kiro_lock),
+        (
+            "kiro safety lock and explicit retry without --v2",
+            kiro_lock,
+        ),
         ("claude model reply engages the safety lock", claude_lock),
         ("codex app-server conversation", codex_app_server),
         (
@@ -283,6 +286,17 @@ fn fake_options(provider: ProviderId, manual: bool) -> QueryOptions {
     opts
 }
 
+fn retry_options(provider: ProviderId) -> QueryOptions {
+    let mut opts = QueryOptions {
+        manual: true,
+        unlock: true,
+        ..Default::default()
+    };
+    opts.custom_paths
+        .insert(provider, env::current_exe().unwrap());
+    opts
+}
+
 struct FakeEnv {
     dir: PathBuf,
     log: PathBuf,
@@ -336,6 +350,7 @@ fn kiro_lock() {
     let snap = query(ProviderId::Kiro, &fake_options(ProviderId::Kiro, false));
     assert_eq!(snap.status, Status::Error);
     assert_eq!(snap.trouble_severity, Some(TroubleSeverity::Transient));
+    assert!(snap.locked);
     assert!(is_locked(ProviderId::Kiro));
     assert_eq!(
         fake.calls(),
@@ -344,14 +359,18 @@ fn kiro_lock() {
 
     let again = query(ProviderId::Kiro, &fake_options(ProviderId::Kiro, false));
     assert_eq!(again.status, Status::Error);
+    assert!(again.locked);
+    let manual = query(ProviderId::Kiro, &fake_options(ProviderId::Kiro, true));
+    assert!(manual.locked);
     assert_eq!(fake.calls().len(), 2, "no run while locked");
 
     fake.answer(&fs::read_to_string(fixture("kiro_usage.txt")).unwrap());
     unsafe { env::set_var(FAKE_NO_V2, "1") };
-    let manual = query(ProviderId::Kiro, &fake_options(ProviderId::Kiro, true));
-    assert_eq!(manual.status, Status::Ok, "{manual:?}");
+    let retried = query(ProviderId::Kiro, &retry_options(ProviderId::Kiro));
+    assert_eq!(retried.status, Status::Ok, "{retried:?}");
+    assert!(!retried.locked);
     assert!(!is_locked(ProviderId::Kiro));
-    let monthly = manual.monthly.unwrap();
+    let monthly = retried.monthly.unwrap();
     assert!((monthly.used_percent - 29.89).abs() < 1e-9);
     assert_eq!(
         &fake.calls()[2..],
@@ -383,13 +402,14 @@ fn claude_lock() {
         query(ProviderId::Claude, &fake_options(ProviderId::Claude, false)).status,
         Status::Error
     );
+    assert!(query(ProviderId::Claude, &fake_options(ProviderId::Claude, true)).locked);
     assert_eq!(fake.calls().len(), 1);
 
     fake.answer(&fs::read_to_string(fixture("claude_usage_stream.jsonl")).unwrap());
-    let manual = query(ProviderId::Claude, &fake_options(ProviderId::Claude, true));
-    assert_eq!(manual.status, Status::Ok, "{manual:?}");
+    let retried = query(ProviderId::Claude, &retry_options(ProviderId::Claude));
+    assert_eq!(retried.status, Status::Ok, "{retried:?}");
     assert!(!is_locked(ProviderId::Claude));
-    assert!(manual.five_hour.is_some() && manual.seven_day.is_some());
+    assert!(retried.five_hour.is_some() && retried.seven_day.is_some());
 }
 
 fn codex_app_server() {

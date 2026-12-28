@@ -6,7 +6,13 @@
     "fiveHour": { "usedPercent": 42.0, "resetsAt": 1798465834000 },
     "sevenDay": { "usedPercent": 28.0, "resetsAt": 1798886734000 },
     "stale": false,
-    "observedAt": 1798454734000
+    "observedAt": 1798454734000,
+    "name": "Claude",
+    "headline": { "name": "Claude", "short": "Cl", "kind": "fiveHour", "label": "5h", "percent": 42.0, "resetsAt": 1798465834000, "level": "normal" },
+    "rows": [
+      { "name": "Claude", "short": "Cl", "kind": "fiveHour", "label": "5h", "percent": 42.0, "resetsAt": 1798465834000, "level": "normal" },
+      { "name": "Claude", "short": "Cl", "kind": "sevenDay", "label": "7d", "percent": 28.0, "resetsAt": 1798886734000, "level": "normal" }
+    ]
   },
   {
     "provider": "codex",
@@ -17,7 +23,13 @@
     "stale": true,
     "observedAt": 1798454014000,
     "trouble": "codex app-server timed out",
-    "troubleSeverity": "transient"
+    "troubleSeverity": "transient",
+    "name": "Codex",
+    "headline": { "name": "Codex", "short": "Cx", "kind": "fiveHour", "label": "5h", "percent": 75.0, "resetsAt": 1798460734000, "level": "warn" },
+    "rows": [
+      { "name": "Codex", "short": "Cx", "kind": "fiveHour", "label": "5h", "percent": 75.0, "resetsAt": 1798460734000, "level": "warn" },
+      { "name": "Codex", "short": "Cx", "kind": "sevenDay", "label": "7d", "percent": 41.0, "resetsAt": 1798973134000, "level": "normal" }
+    ]
   },
   {
     "provider": "antigravity",
@@ -36,7 +48,13 @@
       }
     ],
     "stale": false,
-    "observedAt": 1798454734000
+    "observedAt": 1798454734000,
+    "name": "Antigravity",
+    "headline": { "name": "AG·Gem", "short": "AG", "kind": "fiveHour", "label": "5h", "percent": 90.0, "resetsAt": 1798469134000, "level": "danger" },
+    "rows": [
+      { "name": "AG·Gem", "short": "AG", "kind": "fiveHour", "label": "5h", "percent": 90.0, "resetsAt": 1798469134000, "level": "danger" },
+      { "name": "AG·Gem", "short": "AG", "kind": "sevenDay", "label": "7d", "percent": 42.0, "resetsAt": 1798886734000, "level": "normal" }
+    ]
   },
   {
     "provider": "kiro",
@@ -44,7 +62,8 @@
     "installed": true,
     "stale": false,
     "trouble": "kiro-cli chat timed out",
-    "troubleSeverity": "transient"
+    "troubleSeverity": "transient",
+    "name": "Kiro"
   },
   {
     "provider": "opencode",
@@ -52,6 +71,7 @@
     "installed": true,
     "stale": false,
     "trouble": "OpenCode is not signed in (run: opencode auth login)",
-    "troubleSeverity": "auth"
+    "troubleSeverity": "auth",
+    "name": "OpenCode"
   }
 ]

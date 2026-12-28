@@ -1,8 +1,8 @@
-use crate::donut::{self, Level};
+use crate::donut;
 use crate::hud;
 use crate::i18n::{self, Lang};
 use crate::platform;
-use aiusage_core::{ProviderId, SnapshotDTO, UsageWindow, WindowKind};
+use aiusage_core::{Level, SnapshotDTO};
 use std::sync::{Mutex, PoisonError};
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
@@ -18,92 +18,38 @@ pub struct Tray {
     shown: Mutex<(Option<(u32, Level)>, String)>,
 }
 
-fn image(top: Option<f64>) -> Image<'static> {
+type Top = Option<(f64, Level)>;
+
+fn image(top: Top) -> Image<'static> {
     let (fill, track) = if TEMPLATE {
         ([0, 0, 0, 255], [0, 0, 0, 90])
     } else {
-        (Level::of(top.unwrap_or(0.0)).color(), [142, 142, 147, 150])
-    };
-    Image::new_owned(donut::render(top, fill, track), donut::SIZE, donut::SIZE)
-}
-
-fn kind_label(kind: WindowKind) -> &'static str {
-    match kind {
-        WindowKind::FiveHour => "5h",
-        WindowKind::SevenDay | WindowKind::ModelWeekly => "7d",
-        WindowKind::ExtraUsage | WindowKind::Monthly => "Mo",
-    }
-}
-
-fn tool_name(provider: ProviderId, group: Option<&str>) -> String {
-    match provider {
-        ProviderId::Claude => "Claude".into(),
-        ProviderId::Codex => "Codex".into(),
-        ProviderId::Antigravity => match group {
-            Some(g) if g.to_lowercase().contains("gemini") => "AG·Gem".into(),
-            Some(_) => "AG·3P".into(),
-            None => "Antigravity".into(),
-        },
-        ProviderId::Kiro => "Kiro".into(),
-        ProviderId::Opencode => "OpenCode".into(),
-    }
-}
-
-type Limit<'a> = Option<(WindowKind, &'a UsageWindow)>;
-
-fn fuller<'a>(a: Limit<'a>, b: Limit<'a>) -> Limit<'a> {
-    match (a, b) {
-        (Some(a), Some(b)) if b.1.used_percent > a.1.used_percent => Some(b),
-        (None, b) => b,
-        (a, _) => a,
-    }
-}
-
-pub fn headline(snap: &SnapshotDTO) -> Option<(String, &'static str, f64)> {
-    if snap.provider == ProviderId::Antigravity && !snap.slots.is_empty() {
-        let mut best: Option<(&str, WindowKind, f64)> = None;
-        for slot in &snap.slots {
-            let top = fuller(
-                slot.five_hour.as_ref().map(|w| (WindowKind::FiveHour, w)),
-                slot.seven_day.as_ref().map(|w| (WindowKind::SevenDay, w)),
-            );
-            if let Some((kind, w)) = top
-                && best.is_none_or(|(_, _, p)| w.used_percent > p)
-            {
-                best = Some((slot.group.as_str(), kind, w.used_percent));
-            }
-        }
-        return best.map(|(g, k, p)| (tool_name(snap.provider, Some(g)), kind_label(k), p));
-    }
-    snap.tightest().map(|(kind, w)| {
         (
-            tool_name(snap.provider, None),
-            kind_label(kind),
-            w.used_percent,
+            donut::color(top.map_or(Level::Normal, |(_, l)| l)),
+            [142, 142, 147, 150],
         )
-    })
+    };
+    Image::new_owned(
+        donut::render(top.map(|(p, _)| p), fill, track),
+        donut::SIZE,
+        donut::SIZE,
+    )
 }
 
-pub fn summary(lang: Lang, snaps: &[SnapshotDTO]) -> (Option<f64>, String) {
-    let mut top: Option<f64> = None;
+pub fn summary(lang: Lang, snaps: &[SnapshotDTO]) -> (Top, String) {
+    let mut top: Top = None;
     let mut lines = vec!["AIUsageHUD".to_string()];
-    for provider in ProviderId::ALL {
-        let Some((name, label, pct)) = snaps
-            .iter()
-            .find(|s| s.provider == provider)
-            .and_then(headline)
-        else {
-            continue;
-        };
-        top = Some(top.map_or(pct, |t: f64| t.max(pct)));
-        lines.push(format!("{name} {label} {pct:.0}%"));
+    for h in snaps.iter().filter_map(|s| s.headline.as_ref()) {
+        if top.is_none_or(|(p, _)| h.percent > p) {
+            top = Some((h.percent, h.level));
+        }
+        lines.push(format!("{} {} {:.0}%", h.name, h.label, h.percent));
     }
     if top.is_none() {
         lines.push(i18n::text(lang, "tray.empty"));
     }
     (top, lines.join("\n"))
 }
-
 pub fn build(app: &AppHandle, lang: Lang, pinned: bool) -> tauri::Result<Tray> {
     let t = |key: &str| i18n::text(lang, key);
     let toggle = MenuItem::with_id(app, "toggle", t("tray.toggle"), true, None::<&str>)?;
@@ -162,7 +108,7 @@ pub fn build(app: &AppHandle, lang: Lang, pinned: bool) -> tauri::Result<Tray> {
 impl Tray {
     pub fn update(&self, lang: Lang, snaps: &[SnapshotDTO]) {
         let (top, tip) = summary(lang, snaps);
-        let key = top.map(|p| (p.round().clamp(0.0, 100.0) as u32, Level::of(p)));
+        let key = top.map(|(p, l)| (p.round().clamp(0.0, 100.0) as u32, l));
         let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
         if shown.0 != key {
             let _ = self.icon.set_icon(Some(image(top)));
@@ -193,7 +139,7 @@ impl Tray {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aiusage_core::Slot;
+    use aiusage_core::{ProviderId, Slot, Thresholds, UsageWindow, decorate};
 
     #[test]
     fn summary_lists_the_tightest_limit_per_tool() {
@@ -215,8 +161,12 @@ mod tests {
         ];
         let mut kiro = SnapshotDTO::ok(ProviderId::Kiro, 0);
         kiro.monthly = Some(UsageWindow::new(29.9, None));
-        let (top, tip) = summary(Lang::En, &[kiro, ag, claude]);
-        assert_eq!(top, Some(91.0));
+        let mut snaps = [claude, ag, kiro];
+        for s in &mut snaps {
+            decorate(s, Thresholds::default());
+        }
+        let (top, tip) = summary(Lang::En, &snaps);
+        assert_eq!(top, Some((91.0, Level::Danger)));
         assert_eq!(tip, "AIUsageHUD\nClaude 5h 42%\nAG·3P 5h 91%\nKiro Mo 30%");
         let (none, empty) = summary(Lang::Ko, &[]);
         assert_eq!(none, None);

@@ -1,0 +1,491 @@
+use crate::model::{ProviderId, SnapshotDTO, Status, TroubleSeverity};
+
+pub const SECOND: i64 = 1_000;
+pub const MINUTE: i64 = 60 * SECOND;
+pub const SCAN_EVERY: i64 = 30 * SECOND;
+const BUSY_INTERVAL: i64 = 3 * MINUTE;
+const IDLE_INTERVAL: i64 = 20 * MINUTE;
+const OPENCODE_INTERVAL: i64 = 10 * MINUTE;
+const ACTIVE_WINDOW: i64 = 10 * MINUTE;
+const SETTLE: i64 = 30 * SECOND;
+const RESET_DELAY: i64 = 5 * SECOND;
+const WAKE_DELAY: i64 = 5 * SECOND;
+const MANUAL_COOLDOWN: i64 = 10 * SECOND;
+const BACKOFF_MINUTES: [i64; 5] = [1, 2, 4, 8, 15];
+const JITTER: f64 = 0.1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Ok,
+    Transient,
+    Problem,
+    Locked,
+}
+
+impl Outcome {
+    pub fn of(snap: &SnapshotDTO) -> Outcome {
+        match (snap.locked, snap.status, snap.trouble_severity) {
+            (true, _, _) => Outcome::Locked,
+            (_, Status::Ok, _) => Outcome::Ok,
+            (_, _, Some(TroubleSeverity::Transient)) | (_, Status::Error, None) => {
+                Outcome::Transient
+            }
+            _ => Outcome::Problem,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Start {
+    pub provider: ProviderId,
+    pub manual: bool,
+    pub unlock: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Plan {
+    pub start: Vec<Start>,
+    pub wake_at: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Tool {
+    enabled: bool,
+    running: bool,
+    soon: Option<i64>,
+    manual: Option<bool>,
+    queued: Option<bool>,
+    last_manual: Option<i64>,
+    started: Option<i64>,
+    outcome: Option<Outcome>,
+    retry_at: Option<i64>,
+    failures: usize,
+    activity: Option<i64>,
+    active_since: Option<i64>,
+    reset_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Poller {
+    tools: [Tool; 5],
+    suspended: bool,
+    hold_until: Option<i64>,
+}
+
+fn earliest(a: Option<i64>, b: Option<i64>) -> Option<i64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+impl Poller {
+    pub fn new() -> Poller {
+        Poller::default()
+    }
+
+    fn tool(&mut self, provider: ProviderId) -> &mut Tool {
+        &mut self.tools[provider.index()]
+    }
+
+    pub fn is_running(&self, provider: ProviderId) -> bool {
+        self.tools[provider.index()].running
+    }
+
+    pub fn set_enabled(&mut self, provider: ProviderId, on: bool, now: i64) {
+        let t = self.tool(provider);
+        if on && !t.enabled {
+            t.soon = Some(now);
+        }
+        if !on {
+            t.soon = None;
+            t.manual = None;
+            t.queued = None;
+        }
+        t.enabled = on;
+    }
+
+    pub fn activity(&mut self, provider: ProviderId, at: i64) {
+        let t = self.tool(provider);
+        if t.started.is_none_or(|s| at > s) && t.active_since.is_none() {
+            t.active_since = Some(at);
+        }
+        t.activity = t.activity.max(Some(at));
+    }
+
+    pub fn request(&mut self, provider: ProviderId, unlock: bool, now: i64) -> bool {
+        let t = self.tool(provider);
+        if !t.enabled || t.last_manual.is_some_and(|m| now - m < MANUAL_COOLDOWN) {
+            return false;
+        }
+        t.last_manual = Some(now);
+        if t.running {
+            t.queued = Some(unlock || t.queued == Some(true));
+        } else {
+            t.manual = Some(unlock || t.manual == Some(true));
+            t.soon = earliest(t.soon, Some(now));
+        }
+        true
+    }
+
+    pub fn lock_lifted(&mut self, provider: ProviderId, now: i64) {
+        let t = self.tool(provider);
+        if t.outcome == Some(Outcome::Locked) {
+            t.soon = earliest(t.soon, Some(now));
+        }
+    }
+
+    pub fn set_suspended(&mut self, on: bool, now: i64) {
+        if self.suspended && !on {
+            for t in self.tools.iter_mut().filter(|t| t.enabled) {
+                if t.started.is_none_or(|s| now - s > BUSY_INTERVAL) {
+                    t.soon = earliest(t.soon, Some(now + WAKE_DELAY));
+                }
+            }
+            self.hold_until = Some(now + WAKE_DELAY);
+        }
+        self.suspended = on;
+    }
+
+    pub fn finished(
+        &mut self,
+        provider: ProviderId,
+        outcome: Outcome,
+        next_reset: Option<i64>,
+        jitter: f64,
+        now: i64,
+    ) {
+        let t = self.tool(provider);
+        t.running = false;
+        t.outcome = Some(outcome);
+        if outcome == Outcome::Transient {
+            t.failures += 1;
+            let base = BACKOFF_MINUTES[(t.failures - 1).min(BACKOFF_MINUTES.len() - 1)] * MINUTE;
+            let factor = 1.0 + jitter.clamp(-JITTER, JITTER);
+            t.retry_at = Some(now + (base as f64 * factor).round() as i64);
+        } else {
+            t.failures = 0;
+            t.retry_at = None;
+        }
+        t.reset_at = next_reset.filter(|_| outcome == Outcome::Ok);
+        if let Some(unlock) = t.queued.take() {
+            t.manual = Some(unlock);
+            t.soon = Some(now);
+        }
+    }
+
+    fn due(&self, provider: ProviderId, now: i64) -> Option<i64> {
+        let t = &self.tools[provider.index()];
+        if !t.enabled || t.running {
+            return None;
+        }
+        let regular = match (t.outcome, t.started) {
+            (Some(Outcome::Ok), Some(s)) => {
+                let next = match (t.activity.filter(|&a| a > s), t.active_since) {
+                    (Some(a), Some(first)) => (a + SETTLE)
+                        .min(first + BUSY_INTERVAL)
+                        .max(s + BUSY_INTERVAL),
+                    _ if provider == ProviderId::Opencode => s + OPENCODE_INTERVAL,
+                    _ if t.activity.is_some_and(|a| now - a < ACTIVE_WINDOW) => s + BUSY_INTERVAL,
+                    _ => s + IDLE_INTERVAL,
+                };
+                earliest(Some(next), t.reset_at.map(|r| r + RESET_DELAY))
+            }
+            (Some(Outcome::Transient), _) => t.retry_at,
+            (Some(Outcome::Problem), Some(s)) => Some(s + IDLE_INTERVAL),
+            _ => None,
+        };
+        earliest(t.soon, regular)
+    }
+
+    pub fn poll(&mut self, now: i64) -> Plan {
+        let mut plan = Plan::default();
+        if self.suspended {
+            return plan;
+        }
+        for provider in ProviderId::ALL {
+            let Some(due) = self.due(provider, now) else {
+                continue;
+            };
+            let due = due.max(self.hold_until.unwrap_or(due));
+            if due > now {
+                plan.wake_at = earliest(plan.wake_at, Some(due));
+                continue;
+            }
+            let t = self.tool(provider);
+            plan.start.push(Start {
+                provider,
+                manual: t.manual.is_some(),
+                unlock: t.manual == Some(true),
+            });
+            t.running = true;
+            t.started = Some(now);
+            t.soon = None;
+            t.manual = None;
+            t.active_since = None;
+        }
+        plan
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Trouble;
+
+    const C: ProviderId = ProviderId::Claude;
+    const T0: i64 = 1_000_000_000;
+
+    fn started(plan: &Plan) -> Vec<ProviderId> {
+        plan.start.iter().map(|s| s.provider).collect()
+    }
+
+    fn only(provider: ProviderId) -> Poller {
+        let mut p = Poller::new();
+        p.set_enabled(provider, true, T0);
+        p
+    }
+
+    fn run_once(p: &mut Poller, provider: ProviderId, now: i64, outcome: Outcome) {
+        assert_eq!(started(&p.poll(now)), [provider], "at {now}");
+        p.finished(provider, outcome, None, 0.0, now + SECOND);
+    }
+
+    #[test]
+    fn outcomes_from_snapshots() {
+        let ok = SnapshotDTO::ok(C, 0);
+        assert_eq!(Outcome::of(&ok), Outcome::Ok);
+        let t = SnapshotDTO::failed(C, true, Trouble::transient("x"));
+        assert_eq!(Outcome::of(&t), Outcome::Transient);
+        let a = SnapshotDTO::failed(C, true, Trouble::auth("x"));
+        assert_eq!(Outcome::of(&a), Outcome::Problem);
+        let u = SnapshotDTO::failed(C, true, Trouble::unsupported("x"));
+        assert_eq!(Outcome::of(&u), Outcome::Problem);
+        let mut l = t.clone();
+        l.locked = true;
+        assert_eq!(Outcome::of(&l), Outcome::Locked);
+    }
+
+    #[test]
+    fn idle_and_active_intervals() {
+        let mut p = only(C);
+        let plan = p.poll(T0);
+        assert_eq!(
+            plan.start,
+            [Start {
+                provider: C,
+                manual: false,
+                unlock: false
+            }]
+        );
+        assert_eq!(p.poll(T0).start, []);
+        p.finished(C, Outcome::Ok, None, 0.0, T0 + 5 * SECOND);
+        assert_eq!(p.poll(T0 + 10 * SECOND).wake_at, Some(T0 + 20 * MINUTE));
+
+        p.activity(C, T0 + MINUTE);
+        let plan = p.poll(T0 + MINUTE);
+        assert_eq!(plan.wake_at, Some(T0 + 3 * MINUTE));
+        p.activity(C, T0 + 170 * SECOND);
+        assert_eq!(p.poll(T0 + 170 * SECOND).wake_at, Some(T0 + 200 * SECOND));
+        run_once(&mut p, C, T0 + 200 * SECOND, Outcome::Ok);
+        assert_eq!(p.poll(T0 + 201 * SECOND).wake_at, Some(T0 + 380 * SECOND));
+        run_once(&mut p, C, T0 + 380 * SECOND, Outcome::Ok);
+        let later = T0 + 170 * SECOND + ACTIVE_WINDOW;
+        assert_eq!(p.poll(later).wake_at, Some(T0 + 380 * SECOND + 20 * MINUTE));
+    }
+
+    #[test]
+    fn activity_waits_for_quiet_and_keeps_three_minutes_apart() {
+        let mut p = only(C);
+        run_once(&mut p, C, T0, Outcome::Ok);
+        p.activity(C, T0 + 4 * MINUTE);
+        assert_eq!(
+            p.poll(T0 + 4 * MINUTE).wake_at,
+            Some(T0 + 4 * MINUTE + 30 * SECOND)
+        );
+        p.activity(C, T0 + 4 * MINUTE + 20 * SECOND);
+        assert_eq!(
+            p.poll(T0 + 4 * MINUTE + 30 * SECOND).wake_at,
+            Some(T0 + 4 * MINUTE + 50 * SECOND)
+        );
+        run_once(&mut p, C, T0 + 4 * MINUTE + 50 * SECOND, Outcome::Ok);
+        p.activity(C, T0 + 5 * MINUTE);
+        assert_eq!(
+            p.poll(T0 + 5 * MINUTE + 30 * SECOND).wake_at,
+            Some(T0 + 7 * MINUTE + 50 * SECOND)
+        );
+        p.activity(C, T0 + 8 * MINUTE + 5 * SECOND);
+        assert_eq!(started(&p.poll(T0 + 8 * MINUTE + 10 * SECOND)), [C]);
+    }
+
+    #[test]
+    fn opencode_polls_every_ten_minutes() {
+        let o = ProviderId::Opencode;
+        let mut p = only(o);
+        run_once(&mut p, o, T0, Outcome::Ok);
+        assert_eq!(p.poll(T0 + SECOND).wake_at, Some(T0 + 10 * MINUTE));
+    }
+
+    #[test]
+    fn failures_back_off_with_jitter() {
+        let mut p = only(C);
+        let mut now = T0;
+        assert_eq!(started(&p.poll(now)), [C]);
+        for (minutes, jitter, expect) in [
+            (1, 0.0, MINUTE),
+            (2, 0.1, 132 * SECOND),
+            (4, -0.5, 216 * SECOND),
+            (8, 0.0, 8 * MINUTE),
+            (15, 0.0, 15 * MINUTE),
+            (15, 0.0, 15 * MINUTE),
+        ] {
+            p.finished(C, Outcome::Transient, None, jitter, now);
+            assert_eq!(p.poll(now).wake_at, Some(now + expect), "{minutes} min");
+            now += expect;
+            assert_eq!(started(&p.poll(now)), [C]);
+        }
+        p.finished(C, Outcome::Ok, None, 0.0, now);
+        assert_eq!(p.poll(now).wake_at, Some(now + 20 * MINUTE));
+        assert_eq!(started(&p.poll(now + 20 * MINUTE)), [C]);
+        p.finished(C, Outcome::Transient, None, 0.0, now + 20 * MINUTE);
+        assert_eq!(p.poll(now + 20 * MINUTE).wake_at, Some(now + 21 * MINUTE));
+    }
+
+    #[test]
+    fn problems_wait_twenty_minutes_and_locks_wait_for_the_user() {
+        let mut p = only(C);
+        run_once(&mut p, C, T0, Outcome::Problem);
+        assert_eq!(p.poll(T0 + SECOND).wake_at, Some(T0 + 20 * MINUTE));
+        run_once(&mut p, C, T0 + 20 * MINUTE, Outcome::Locked);
+        p.activity(C, T0 + 21 * MINUTE);
+        assert_eq!(p.poll(T0 + 5 * 60 * MINUTE), Plan::default());
+
+        assert!(p.request(C, false, T0 + 300 * MINUTE));
+        let plan = p.poll(T0 + 300 * MINUTE);
+        assert_eq!(
+            plan.start,
+            [Start {
+                provider: C,
+                manual: true,
+                unlock: false
+            }]
+        );
+        p.finished(C, Outcome::Locked, None, 0.0, T0 + 300 * MINUTE);
+        assert!(p.request(C, true, T0 + 301 * MINUTE));
+        let plan = p.poll(T0 + 301 * MINUTE);
+        assert_eq!(
+            plan.start,
+            [Start {
+                provider: C,
+                manual: true,
+                unlock: true
+            }]
+        );
+        p.finished(C, Outcome::Locked, None, 0.0, T0 + 301 * MINUTE);
+        p.lock_lifted(C, T0 + 302 * MINUTE);
+        assert_eq!(
+            p.poll(T0 + 302 * MINUTE).start,
+            [Start {
+                provider: C,
+                manual: false,
+                unlock: false
+            }]
+        );
+    }
+
+    #[test]
+    fn a_passed_reset_refreshes_once_after_five_seconds() {
+        let mut p = only(C);
+        assert_eq!(started(&p.poll(T0)), [C]);
+        p.finished(C, Outcome::Ok, Some(T0 + MINUTE), 0.0, T0);
+        assert_eq!(p.poll(T0).wake_at, Some(T0 + MINUTE + 5 * SECOND));
+        assert_eq!(started(&p.poll(T0 + MINUTE + 5 * SECOND)), [C]);
+        p.finished(C, Outcome::Ok, None, 0.0, T0 + MINUTE + 6 * SECOND);
+        assert_eq!(
+            p.poll(T0 + MINUTE + 6 * SECOND).wake_at,
+            Some(T0 + 21 * MINUTE + 5 * SECOND)
+        );
+    }
+
+    #[test]
+    fn suspend_stops_new_queries_and_resume_catches_up() {
+        let mut p = Poller::new();
+        p.set_enabled(C, true, T0);
+        p.set_enabled(ProviderId::Kiro, true, T0);
+        assert_eq!(started(&p.poll(T0)), [C, ProviderId::Kiro]);
+        p.finished(C, Outcome::Ok, None, 0.0, T0);
+        p.finished(ProviderId::Kiro, Outcome::Ok, None, 0.0, T0);
+        p.set_suspended(true, T0 + MINUTE);
+        assert!(p.request(C, false, T0 + MINUTE));
+        assert_eq!(p.poll(T0 + 2 * 60 * MINUTE), Plan::default());
+        p.set_suspended(false, T0 + 2 * MINUTE);
+        assert_eq!(
+            p.poll(T0 + 2 * MINUTE).wake_at,
+            Some(T0 + 2 * MINUTE + 5 * SECOND)
+        );
+        assert_eq!(started(&p.poll(T0 + 2 * MINUTE + 5 * SECOND)), [C]);
+        p.finished(C, Outcome::Ok, None, 0.0, T0 + 2 * MINUTE + 5 * SECOND);
+
+        p.set_suspended(true, T0 + 3 * MINUTE);
+        p.set_suspended(false, T0 + 30 * MINUTE);
+        let plan = p.poll(T0 + 30 * MINUTE);
+        assert_eq!(
+            plan,
+            Plan {
+                start: Vec::new(),
+                wake_at: Some(T0 + 30 * MINUTE + 5 * SECOND)
+            }
+        );
+        assert_eq!(
+            started(&p.poll(T0 + 30 * MINUTE + 5 * SECOND)),
+            [C, ProviderId::Kiro]
+        );
+    }
+
+    #[test]
+    fn manual_requests_merge_and_cool_down() {
+        let mut p = only(C);
+        assert_eq!(started(&p.poll(T0)), [C]);
+        assert!(p.is_running(C));
+        assert!(p.request(C, false, T0 + SECOND));
+        assert!(!p.request(C, true, T0 + 2 * SECOND));
+        assert!(p.request(C, true, T0 + 12 * SECOND));
+        assert_eq!(p.poll(T0 + 13 * SECOND).start, []);
+        p.finished(C, Outcome::Ok, None, 0.0, T0 + 14 * SECOND);
+        assert!(!p.is_running(C));
+        let plan = p.poll(T0 + 14 * SECOND);
+        assert_eq!(
+            plan.start,
+            [Start {
+                provider: C,
+                manual: true,
+                unlock: true
+            }]
+        );
+        p.finished(C, Outcome::Ok, None, 0.0, T0 + 15 * SECOND);
+        assert_eq!(p.poll(T0 + 15 * SECOND).start, []);
+        assert!(!p.request(C, false, T0 + 20 * SECOND));
+        assert!(p.request(C, false, T0 + 23 * SECOND));
+        assert_eq!(
+            p.poll(T0 + 23 * SECOND).start,
+            [Start {
+                provider: C,
+                manual: true,
+                unlock: false
+            }]
+        );
+    }
+
+    #[test]
+    fn disabled_tools_are_skipped_and_enabling_queries_at_once() {
+        let mut p = Poller::new();
+        assert_eq!(p.poll(T0), Plan::default());
+        assert!(!p.request(C, false, T0));
+        p.set_enabled(C, true, T0);
+        run_once(&mut p, C, T0, Outcome::Ok);
+        p.set_enabled(C, false, T0 + MINUTE);
+        assert_eq!(p.poll(T0 + 60 * MINUTE), Plan::default());
+        p.set_enabled(C, true, T0 + 61 * MINUTE);
+        assert_eq!(started(&p.poll(T0 + 61 * MINUTE)), [C]);
+    }
+}

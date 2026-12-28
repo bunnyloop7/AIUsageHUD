@@ -1,3 +1,4 @@
+use aiusage_core::Level;
 use std::f64::consts::TAU;
 
 pub const SIZE: u32 = 32;
@@ -5,34 +6,12 @@ const OUTER: f64 = 15.0;
 const INNER: f64 = 9.5;
 const SAMPLES: u32 = 4;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Level {
-    Normal,
-    Warn,
-    Danger,
-    Blocked,
-}
-
-impl Level {
-    pub fn of(percent: f64) -> Level {
-        if percent >= 100.0 {
-            Level::Blocked
-        } else if percent >= 90.0 {
-            Level::Danger
-        } else if percent >= 75.0 {
-            Level::Warn
-        } else {
-            Level::Normal
-        }
-    }
-
-    pub fn color(self) -> [u8; 4] {
-        match self {
-            Level::Normal => [59, 130, 246, 255],
-            Level::Warn => [245, 158, 11, 255],
-            Level::Danger => [239, 68, 68, 255],
-            Level::Blocked => [220, 38, 38, 255],
-        }
+pub fn color(level: Level) -> [u8; 4] {
+    match level {
+        Level::Normal => [59, 130, 246, 255],
+        Level::Warn => [245, 158, 11, 255],
+        Level::Danger => [239, 68, 68, 255],
+        Level::Blocked => [220, 38, 38, 255],
     }
 }
 
@@ -104,13 +83,5 @@ mod tests {
         let empty = render(None, FILL, TRACK);
         assert_eq!(pixel(&empty, 28, 16), TRACK);
         assert_eq!(render(Some(250.0), FILL, TRACK), full);
-    }
-
-    #[test]
-    fn levels_follow_thresholds() {
-        assert_eq!(Level::of(74.9), Level::Normal);
-        assert_eq!(Level::of(75.0), Level::Warn);
-        assert_eq!(Level::of(90.0), Level::Danger);
-        assert_eq!(Level::of(100.0), Level::Blocked);
     }
 }

@@ -5,6 +5,7 @@ pub mod kiro;
 pub mod opencode;
 
 use crate::discover;
+use crate::locks;
 use crate::model::{ProviderId, SnapshotDTO, Trouble};
 use crate::redact;
 use crate::runner::{self, Output, Request};
@@ -12,13 +13,14 @@ use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::thread;
 use std::time::Duration;
 
 #[derive(Clone, Debug, Default)]
 pub struct QueryOptions {
     pub manual: bool,
+    pub unlock: bool,
     pub timeout: Option<Duration>,
     pub custom_paths: BTreeMap<ProviderId, PathBuf>,
     pub cancel: Option<Arc<AtomicBool>>,
@@ -31,27 +33,9 @@ pub enum Parsed<T> {
     Failed(Trouble),
 }
 
-static LOCKS: [AtomicBool; 5] = [const { AtomicBool::new(false) }; 5];
-
-fn lock_slot(provider: ProviderId) -> &'static AtomicBool {
-    &LOCKS[ProviderId::ALL
-        .iter()
-        .position(|&p| p == provider)
-        .unwrap_or(0)]
-}
-
-pub fn is_locked(provider: ProviderId) -> bool {
-    lock_slot(provider).load(Ordering::SeqCst)
-}
-
-pub(crate) fn engage_lock(provider: ProviderId) -> Trouble {
-    lock_slot(provider).store(true, Ordering::SeqCst);
-    lock_trouble()
-}
-
 fn lock_trouble() -> Trouble {
     Trouble::transient(
-        "the answer did not look like the built-in usage report; automatic refresh is paused until a manual refresh",
+        "the answer did not look like the built-in usage report; automatic refresh is paused until you retry this tool",
     )
 }
 
@@ -100,29 +84,40 @@ fn internal_error() -> Trouble {
 fn query_at(provider: ProviderId, path: Option<PathBuf>, opts: &QueryOptions) -> SnapshotDTO {
     let installed = path.is_some();
     catch_unwind(AssertUnwindSafe(|| {
-        if is_locked(provider) {
-            if !opts.manual {
-                return SnapshotDTO::failed(provider, installed, lock_trouble());
+        if let Some(program) = path.as_deref() {
+            let locked = locks::with(|book| {
+                if opts.unlock {
+                    book.release(provider);
+                }
+                book.check(provider, program)
+            });
+            if locked {
+                let mut snap = SnapshotDTO::failed(provider, installed, lock_trouble());
+                snap.locked = true;
+                return snap;
             }
-            lock_slot(provider).store(false, Ordering::SeqCst);
         }
         let ctx = Ctx {
+            provider,
             path: path.as_deref(),
             opts,
             now: now_ms(),
         };
-        match provider {
+        let mut snap = match provider {
             ProviderId::Claude => claude::read(&ctx),
             ProviderId::Codex => codex::read(&ctx),
             ProviderId::Antigravity => antigravity::read(&ctx),
             ProviderId::Kiro => kiro::read(&ctx),
             ProviderId::Opencode => opencode::read(&ctx),
-        }
+        };
+        snap.locked = path.is_some() && locks::is_locked(provider);
+        snap
     }))
     .unwrap_or_else(|_| SnapshotDTO::failed(provider, installed, internal_error()))
 }
 
 pub(crate) struct Ctx<'a> {
+    pub provider: ProviderId,
     pub path: Option<&'a Path>,
     pub opts: &'a QueryOptions,
     pub now: i64,
@@ -142,6 +137,13 @@ impl Ctx<'_> {
 
     pub fn run(&self, req: &Request) -> Result<Output, Trouble> {
         runner::run(req).map_err(spawn_trouble)
+    }
+
+    pub fn engage_lock(&self) -> Trouble {
+        if let Some(program) = self.path {
+            locks::with(|book| book.engage(self.provider, program));
+        }
+        lock_trouble()
     }
 }
 

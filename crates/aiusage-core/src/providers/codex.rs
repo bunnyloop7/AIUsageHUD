@@ -221,7 +221,7 @@ fn find_rate_limits(v: &Value, depth: usize) -> Option<&Value> {
     obj.values().find_map(|c| find_rate_limits(c, depth + 1))
 }
 
-fn codex_home() -> Option<PathBuf> {
+pub(crate) fn codex_home() -> Option<PathBuf> {
     std::env::var_os("CODEX_HOME")
         .filter(|h| !h.is_empty())
         .map(PathBuf::from)

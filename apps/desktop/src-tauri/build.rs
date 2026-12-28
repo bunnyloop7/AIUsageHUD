@@ -2,6 +2,9 @@ fn main() {
     let manifest = tauri_build::AppManifest::new().commands(&[
         "hud_state",
         "refresh",
+        "retry_provider",
+        "update_config",
+        "set_power",
         "set_pinned",
         "hide_hud",
         "resize_hud",

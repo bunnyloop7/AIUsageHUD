@@ -1,6 +1,4 @@
-use super::{
-    Ctx, Parsed, contains_any, engage_lock, not_installed, parse_iso_ms, run_failure, spend,
-};
+use super::{Ctx, Parsed, contains_any, not_installed, parse_iso_ms, run_failure, spend};
 use crate::model::{ProviderId, SnapshotDTO, Trouble, TroubleSeverity, UsageWindow};
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -75,7 +73,7 @@ pub(crate) fn read(ctx: &Ctx) -> SnapshotDTO {
             snap.extra_usage = u.extra_usage.map(|w| w.normalized(ctx.now));
             snap
         }
-        Parsed::ModelSuspected => SnapshotDTO::failed(provider, true, engage_lock(provider)),
+        Parsed::ModelSuspected => SnapshotDTO::failed(provider, true, ctx.engage_lock()),
         Parsed::Failed(t) if t.severity == TroubleSeverity::Auth || out.success() => {
             SnapshotDTO::failed(provider, true, t)
         }

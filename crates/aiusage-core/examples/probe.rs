@@ -24,6 +24,7 @@ fn main() -> ExitCode {
                 }
             }
             "--manual" => opts.manual = true,
+            "--unlock" => opts.unlock = true,
             other => return usage(&format!("unknown argument {other}")),
         }
     }
@@ -65,6 +66,8 @@ fn main() -> ExitCode {
 }
 
 fn usage(problem: &str) -> ExitCode {
-    eprintln!("{problem}\nusage: probe [--timeout-ms N] [--only claude,codex] [--manual]");
+    eprintln!(
+        "{problem}\nusage: probe [--timeout-ms N] [--only claude,codex] [--manual] [--unlock]"
+    );
     ExitCode::from(2)
 }

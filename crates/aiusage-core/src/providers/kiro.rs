@@ -1,4 +1,4 @@
-use super::{Ctx, Parsed, contains_any, engage_lock, not_installed, run_failure};
+use super::{Ctx, Parsed, contains_any, not_installed, run_failure};
 use crate::model::{Amount, ProviderId, SnapshotDTO, Trouble, UsageWindow};
 use crate::redact::strip_ansi;
 use jiff::Timestamp;
@@ -80,7 +80,7 @@ pub(crate) fn read(ctx: &Ctx) -> SnapshotDTO {
             failed(Trouble::transient("Kiro is not reachable"))
         }
         Parsed::ModelSuspected if out.cancelled => failed(run_failure("kiro-cli chat", &out)),
-        Parsed::ModelSuspected => failed(engage_lock(provider)),
+        Parsed::ModelSuspected => failed(ctx.engage_lock()),
     }
 }
 

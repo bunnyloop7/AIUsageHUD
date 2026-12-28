@@ -54,6 +54,7 @@ const pinBtn = byId<HTMLButtonElement>("b-pin");
 
 const snaps = new Map<string, Snapshot>();
 let hud: HudState | null = null;
+let order: string[] | null = null;
 let pill = false;
 let sentSize = "";
 let minuteTimer: number | undefined;
@@ -149,7 +150,7 @@ function hintRow(key: Key): HTMLElement {
 }
 
 function currentRows(): Row[] {
-  return buildRows([...snaps.values()], hud?.providers ?? []);
+  return buildRows([...snaps.values()], order ?? []);
 }
 
 function render(): void {
@@ -177,7 +178,7 @@ function render(): void {
       r.kind === "data" ? dataRow(r, now) : noteRow(r.name, r.reason, r.trouble),
     );
     if (children.length === 0) {
-      const reported = (hud?.providers ?? []).every((p) => snaps.has(p));
+      const reported = (order ?? []).every((p) => snaps.has(p));
       children.push(hintRow(reported ? "ui.none" : "ui.loading"));
     }
     rowsEl.replaceChildren(...children);
@@ -306,8 +307,15 @@ async function start(): Promise<void> {
     snaps.set(e.payload.provider, e.payload);
     render();
   });
+  await listen<{ providers: string[]; snapshots: Snapshot[] }>("lineup", (e) => {
+    order = e.payload.providers;
+    snaps.clear();
+    for (const s of e.payload.snapshots) snaps.set(s.provider, s);
+    render();
+  });
   await listen<boolean>("pinned", (e) => setPinned(e.payload));
   hud = await invoke<HudState>("hud_state");
+  order ??= hud.providers;
   for (const s of hud.snapshots) if (!snaps.has(s.provider)) snaps.set(s.provider, s);
   document.documentElement.lang = hud.lang;
   document.documentElement.classList.add(`material-${hud.material}`, `platform-${hud.platform}`);

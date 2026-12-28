@@ -1,11 +1,24 @@
+pub mod activity;
+pub mod cache;
+pub mod config;
 pub mod discover;
+pub mod headline;
+pub mod locks;
 pub mod model;
+pub mod poll;
 pub mod providers;
 pub mod redact;
 pub mod runner;
+pub mod store;
 
+pub use cache::Cache;
+pub use config::{HudConfig, LoadedConfig, load_config, save_config};
+pub use headline::{Headline, Level, Thresholds, decorate};
+pub use locks::{is_locked, lock_outdated, persist_locks};
 pub use model::{
     Amount, ProviderId, Slot, SnapshotDTO, Status, Trouble, TroubleSeverity, UsageWindow,
     WindowKind, merge_snapshot,
 };
-pub use providers::{QueryOptions, is_locked, query, query_all};
+pub use poll::{Outcome, Plan, Poller, Start};
+pub use providers::{QueryOptions, query, query_all};
+pub use store::Store;

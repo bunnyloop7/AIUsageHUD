@@ -3,7 +3,7 @@ use crate::i18n::Lang;
 use crate::placement::{self, Rect, TOP_OFFSET};
 use crate::platform::{self, Material};
 use crate::tray::Tray;
-use aiusage_core::{ProviderId, SnapshotDTO};
+use aiusage_core::{HudConfig, ProviderId, SnapshotDTO};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -56,6 +56,14 @@ pub struct HudState {
     pinned: bool,
     providers: Vec<ProviderId>,
     snapshots: Vec<SnapshotDTO>,
+    config: HudConfig,
+    saves_config: bool,
+}
+
+#[derive(Clone, Serialize)]
+struct Lineup<'a> {
+    providers: &'a [ProviderId],
+    snapshots: &'a [SnapshotDTO],
 }
 
 fn area(m: &Monitor) -> Rect {
@@ -123,8 +131,23 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-pub fn publish(app: &AppHandle, snap: &SnapshotDTO, all: &[SnapshotDTO]) {
-    let _ = app.emit_to(LABEL, "snapshot", snap);
+pub fn publish(
+    app: &AppHandle,
+    snap: Option<&SnapshotDTO>,
+    providers: &[ProviderId],
+    all: &[SnapshotDTO],
+) {
+    let _ = match snap {
+        Some(snap) => app.emit_to(LABEL, "snapshot", snap),
+        None => app.emit_to(
+            LABEL,
+            "lineup",
+            Lineup {
+                providers,
+                snapshots: all,
+            },
+        ),
+    };
     if let (Some(tray), Some(shell)) = (app.try_state::<Tray>(), app.try_state::<Shell>()) {
         tray.update(shell.lang, all);
     }
@@ -208,7 +231,7 @@ pub fn menu_action(app: &AppHandle, id: &str) {
         }
         "refresh" => {
             if let Some(hub) = app.try_state::<Arc<Hub>>() {
-                hub.refresh(true);
+                hub.refresh();
             }
         }
         "reset" => reset_position(app),
@@ -230,12 +253,29 @@ pub fn hud_state(shell: State<'_, Shell>, hub: State<'_, Arc<Hub>>) -> HudState 
         pinned: shell.pinned(),
         providers: hub.providers(),
         snapshots: hub.snapshots(),
+        config: hub.config(),
+        saves_config: hub.saves_config(),
     }
 }
 
 #[tauri::command]
 pub fn refresh(hub: State<'_, Arc<Hub>>) {
-    hub.refresh(true);
+    hub.refresh();
+}
+
+#[tauri::command]
+pub fn retry_provider(hub: State<'_, Arc<Hub>>, provider: ProviderId) {
+    hub.retry(provider);
+}
+
+#[tauri::command]
+pub fn update_config(hub: State<'_, Arc<Hub>>, config: HudConfig) -> Result<(), String> {
+    hub.update_config(config)
+}
+
+#[tauri::command]
+pub fn set_power(hub: State<'_, Arc<Hub>>, suspended: bool) {
+    hub.set_suspended(suspended);
 }
 
 #[tauri::command]

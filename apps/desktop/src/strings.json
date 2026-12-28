@@ -25,7 +25,8 @@
     "err.auth": "로그인 필요",
     "err.setup": "설정 필요",
     "err.unsupported": "지원 안 됨",
-    "err.nodata": "데이터 없음"
+    "err.nodata": "데이터 없음",
+    "err.locked": "자동 조회 멈춤"
   },
   "en": {
     "tray.toggle": "Show/Hide HUD",
@@ -53,6 +54,7 @@
     "err.auth": "Sign-in needed",
     "err.setup": "Setup needed",
     "err.unsupported": "Not supported",
-    "err.nodata": "No data"
+    "err.nodata": "No data",
+    "err.locked": "Auto refresh paused"
   }
 }
