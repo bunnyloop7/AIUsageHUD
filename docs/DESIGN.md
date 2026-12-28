@@ -1,0 +1,258 @@
+# AIUsageHUD 설계 문서
+
+- 작성일: 2026-12-28 (KST)
+- 상태: 설계 완료, M0 검증 착수 전 (코드 및 배포 파일 없음)
+- 대상 플랫폼: **Windows 10/11 (x64 / arm64)** 및 **macOS 14+ (Apple Silicon 우선)** 공용
+- 본 문서는 제품·아키텍처·검증 기준의 단일 설계 문서(SSOT)이며, M0 실측 및 구현 중 변경되는 결정은 이 문서에 반영합니다.
+
+---
+
+## 0. 결론 및 아키텍처 판정
+
+| 항목 | 결정 |
+| --- | --- |
+| 제품 | Windows와 macOS에서 5개 AI 코딩 도구(`Claude Code`, `Codex`, `Antigravity`, `Kiro`, `OpenCode Go`)의 사용량·리셋·소진 페이스를 초소형 항상-위(Always-on-Top) HUD로 상시 확인하는 데스크톱 유틸리티 |
+| 핵심 원칙 | ① 화면 점유 최소화 ② 작업 창 포커스·우측 상단 버튼 비침해 ③ 공식 CLI · 0-토큰 · 무(無)자격증명 스크래핑 ④ Windows·macOS 동일 핵심 경험 |
+| 기술 스택 | **순수 Rust 공통 코어(`crates/aiusage-core`) + Tauri v2 초경량 크로스플랫폼 UI(`apps/desktop`, 프레임워크 없는 Vanilla TS/CSS)** |
+| 코어/UI 경계 | 도메인·CLI 실행·파서·폴러·페이스·추천·알림·캐시는 전부 `aiusage-core`가 소유하고, UI 셸은 직렬화 가능한 `SnapshotDTO` / `HudCommand` / `HudConfig` 계약만 소비 |
+| 상태 저장 | OS 표준 로컬 앱 데이터 경로(`%LOCALAPPDATA%\AIUsageHUD` / `~/Library/Application Support/AIUsageHUD`). 계정·텔레메트리·외부 서버 전송 없음 |
+| 배포 | MIT 오픈소스, GitHub Releases(Windows 설치기/포터블, macOS `.dmg`) + macOS Homebrew Tap Cask. 로컬 CLI 실행이 필요해 macOS App Sandbox 및 Mac App Store 배포는 제외 |
+
+**아키텍처 판정: `조건부 채택`.**
+- **채택 이유**: Windows와 macOS 양쪽에서 단일 UI 코드베이스로 초소형 HUD와 한/영 타이포그래피를 일관되게 유지하면서, OS 민감 영역(프로세스 트리 종료, 무콘솔 실행, 전원/잠금 감지, 파싱, 페이스 계산)은 순수 Rust 코어 하나로 통일할 수 있습니다. Electron(150~300 MB RAM)보다 훨씬 가볍고, 처음부터 Win32/WinUI + SwiftUI 2벌의 네이티브 UI를 유지하는 이중 비용도 피합니다.
+- **통과 조건 (M0 Go/No-Go 게이트)**: §6의 측정 기준(양 OS 한글 IME 유지 비활성 클릭·드래그, 자식 WebView 프로세스 포함 유휴 메모리·CPU 상한, 5개 CLI × 양 OS 실측, 기본 오프셋 실캡처) 통과.
+- **리스크 및 롤백 조건**: Tauri WebView(WebView2 / WKWebView)가 M0에서 ① 비활성 클릭 중 포커스·IME 이탈을 막지 못하거나 ② 자식 프로세스 포함 유휴 메모리 상한(목표 ≤ 90 MB)을 지속 초과하면, `crates/aiusage-core`는 100% 그대로 유지한 채 UI 셸만 OS별 경량 네이티브(Windows Win32/Direct2D, macOS SwiftUI/AppKit `NSPanel`)로 교체합니다.
+
+### 기각한 대안 요약
+
+| 대안 | 장점 | 기각 사유 |
+| --- | --- | --- |
+| macOS 전용 Swift 6 앱 | macOS에서 최소 메모리(~25 MB)와 직관적 AppKit 제어 | Windows 미지원 — 공용 요구사항 위배 |
+| Rust 코어 + OS별 네이티브 UI 2벌 (처음부터) | 양 OS 최저 메모리(15~30 MB) | Windows·macOS 교대 개발 시 UI/레이아웃/i18n을 처음부터 2벌 유지해야 하는 복잡도 과다 (M0 실패 시 롤백 경로로 유보) |
+| Electron | 크로스플랫폼 단순성 | 상시 floating 초소형 HUD 대비 150~300 MB RAM 및 100 MB+ 번들 크기 과다 |
+
+---
+
+## 1. 제품 정의 및 경쟁 프로그램 분석
+
+### 1.1 경쟁 프로그램 비교 (2026년 12월 공개 자료 기준)
+
+*주의: 경쟁 앱의 가격·지원 도구 수는 변동될 수 있으므로 외부 홍보 문구에 인용할 때는 공식 페이지에서 재확인해야 합니다.*
+
+| 프로그램 | 지원 OS / 형태 | 주요 지원 도구 | 수집·인증 방식 | 가격 / 라이선스 | AIUsageHUD 대비 한계 |
+| --- | --- | --- | --- | --- | --- |
+| **CodexBar** (`steipete/CodexBar`) | macOS(메뉴바) + Linux CLI | 60+ (Codex, Claude, Cursor, Gemini, Antigravity 등) | 로컬 CLI·세션·쿠키·API 재사용 | 무료 / MIT | Windows GUI 없음, 메뉴바 팝오버 중심이라 상시 떠 있는 이동식 미니 HUD가 아님 |
+| **AI Usage Menubar** (`burakgon/ai-usage-menubar`) | macOS 메뉴바 | Claude, Codex, Cursor, Antigravity, Kiro 등 | 로컬 CLI 로그인 재사용 | 무료 / 오픈소스 | macOS 전용, 메뉴바 클릭형이라 상시 시야 유지 불가 |
+| **TokenEater** | macOS 메뉴바 + 위젯 + 에이전트 오버레이 | Claude Code, Codex 중심 | 로컬 `.jsonl` 로그 파싱 | 무료 / 오픈소스 | macOS 전용, 5종(Antigravity 모델 그룹·Kiro·OpenCode Go 포함) 통합 및 추천 도구 부재 |
+| **SessionWatcher** | macOS + Windows, 메뉴바/트레이 + 플로팅 위젯 | 20+ (Claude, Codex, Cursor, Copilot, Gemini 등) | 로컬 도구 자동 감지 | 유료 (약 \$6.99~8.99+, 구독/평생 플랜) | 유료 상용, Antigravity·Kiro·OpenCode Go 공식 0-토큰 조합 및 오픈소스 확장성 부재 |
+| **UsageBar** | macOS 메뉴바 (크로스플랫폼 확장) | Claude, Codex, Cursor, Gemini CLI, Copilot 등 | 로컬 자격증명/키체인 | 부분유료 (단일 무료 / Pro 유료) | 멀티 도구 유료, 메뉴바 중심 UI |
+| **Notchy / Vibe Island / QuotaView** | macOS 노치(Dynamic Island) HUD | Claude, Codex, Gemini 등 | 로컬 CLI / 키체인 | 무료(일부) / 유료 번들 | macOS 노치 의존 — Windows 및 외장 모니터에서 일관된 경험 불가 |
+| **quota-float** (`change-42-yhmm/quota-float`) | Windows + macOS 플로팅 위젯 | Codex, Claude, API 중심 | 로컬/API | 오픈소스 | 5종 공식 0-토큰 파서·균등 페이스 마크·소진 예측(`▲`)·추천 도구 부재 |
+
+### 1.2 핵심 차별점 (M1 우선순위)
+
+1. **Windows·macOS 공용 초소형 이동식 HUD가 기본 형태**: 노치나 메뉴바 공간에 종속되지 않고, 작업 창 우측 상단 버튼을 피한 위치에 상시 표시되며 자유 이동·2단 최소화를 양 OS에서 동일하게 지원합니다.
+2. **5개 AI 도구 100% 공식 CLI · 0-토큰 수집**: `Claude Code`, `Codex`, `Antigravity`(모델 그룹별), `Kiro`(월간 크레딧), `OpenCode Go`(5h/7d/월간)를 비밀번호·브라우저 쿠키·비공개 API 없이 조회합니다.
+3. **행동 결정을 돕는 페이스·추천 인텔리전스**: 균등 소진 페이스 마크, 현재 소진 속도 기반 예상 소진 시점(`▲`), 지금 가장 여유가 큰 다음 추천 도구(`★`), 상위 한도 차단(`blockedBy`), 임계치/리셋 엣지 알림을 한 화면에 압축합니다.
+4. **오픈소스(MIT) · 100% 로컬 · 단일 인스턴스**: 텔레메트리·계정·외부 중계 서버가 없고, 중복 실행 방지와 전원/절전 감지로 상시 구동 부담을 낮춥니다.
+
+---
+
+## 2. UX · 윈도우 · 위치 · 최소화 상세 설계
+
+### 2.1 3가지 UI 밀도 상태 (화면 점유 최소화)
+
+```text
+[1. 기본 초소형 HUD (~224 × 118~176 DIP, 우측 상단 앵커 고정)]
+┌──────────────────────────────────┐  ← 마우스 호버 시 상단 미세 툴바 표시:
+│ [📌][−][▾][↻][⚙]                 │    핀고정 / 알약접기 / 트레이·메뉴바 숨김 / 새로고침 / 설정
+├──────────────────────────────────┤
+│ ★ Claude   5h 42%  3h05  ██████░ │  ← ★ = 지금 가장 여유로운 추천 도구
+│   Codex    5h 67%  1h40  █████▲░ │  ← | = 균등 소진 페이스 마크, ▲ = 리셋 전 소진 예측
+│   AG·Gem   5h 20%  4h00  ██|░░░░ │
+│   Kiro     Mo 30% 13d21h ████|░░ │
+│   OpenCode 5h 24%  2h15  ██|░░░░ │
+└──────────────────────────────────┘
+
+[2. 알약 접기 / Compact Pill (~142 × 26 DIP, 우측 상단 앵커 유지)]
+┌─────────────────────────┐
+│ ★ Cl 42% · Cx 67%  [⤢]  │  ← 1줄 초소형 캡슐 (클릭/더블클릭으로 즉시 펼침)
+└─────────────────────────┘
+
+[3. 인라인 상세 확장 (도구 행 클릭 시 아래쪽으로만 확장, 우측 상단 앵커 고정)]
+  - 해당 도구의 5h / 7d / modelWeekly / extraUsage / monthly 전체 바 및 리셋 시각
+  - 현재 페이스 기준 예상 소진 시점(▲) 및 크레딧 잔량(Kiro `2989/10000`)
+  - Antigravity 모델 그룹 선택 전환
+  - 오류 발생 시 원인 분류 + 복사 가능한 CLI 명령어(예: `codex login`) / 1클릭 `claude auth login`
+```
+
+- **레이아웃 모드 2종**:
+  - **초압축 1줄/도구 (기본)**: 도구당 가장 빡빡한 한도(`tightest`) 또는 `5h`/`7d` 선택 표시 — 3개 도구 기준 높이 ~110 DIP, 5개 도구 기준 ~165 DIP.
+  - **2줄/도구 (옵션)**: 도구당 `5h + 7d` 두 줄을 동시 표시.
+- **표시 옵션**: 사용률(`used`) / 잔여율(`remaining`) 전환, 리셋 카운트다운(`3h05`) / 날짜시각(`12/28 21:00`) 전환, 경고 임계치(기본 주황 75% / 빨강 90%), 반투명 배경 + 불투명도 조절(75~100%, 호버 시 100%).
+
+### 2.2 OS별 윈도우 · 항상 위 · 포커스 비침해 · 최소화 모델
+
+| 항목 | Windows 10/11 구현 | macOS 14+ 구현 | 공통 사용자 동작 |
+| --- | --- | --- | --- |
+| **항상 위 (기본 ON)** | `SetWindowPos(HWND_TOPMOST, SWP_NOACTIVATE)` / 해제 시 `HWND_NOTOPMOST` | `NSPanel` `level = .floating` ↔ `.normal` | 실행 시 기본 ON. HUD 핀 버튼·트레이/메뉴바·단축키로 즉시 해제/복원 |
+| **포커스 비침해** | M0에서 Tauri `focusable(false)` 우선 점검 → 부족 시 `WS_EX_NOACTIVATE` + `WM_MOUSEACTIVATE` → `MA_NOACTIVATE` | M0에서 Tauri `focusable(false)` 우선 점검 → 부족 시 `NSPanel` `.nonactivatingPanel` (`canBecomeKey = false`) | HUD 클릭·드래그 시 IDE/브라우저 입력 포커스와 **한글 IME 조합 유지** |
+| **작업표시줄 / Dock** | `skip_taskbar(true)` (`WS_EX_TOOLWINDOW`) | `ActivationPolicy::Accessory` (Dock 미표시) | 작업표시줄/Dock 공간을 점유하지 않음 |
+| **2단 최소화** | ① **알약 접기** (제자리 1줄 축소)<br>② **시스템 트레이 숨김** (`window.hide()`, 트레이 아이콘에 상태 툴팁/배지) | ① **알약 접기** (제자리 1줄 축소)<br>② **메뉴바 숨김** (`window.hide()`, 메뉴바 아이콘에 요약 `%`/배지) | OS 표준 Dock/Taskbar 최소화 대신 일관된 2단 최소화 채택 |
+| **핀 해제 시 창 찾기** | 트레이 아이콘 클릭 또는 전역 단축키 → `show()` + `SetWindowPos(HWND_TOP)` (또는 일시적 topmost 토글 후 복귀) | 메뉴바 아이콘 클릭 또는 전역 단축키 → `orderFrontRegardless()` | 핀 해제 후 다른 창 뒤로 숨어도 즉시 최전면 복귀 |
+| **설정 창** | 별도 일반 활성화 Tauri 창 (열 때 생성, 닫을 때 파괴) | 별도 일반 활성화 `NSWindow` (열 때 `NSApp.activate`, 닫을 때 파괴) | 키보드 입력·한글 IME·경로 입력 시 비활성 HUD 창과 충돌 원천 제거 |
+| **전역 단축키** | `tauri-plugin-global-shortcut` (`RegisterHotKey`), 기본 예: `Ctrl+Alt+U` | `tauri-plugin-global-shortcut` (Carbon `RegisterEventHotKey`), 기본 예: `Ctrl+Option+U` | macOS 접근성(TCC) 권한 불필요, 설정에서 변경/해제 가능 |
+| **단일 인스턴스** | `tauri-plugin-single-instance` | `tauri-plugin-single-instance` | 중복 실행 방지(기존 인스턴스 HUD 표시/앞으로 가져오기, 중복 폴링·캐시 경합 차단) |
+| **가상 데스크톱 / 전체화면** | 가상 데스크톱 표시 옵션(필요 시 pin) 및 전체화면 앱 감지 시 자동 숨김 옵션 | `collectionBehavior = [.canJoinAllSpaces, .stationary]` + 옵션 `.fullScreenAuxiliary` (전체화면 영상 시 숨김 토글) | 작업 Spaces 전환 추적 및 영상 시청 시 방해 최소화 |
+
+### 2.3 기본 위치(우측 상단 살짝 아래) · 자유 드래그 · 멀티모니터
+
+- **기본 위치 계산 (논리 DIP / pt 단위)**:
+  - **Windows**: 대상 모니터 작업영역(`rcWork`, 작업표시줄 제외) 기준 `x = rcWork.right - width - 14`, `y = rcWork.top + topOffset` (초기 기본값 **`topOffset = 92 DIP`** — 최대화 창 우측 상단의 `— □ ✕` 타이틀바 ~32 DIP + Chrome/Edge/VS Code 탭·주소창·액션바 ~76~88 DIP 회피).
+  - **macOS**: 대상 화면 `visibleFrame`(메뉴바·노치 제외) 기준 `x = visibleFrame.maxX - width - 14`, `y = visibleFrame.maxY - topOffset - height` (초기 기본값 **`topOffset = 88 pt`** — 타이틀바 + Chrome/VS Code 탭·우측 툴바 회피).
+  - 초기 기본값은 M0에서 양 OS 주요 앱(Chrome/Edge, VS Code, Finder/Explorer) 최대화 캡처로 최종 조정하며, 설정에서 `상단 여백(Top Offset)` 조절 및 **"기본 위치로 복귀 (Reset Position)"** 버튼을 항상 제공합니다.
+- **우측 상단 앵커 고정 리사이즈**:
+  - 알약 ↔ 기본 HUD ↔ 인라인 상세 확장으로 높이나 너비가 변할 때 **우측 상단 꼭짓점 좌표를 고정**해 창이 엉뚱한 방향으로 튀지 않게 합니다(특히 좌하단 원점을 쓰는 macOS에서 `origin.x`/`origin.y`를 역산).
+- **모니터별 영구 위치 기억 및 폴백 키**:
+  - **1순위 영구 키**: macOS `CGDisplayCreateUUIDFromDisplayID` UUID, Windows `DISPLAYCONFIG` 모니터 디바이스 경로/EDID 식별자.
+  - **2순위 폴백 키** (동일 모델 듀얼 모니터에서 EDID 시리얼이 `0`이거나 영구 ID가 없을 때): `모니터이름 + 논리해상도 + 작업영역원점버킷` 조합 키로 충돌 방지.
+  - 저장값은 절대 좌표가 아니라 작업영역 우측 상단 기준 **논리 DIP 상대 오프셋**으로 저장하며, 모니터 연결/해제·DPI 변경 시 현재 작업영역 안으로 자동 클램핑합니다.
+
+---
+
+## 3. 프로바이더 × OS 매트릭스 및 CLI 실행 계약
+
+### 3.1 5개 프로바이더 × OS 매트릭스
+
+모든 프로바이더는 **비대화형 출력(JSON / JSONL / JSON-RPC / stdout 테이블)**을 사용하므로 PTY(ConPTY / `openpty`)나 키체인 직접 읽기, 브라우저 쿠키 스크래핑이 필요 없습니다. 단, 실제 OS별 CLI 동작 여부는 **M0 실측 항목**으로 검증합니다.
+
+| 프로바이더 | 조회 명령 및 방식 | PTY 필요 | Windows 탐색 경로 (`.exe` 직접, `.cmd` 회피) | macOS 탐색 경로 | 인증 주체 | 0-토큰 근거 | 검증 상태 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **Claude Code** | `claude -p /usage --output-format stream-json --verbose --model haiku --effort low --tools "" --strict-mcp-config --setting-sources project --no-session-persistence` (`CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, `DISABLE_AUTOUPDATER=1`). 미보고 구버전 CLI에서만 수동 갱신 시 단발 Haiku 폴백(백그라운드 자동 갱신은 `/usage` 전용). 선택적 status line 캐시. | 불필요 | `claude.exe`, `%USERPROFILE%\.local\bin\claude.exe` | `~/.local/bin/claude`, `/opt/homebrew/bin/claude`, `/usr/local/bin/claude`, `PATH` | `claude` CLI 자체 로그인(앱이 키체인 직접 미접근) | 내장 `/usage` 리포트는 모델 호출 없이 `usage_report` 반환 | M0 양 OS 실측 필요 |
+| **Codex (OpenAI)** | ① 원샷 `codex app-server` (stdio JSON-RPC: `initialize` → `initialized` → `account/rateLimits/read` → stdin 종료) ② `%USERPROFILE%\.codex\sessions` / `~/.codex/sessions`의 `rollout-*.jsonl` tail(512 KB) 파싱(Windows 오픈 파일 mtime 지연을 피하기 위해 이벤트 JSON `timestamp` 우선). 둘 중 최신값 채택. | 불필요 | `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe`, `codex.exe`, `%APPDATA%\npm\node_modules\@openai\codex\node_modules\@openai\codex-win32-<arch>\vendor\<triple>\bin\codex.exe` | `~/.local/bin/codex`, `/opt/homebrew/bin/codex`, `/usr/local/bin/codex`, `PATH` | `codex` CLI 자체 로그인 + 로컬 세션 로그 | `account/rateLimits/read` RPC 및 로컬 로그 읽기(모델 호출 없음) | M0 양 OS 실측 필요 |
+| **Antigravity** | `agy usage --json` (`AGY_CLI_DISABLE_AUTO_UPDATE=true`), 구버전 CLI에서 미지원 오류 시 `agy --print /usage --print-timeout 20s --output-format json` 폴백. | 불필요 | `ANTIGRAVITY_CLI_PATH`, `%LOCALAPPDATA%\agy\bin\agy.exe`, `agy.exe` | `ANTIGRAVITY_CLI_PATH`, `~/.local/bin/agy`, `/opt/homebrew/bin/agy`, `/usr/local/bin/agy`, `PATH` | `agy` CLI 자체 로그인 | 내장 usage 명령 JSON 응답(모델 호출 없음) | M0 양 OS 실측 필요 |
+| **Kiro** | `kiro-cli whoami`로 로그인 확인 후 `kiro-cli chat --no-interactive --v2 /usage` (`--v2` 미지원 시 `--v2` 제외 재시도). 사용량 테이블 정규식 일치 시에만 성공 처리하며, 미인식 응답/타임아웃 시 크레딧 오소모를 막기 위해 수동 새로고침 전까지 자동 재시도 잠금(safety lock). | 불필요 | `%LOCALAPPDATA%\Kiro-Cli\kiro-cli.exe`, `kiro-cli.exe` | `~/.local/bin/kiro-cli`, `/opt/homebrew/bin/kiro-cli`, `/usr/local/bin/kiro-cli`, `PATH` | `kiro-cli` 자체 로그인 | `--no-interactive --v2 /usage` 내장 크레딧 테이블(모델 호출 0 크레딧) | M0 양 OS 실측 필요 |
+| **OpenCode Go** | `opencode --version`(v2+ 확인) → 백그라운드 폴링 시 `opencode service status` 확인(미실행이면 자동 기동 안 함) → `opencode api experimental.usage.limits` JSON 파싱. | 불필요 | `%USERPROFILE%\.opencode\bin\opencode.exe`, `%APPDATA%\npm\node_modules\@opencode\cli\bin\opencode.exe`, `opencode.exe` | `~/.opencode/bin/opencode`, `/opt/homebrew/bin/opencode`, `/usr/local/bin/opencode`, `PATH` | `opencode` CLI 자체 인증(`opencode auth login`) | 로컬 서비스 usage API 조회(모델 호출 없음) | M0 양 OS 실측 필요 |
+
+### 3.2 크로스OS CLI 실행·프로세스·전원 계약
+
+1. **셸 인젝션 금지 및 실행 경로 해석**:
+   - 모든 CLI는 셸 문자열이 아닌 **절대 경로 + 인자 배열**로 직접 실행합니다(`os::temp_dir()`을 작업 디렉터리로 사용해 프로젝트 설정 오염 방지).
+   - **macOS GUI 환경 PATH 보완**: Finder/LaunchServices에서 실행된 앱은 최소 PATH만 받으므로, 시작 시 1회 사용자의 `$SHELL`(미설정 시 `/bin/zsh`)으로 `env -0`를 **로그인 비대화형(`-l -c 'env -0'`, `-i` 금지, 3초 타임아웃)**으로 캡처해 캐시하고, 알려진 표준 경로(`/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, `~/.opencode/bin`)를 병합합니다. `.zshrc` 등에만 있는 버전 매니저(`nvm`/`volta`/`mise`) 경로를 보완하기 위해 **설정 창에서 프로바이더별 CLI 실행 파일 경로를 직접 지정**할 수 있습니다.
+   - **Windows 무콘솔 실행**: 모든 자식 프로세스에 `CREATE_NO_WINDOW`(`0x08000000`) 플래그를 적용해 백그라운드 폴링 시 콘솔 창 깜빡임을 원천 차단합니다.
+2. **비동기 파이프 읽기 및 프로세스 트리 정리**:
+   - `stdout`과 `stderr`는 프로세스 종료를 기다리기 전에 **비동기 태스크로 동시 수집**하며 최대 버퍼(4 MB)를 제한해 64 KB 파이프 버퍼 교착(deadlock)을 방지합니다.
+   - **프로세스 트리 강제 정리**: 타임아웃 또는 취소 시 직계 자식만 죽이면 Node 하위 프로세스가 잔류할 수 있습니다.
+     - **Windows**: 실행마다 Windows Job Object(`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`)에 프로세스를 연결해 핸들 종료 시 프로세스 트리 전체를 회수.
+     - **macOS**: `pre_exec`에서 `setpgid(0, 0)`으로 독립 프로세스 그룹을 생성하고 타임아웃 시 `kill(-pgid, SIGTERM)` → 유예(2초) → `kill(-pgid, SIGKILL)` 수행.
+   - `stderr` 요약은 경로와 토큰 패턴(`Bearer ...`, `sk-...`, JWT 등)을 마스킹한 120자 이내로만 UI 진단 메시지에 노출합니다.
+3. **활동 기반 스마트 폴링 및 전원/잠금 감지**:
+   - **파일 mtime 활동 감지** (내용 미읽음): Claude(`~/.claude/projects/*/*.jsonl` 턴 종료 30초 후), Antigravity(`~/.gemini/antigravity*/conversations`), Kiro(`~/.kiro/sessions`) 파일 변경 시각을 관찰해 사용 직후에만 빠르게 갱신하고, 미사용 시에는 긴 유휴 간격(15~30분)으로 전환합니다.
+   - **절전·화면 잠금 일시중지**:
+     - Windows: `WM_POWERBROADCAST`(`PBT_APMSUSPEND`/`PBT_APMRESUMEAUTOMATIC`) + `WTSRegisterSessionNotification`(`WTS_SESSION_LOCK`/`UNLOCK`).
+     - macOS: `NSWorkspace.willSleepNotification` / `didWakeNotification` / `screensDidSleepNotification` / `com.apple.screenIsLocked`.
+     - 잠자기·잠금 중에는 백그라운드 폴링을 중단하고, 깨어나거나 잠금이 해제되면 리셋 시각 경과 여부를 확인해 즉시 갱신합니다.
+4. **런타임 데이터 경로 및 외부 캐시 격리**:
+   - 캐시(`*-limits.json`), 페이스 이력(`pace.json`), 알림 메모리(`alerts.json`), 로그(선택적 디버그 로그)는 반드시 OS 표준 로컬 앱 데이터 폴더에 저장합니다.
+     - Windows: `%LOCALAPPDATA%\AIUsageHUD\`
+     - macOS: `~/Library/Application Support/AIUsageHUD/`
+   - JSON 저장은 임시 파일 작성 후 원자적 `rename`으로 교체합니다.
+   - *M2+ 선택 옵션*: 동일 PC에서 외부 Stream Deck 플러그인(`~/.streamdeck-aiusage/*.json`)을 함께 쓰는 경우, 사용자가 옵션을 켰을 때만 엄격한 스키마·타임스탬프 검증을 거쳐 읽기 전용으로 최신 값을 재사용하고, 스키마 불일치·파싱 실패 시 즉시 자체 CLI 조회로 자동 폴백합니다(M1 MVP에서는 완전 독립 동작).
+
+---
+
+## 4. 아키텍처 경계 및 도메인 인텔리전스 (`crates/aiusage-core`)
+
+```mermaid
+flowchart TD
+    UI["apps/desktop UI (Vanilla TS/CSS - HUD, Pill, Settings)"] <-->|"JSON IPC (SnapshotDTO / HudCommand)"| SHELL["Tauri v2 Thin Shell (Window, Tray, Hotkey, SingleInstance)"]
+    SHELL <-->|"Pure Rust API"| CORE["crates/aiusage-core (UI-Agnostic)"]
+
+    CORE --> POL["PollingCoordinator (Backoff, Cooldown, Wake/Lock)"]
+    CORE --> DOM["Domain Engine (PaceEngine, HeadroomPicker, AlertTracker, Troubles)"]
+    CORE --> STORE["Atomic Local Store (AppData / Application Support)"]
+
+    POL --> P["5 Official CLI Providers (Claude, Codex, Antigravity, Kiro, OpenCode)"]
+    P --> RUN["ProcessRunner (Async Pipe, Job Object / Process Group, Login Env)"]
+```
+
+### 4.1 코어 ↔ UI 경계 계약 (UI 셸 교체 가능성 보장)
+
+- `crates/aiusage-core`는 `tauri`, Win32 UI, AppKit에 **일절 의존하지 않습니다**.
+- 외부 노출 계약은 다음 3가지로 고정합니다:
+  1. `SnapshotDTO`: 도구별 상태(`ok`/`loading`/`setup`/`no-data`/`unsupported`/`error`), 윈도우(`fiveHour`/`sevenDay`/`modelWeekly`/`extraUsage`/`monthly`/`slots`), `usedPercent`, `resetsAt`, `runsOutAt`, `paceExpectedPercent`, `blockedBy`, `stale`, `observedAt`, `alertKind`, `recommendedNext`, `trouble`
+  2. `HudCommand`: `RefreshAll`, `RefreshProvider(id)`, `AcknowledgeAlert(id)`, `TriggerClaudeLogin`, `UpdateConfig(HudConfig)`, `SetPowerState(Active | Suspended)`
+  3. `HudConfig`: 활성 도구 목록, 레이아웃(`compact1Line` / `dual2Line`), 표시 방식(`used` / `remaining`), 리셋 포맷(`countdown` / `datetime`), 임계치(`warnAt`/`critAt`), Antigravity 모델 그룹, 커스텀 CLI 경로, 언어(`ko` / `en`), 불투명도, `topOffset`, 모니터별 위치 맵
+- Tauri `#[tauri::command]` 핸들러는 입력을 `HudCommand`로 전달하고 `SnapshotDTO`를 직렬화 반환하는 얇은 어댑터로 제한합니다.
+
+### 4.2 도메인 로직 명세
+
+- **균등 소진 페이스 마크 (`PaceEngine`)**: 현재 윈도우 경과 비율에 해당하는 지점을 게이지 위 세로 마크로 표시.
+- **소진 시점 예측 (`runsOutAt`, `▲`)**: 5시간 한도는 최근 1시간(최소 15분 간격), 7일 한도는 최근 24시간(20~36시간 범위)의 사용 속도를 측정하고(충분한 이력이 없으면 윈도우 평균 사용, 사용률 10% 미만·초기 구간은 미표시), 리셋보다 2% 이상 빨리 100%에 도달할 예상일 때만 남은 시간을 표시합니다.
+- **다음 추천 도구 (`HeadroomPicker`, `★`)**: 2개 이상 도구가 정상 수치를 보고하고 최상위 후보가 경고 임계치 미만·비차단 상태이며 다른 도구 대비 여유 점수(남은 비율 ÷ 남은 기간 비율; 장기 한도 우선, 5시간 한도 부족 시 감점)가 1.2배 이상 뚜렷하게 높을 때 추천 마크를 표시합니다.
+- **상위 한도 차단 (`blockedBy`)**: 7일 또는 월간 한도가 100%에 도달하면 5시간 한도가 남아 있어도 차단 상태와 실제 재사용 가능 시각을 표시합니다.
+- **엣지 알림 (`AlertTracker`)**: 임계치(`critAt`) 최초 돌파 시 에피소드당 1회 경고, 고사용/차단 상태였던 윈도우가 실제 롤오버로 복구되면 1회 초록 리셋 알림(클릭 시 해제, 재시작 간 상태 유지).
+
+---
+
+## 5. 저장소 구조 및 크로스OS 개발 규약
+
+```text
+AIUsageHUD/
+├── .gitattributes              # LF 기본, .bat/.cmd/.ps1 CRLF, 바이너리 명시
+├── .gitignore                  # 비밀, 빌드 산출물(target/node_modules/dist/src-tauri/gen), 임시/충돌 파일
+├── LICENSE                     # MIT
+├── README.md                   # 한국어 · English
+├── docs/
+│   └── DESIGN.md               # 본 설계 문서
+├── Cargo.toml                  # (M0) Rust 워크스페이스 + Cargo.lock 커밋
+├── package.json                # (M0) 프론트엔드 빌드 스크립트 + package-lock.json 커밋
+├── crates/
+│   └── aiusage-core/           # (M0) 순수 Rust 코어 + 골든 픽스처 단위 테스트
+├── apps/
+│   └── desktop/                # (M0) Tauri v2 셸 + 초경량 Vanilla TS/CSS HUD UI
+└── tests/
+    └── fixtures/               # (M0) 익명화된 5개 CLI 출력 골든 픽스처
+```
+
+- **크로스OS Git 위생**:
+  - 저장소 로컬 설정: `core.filemode false`, `core.autocrlf false`.
+  - `.sh` 스크립트를 추가할 때는 `git update-index --chmod=+x`로 실행 비트를 명시 기록합니다.
+  - `Cargo.lock`과 `package-lock.json`은 커밋해 Windows·macOS 양쪽에서 동일한 의존성 트리를 보장합니다.
+  - OS별 생성물(`target/`, `node_modules/`, `dist/`, `apps/desktop/src-tauri/gen/`)은 커밋하지 않으며, 로컬 도구 동기화 환경에서도 제외합니다.
+- **배포 및 서명 정책**:
+  - **Windows**: NSIS / MSI 설치 파일 + 포터블 `.zip` (GitHub Releases). 코드 서명 인증서 도입 전까지 Windows SmartScreen 안내를 README에 명시합니다.
+  - **macOS**: Apple Silicon `.dmg` + `.sha256` (GitHub Releases, ad-hoc 서명) + Homebrew Tap Cask (`brew install --cask bunnyloop7/tap/aiusagehud`). 공증 전까지 해당 `.app` 경로에 한정된 Gatekeeper quarantine 해제 명령을 Cask caveats와 README에 명시합니다.
+
+---
+
+## 6. 단계별 로드맵 및 측정 가능한 M0 검증 기준 (M0 → M3)
+
+### M0: 크로스OS 기술 스파이크 (Go / No-Go 게이트)
+
+본격 기능 개발 전에 가장 위험한 4가지 가설을 **Windows와 macOS 양쪽에서 실측**합니다.
+
+| 검증 영역 | 측정 시나리오 | 통과 기준 (Pass) | 실패 시 조치 |
+| --- | --- | --- | --- |
+| **1. 포커스 비침해 & 한글 IME** | Windows(메모장·VS Code) 및 macOS(VS Code·메모)에서 **한글 IME 조합 중** HUD 핀/접기/새로고침 클릭 및 HUD 드래그 | 원 앱의 활성 상태·캐럿·한글 조합 문자열이 끊기지 않음 (Tauri `focusable(false)` 우선 측정 → 미흡 시 OS 훅 적용 후 재측정) | WebView2/WKWebView 자식 뷰가 포커스를 탈취해 우회 불가 시 UI 셸을 OS 네이티브로 전환 |
+| **2. 유휴 메모리 & CPU** | 기본 HUD 1창 표시 상태로 **유휴 10분 후 / 유휴 1시간 후** 측정 (Windows: `AIUsageHUD.exe` + 모든 자식 `msedgewebview2.exe` Private Working Set 합계; macOS: `AIUsageHUD` + WebContent/Networking/GPU `phys_footprint` 합계) | 합계 메모리 **≤ 90 MB**, 1시간 평균 유휴 CPU **< 1%**, 설정 창 닫은 뒤 메모리 회수 확인 | 90 MB 초과가 구조적 WebView 한계로 확인되면 UI 셸만 OS 네이티브로 전환 |
+| **3. 기본 위치 & 멀티모니터** | 노치 맥북 내장 Retina + 외장 모니터, Windows 기본/고DPI(125~150%)에서 Chrome/Edge·VS Code·Finder/Explorer 최대화 화면에 HUD 띄우고 캡처 | 최대화 창 우측 상단 버튼(`— □ ✕`, 툴바/탭)과 겹침 없음, 알약↔펼침 시 우측 상단 앵커 이동 0px, 모니터 분리/재연결 시 화면 밖 유실 없음 | OS별 기본 `topOffset` 상수 보정 후 재캡처 |
+| **4. 5개 CLI × 양 OS 실행** | Windows·macOS에서 5개 CLI 실제 조회 + 인위적 짧은 타임아웃 유발 테스트 | 설치된 CLI 0-토큰 파싱 성공, Windows 콘솔 깜빡임 0회, 타임아웃 후 잔여 자식 프로세스 0개, 64 KB 초과 출력에서 교착 없음 | 프로바이더별 탐색 경로·종료 로직 수정 |
+
+### M1: 핵심 MVP (`v0.1.0-alpha`)
+
+- `crates/aiusage-core`: 5개 프로바이더 파서·폴러·골든 픽스처 `cargo test` 통과
+- 초소형 HUD(기본 1줄/도구 + 2줄/도구 전환), 핀 토글(기본 항상 위), 알약 접기, 트레이/메뉴바 최소화·복원, 자유 드래그·모니터별 위치 저장·기본 위치 복귀, 단일 인스턴스, 한/영(KO/EN) UI, 오류 원인 안내
+- 양 OS 실빌드 실행 및 핵심 흐름 확인
+
+### M2: 인텔리전스 & UX 완성 (`v0.1.0-beta`)
+
+- 균등 소진 페이스 마크, 소진 예측(`▲`), 다음 추천 도구(`★`), 상위 한도 차단(`blockedBy`), 엣지 알림(임계치/리셋)
+- 인라인 상세 확장, Antigravity 모델 그룹 선택, 1클릭 `claude auth login` 및 진단 명령 복사
+- 불투명도 조절, 전역 단축키 커스터마이징, 절전/잠금 폴링 일시중지, 커스텀 CLI 경로 설정, 선택적 외부 Stream Deck 캐시 읽기 연동(옵트인·스키마 검증·자동 폴백)
+
+### M3: 패키징 및 공개 릴리스 (`v0.1.0`)
+
+- 로그인 시 자동 시작(`tauri-plugin-autostart`), 앱 아이콘 및 트레이/메뉴바 아이콘
+- GitHub Actions 크로스OS CI(Rust `cargo test`/`clippy`, TS 타입체크, Windows + macOS 빌드)
+- 릴리스 승인 후 GitHub Releases (`.exe`/`.msi`/`.zip`, `.dmg`/`.sha256`) 및 `bunnyloop7/homebrew-tap` Cask 배포
