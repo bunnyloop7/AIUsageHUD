@@ -224,6 +224,18 @@ impl SnapshotDTO {
         self.trouble_severity = Some(trouble.severity);
     }
 
+    pub fn has_usage(&self) -> bool {
+        self.five_hour.is_some()
+            || self.seven_day.is_some()
+            || self.model_weekly.is_some()
+            || self.extra_usage.is_some()
+            || self.monthly.is_some()
+            || self
+                .slots
+                .iter()
+                .any(|s| s.five_hour.is_some() || s.seven_day.is_some())
+    }
+
     pub fn tightest(&self) -> Option<(WindowKind, &UsageWindow)> {
         let top = [
             (WindowKind::FiveHour, &self.five_hour),
@@ -247,5 +259,38 @@ impl SnapshotDTO {
             }
         }
         best
+    }
+}
+
+pub fn merge_snapshot(previous: Option<&SnapshotDTO>, fresh: SnapshotDTO, now: i64) -> SnapshotDTO {
+    let Some(previous) = previous.filter(|p| p.status == Status::Ok && p.has_usage()) else {
+        return fresh;
+    };
+    if fresh.status == Status::Ok {
+        return fresh;
+    }
+    let renew = |w: &Option<UsageWindow>| w.clone().map(|w| w.normalized(now));
+    SnapshotDTO {
+        provider: fresh.provider,
+        status: Status::Ok,
+        installed: fresh.installed || previous.installed,
+        five_hour: renew(&previous.five_hour),
+        seven_day: renew(&previous.seven_day),
+        model_weekly: renew(&previous.model_weekly),
+        extra_usage: renew(&previous.extra_usage),
+        monthly: renew(&previous.monthly),
+        slots: previous
+            .slots
+            .iter()
+            .map(|s| Slot {
+                group: s.group.clone(),
+                five_hour: renew(&s.five_hour),
+                seven_day: renew(&s.seven_day),
+            })
+            .collect(),
+        stale: true,
+        observed_at: previous.observed_at,
+        trouble: fresh.trouble,
+        trouble_severity: fresh.trouble_severity,
     }
 }

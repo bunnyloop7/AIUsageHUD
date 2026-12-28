@@ -1,0 +1,57 @@
+[
+  {
+    "provider": "claude",
+    "status": "ok",
+    "installed": true,
+    "fiveHour": { "usedPercent": 42.0, "resetsAt": 1798465834000 },
+    "sevenDay": { "usedPercent": 28.0, "resetsAt": 1798886734000 },
+    "stale": false,
+    "observedAt": 1798454734000
+  },
+  {
+    "provider": "codex",
+    "status": "ok",
+    "installed": true,
+    "fiveHour": { "usedPercent": 75.0, "resetsAt": 1798460734000 },
+    "sevenDay": { "usedPercent": 41.0, "resetsAt": 1798973134000 },
+    "stale": true,
+    "observedAt": 1798454014000,
+    "trouble": "codex app-server timed out",
+    "troubleSeverity": "transient"
+  },
+  {
+    "provider": "antigravity",
+    "status": "ok",
+    "installed": true,
+    "slots": [
+      {
+        "group": "Gemini Models",
+        "fiveHour": { "usedPercent": 90.0, "resetsAt": 1798469134000 },
+        "sevenDay": { "usedPercent": 42.0, "resetsAt": 1798886734000 }
+      },
+      {
+        "group": "Claude and GPT models",
+        "fiveHour": { "usedPercent": 20.0, "resetsAt": 1798461934000 },
+        "sevenDay": { "usedPercent": 55.0, "resetsAt": 1798541134000 }
+      }
+    ],
+    "stale": false,
+    "observedAt": 1798454734000
+  },
+  {
+    "provider": "kiro",
+    "status": "error",
+    "installed": true,
+    "stale": false,
+    "trouble": "kiro-cli chat timed out",
+    "troubleSeverity": "transient"
+  },
+  {
+    "provider": "opencode",
+    "status": "setup",
+    "installed": true,
+    "stale": false,
+    "trouble": "OpenCode is not signed in (run: opencode auth login)",
+    "troubleSeverity": "auth"
+  }
+]

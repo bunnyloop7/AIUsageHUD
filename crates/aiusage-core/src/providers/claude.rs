@@ -91,11 +91,24 @@ pub fn parse_stream(text: &str, now: i64) -> Parsed<ClaudeUsage> {
     let mut report: Option<ClaudeUsage> = None;
     let mut turns = 0.0;
     let mut tokens = 0.0;
+    let mut model_called = false;
     let mut texts: Vec<String> = Vec::new();
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
             continue;
         };
+        if v.get("subtype").and_then(Value::as_str) == Some("thinking_tokens") {
+            model_called = true;
+        }
+        if v.get("type").and_then(Value::as_str) == Some("assistant")
+            && let Some(message) = v.get("message")
+        {
+            let real_model = message
+                .get("model")
+                .and_then(Value::as_str)
+                .is_some_and(|m| m != "<synthetic>");
+            model_called |= real_model || spend(message).1 > 0.0;
+        }
         if let Some(r) = v.get("usage_report") {
             let usage = parse_report(r);
             if !usage.is_empty() {
@@ -117,7 +130,7 @@ pub fn parse_stream(text: &str, now: i64) -> Parsed<ClaudeUsage> {
             );
         }
     }
-    if tokens > 0.0 {
+    if tokens > 0.0 || model_called {
         return Parsed::ModelSuspected;
     }
     if is_auth_error(text) {
@@ -228,10 +241,12 @@ fn scoped_label(l: &Value) -> Option<String> {
 fn clean_label(raw: &str) -> Option<String> {
     let mut label = raw.trim();
     for suffix in [" only", " models", " model"] {
-        if label.len() > suffix.len()
-            && label[label.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+        let cut = label.len().saturating_sub(suffix.len());
+        if cut > 0
+            && let (Some(head), Some(tail)) = (label.get(..cut), label.get(cut..))
+            && tail.eq_ignore_ascii_case(suffix)
         {
-            label = label[..label.len() - suffix.len()].trim_end();
+            label = head.trim_end();
         }
     }
     let squashed: String = label.chars().filter(|c| c.is_alphanumeric()).collect();

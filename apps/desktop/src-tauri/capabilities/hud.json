@@ -1,0 +1,17 @@
+{
+  "identifier": "hud",
+  "description": "HUD window: data events and its own window commands only",
+  "windows": ["hud"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-hud-state",
+    "allow-refresh",
+    "allow-set-pinned",
+    "allow-hide-hud",
+    "allow-resize-hud",
+    "allow-drag-start",
+    "allow-drag-move",
+    "allow-drag-end"
+  ]
+}

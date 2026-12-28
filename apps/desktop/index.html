@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>AIUsageHUD</title>
+    <link rel="stylesheet" href="/src/style.css" />
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body>
+    <div id="app">
+      <div class="band">
+        <span id="status" class="status"></span>
+        <div class="toolbar" role="toolbar">
+          <button id="b-pin" class="tool" type="button" aria-pressed="true">
+            <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M5 1.75h4l-.6 3.6L10.75 8h-7.5L5.6 5.35zM7 8v4.25" /></svg>
+          </button>
+          <button id="b-pill" class="tool" type="button">
+            <svg viewBox="0 0 14 14" aria-hidden="true"><rect x="1.75" y="4.75" width="10.5" height="4.5" rx="2.25" /></svg>
+          </button>
+          <button id="b-hide" class="tool" type="button">
+            <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 1.75v6.5M4.5 5.75 7 8.25l2.5-2.5M1.75 9.5v1.25c0 .83.67 1.5 1.5 1.5h7.5c.83 0 1.5-.67 1.5-1.5V9.5" /></svg>
+          </button>
+          <button id="b-refresh" class="tool" type="button">
+            <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M11.75 7a4.75 4.75 0 1 1-1.4-3.36M11.75 1.75v2.5h-2.5" /></svg>
+          </button>
+        </div>
+      </div>
+      <div id="panel" class="panel">
+        <div id="rows" class="rows" role="list"></div>
+      </div>
+      <button id="pill" class="pill" type="button" hidden></button>
+    </div>
+  </body>
+</html>

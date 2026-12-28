@@ -685,3 +685,124 @@ fn discovery_picks_programs_only() {
         Some("/a:/b".into())
     );
 }
+
+#[test]
+fn claude_interrupted_model_call_is_suspected() {
+    let assistant = |model: &str, out: u32| {
+        serde_json::json!({"type": "assistant", "message": {"model": model, "role": "assistant",
+            "usage": {"input_tokens": 0, "output_tokens": out},
+            "content": [{"type": "text", "text": "Current session: 1% used"}]}})
+        .to_string()
+    };
+    assert_eq!(
+        claude::parse_stream(&assistant("claude-haiku-4-5", 0), now()),
+        Parsed::ModelSuspected
+    );
+    assert_eq!(
+        claude::parse_stream(&assistant("<synthetic>", 7), now()),
+        Parsed::ModelSuspected
+    );
+    let thinking = r#"{"type":"system","subtype":"thinking_tokens","tokens":12}"#;
+    assert_eq!(
+        claude::parse_stream(thinking, now()),
+        Parsed::ModelSuspected
+    );
+    let report_only = fixture("claude_usage_stream.jsonl")
+        .lines()
+        .next()
+        .unwrap()
+        .to_string();
+    assert!(matches!(
+        claude::parse_stream(&report_only, now()),
+        Parsed::Ok(_)
+    ));
+    assert_eq!(
+        severity(claude::parse_stream(&assistant("<synthetic>", 0), now())),
+        (Status::Error, TroubleSeverity::Transient)
+    );
+}
+
+#[test]
+fn claude_non_ascii_labels_do_not_panic() {
+    for scope in ["가나다", "모델 전용", "Opus 전용 only", "é only"] {
+        let line = serde_json::json!({"type": "assistant", "usage_report": {"rate_limits": {"limits": [
+            {"kind": "weekly_scoped", "percent": 30, "scope": scope}
+        ]}}});
+        let Parsed::Ok(u) = claude::parse_stream(&line.to_string(), now()) else {
+            panic!("not parsed for {scope}");
+        };
+        let expected = scope.strip_suffix(" only").unwrap_or(scope);
+        assert_eq!(u.model_weekly.unwrap().label.as_deref(), Some(expected));
+    }
+    let text = "Current week (가나다)\n10% used";
+    assert_eq!(
+        claude::parse_usage_text(text, now())
+            .model_weekly
+            .unwrap()
+            .label
+            .as_deref(),
+        Some("가나다")
+    );
+}
+
+#[test]
+fn merge_keeps_last_good_values() {
+    let now = 10_000;
+    let mut good = SnapshotDTO::ok(ProviderId::Codex, 1_000);
+    good.five_hour = Some(UsageWindow::new(80.0, Some(5_000)));
+    good.seven_day = Some(UsageWindow::new(40.0, Some(50_000)));
+    let failed = SnapshotDTO::failed(
+        ProviderId::Codex,
+        true,
+        Trouble::transient("codex app-server timed out"),
+    );
+    let merged = aiusage_core::merge_snapshot(Some(&good), failed.clone(), now);
+    assert!(merged.stale);
+    assert_eq!(merged.status, Status::Ok);
+    assert_eq!(merged.observed_at, Some(1_000));
+    assert_eq!(merged.five_hour, Some(UsageWindow::new(0.0, None)));
+    assert_eq!(merged.seven_day, Some(UsageWindow::new(40.0, Some(50_000))));
+    assert_eq!(
+        merged.trouble.as_deref(),
+        Some("codex app-server timed out")
+    );
+    assert_eq!(merged.trouble_severity, Some(TroubleSeverity::Transient));
+
+    let again = aiusage_core::merge_snapshot(Some(&merged), failed.clone(), now + 1);
+    assert_eq!((again.stale, again.observed_at), (true, Some(1_000)));
+
+    let mut fresh = SnapshotDTO::ok(ProviderId::Codex, 9_000);
+    fresh.five_hour = Some(UsageWindow::new(5.0, None));
+    assert_eq!(
+        aiusage_core::merge_snapshot(Some(&merged), fresh.clone(), now),
+        fresh
+    );
+    assert_eq!(
+        aiusage_core::merge_snapshot(None, failed.clone(), now),
+        failed
+    );
+    let empty_ok = SnapshotDTO::ok(ProviderId::Codex, 1_000);
+    assert_eq!(
+        aiusage_core::merge_snapshot(Some(&empty_ok), failed.clone(), now),
+        failed
+    );
+
+    let mut groups = SnapshotDTO::ok(ProviderId::Antigravity, 1_000);
+    groups.slots = vec![Slot {
+        group: "Gemini Models".into(),
+        five_hour: Some(UsageWindow::new(90.0, Some(9_000))),
+        seven_day: Some(UsageWindow::new(20.0, Some(90_000))),
+    }];
+    let kept = aiusage_core::merge_snapshot(
+        Some(&groups),
+        SnapshotDTO::failed(ProviderId::Antigravity, true, Trouble::auth("signed out")),
+        now,
+    );
+    assert!(kept.stale);
+    assert_eq!(kept.slots[0].five_hour, Some(UsageWindow::new(0.0, None)));
+    assert_eq!(
+        kept.slots[0].seven_day,
+        Some(UsageWindow::new(20.0, Some(90_000)))
+    );
+    assert_eq!(kept.trouble_severity, Some(TroubleSeverity::Auth));
+}

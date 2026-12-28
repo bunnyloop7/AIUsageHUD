@@ -42,7 +42,7 @@ pub(crate) fn read(ctx: &Ctx) -> SnapshotDTO {
         }
         if !service_running(&service.text()) {
             return failed(Trouble::setup(
-                "the OpenCode background service is not running (a manual refresh starts it)",
+                "the OpenCode background service is not running (refresh manually to check)",
             ));
         }
     }

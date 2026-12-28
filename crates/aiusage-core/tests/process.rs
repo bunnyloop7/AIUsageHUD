@@ -42,6 +42,10 @@ fn main() {
         ("kiro safety lock and manual retry without --v2", kiro_lock),
         ("claude model reply engages the safety lock", claude_lock),
         ("codex app-server conversation", codex_app_server),
+        (
+            "opencode stopped service asks for a manual check",
+            opencode_service_stopped,
+        ),
     ];
     let mut failed = 0;
     for (name, test) in tests {
@@ -133,6 +137,14 @@ fn fake_cli(out: &mut impl Write) {
     }
     if args.first().map(String::as_str) == Some("whoami") {
         writeln!(out, "Logged in with Builder ID").unwrap();
+        return;
+    }
+    if args.first().map(String::as_str) == Some("--version") {
+        writeln!(out, "opencode v2.6.4").unwrap();
+        return;
+    }
+    if args.join(" ") == "service status" {
+        writeln!(out, "stopped").unwrap();
         return;
     }
     if env::var(FAKE_NO_V2).is_ok() && args.iter().any(|a| a == "--v2") {
@@ -394,6 +406,30 @@ fn codex_app_server() {
     assert_eq!(
         snap.seven_day,
         Some(UsageWindow::new(41.0, Some(1_799_021_576_000)).normalized(now))
+    );
+}
+
+fn opencode_service_stopped() {
+    let fake = FakeEnv::new("opencode", "fake-cli");
+    fake.answer(&fs::read_to_string(fixture("opencode_limits.json")).unwrap());
+    let snap = query(
+        ProviderId::Opencode,
+        &fake_options(ProviderId::Opencode, false),
+    );
+    assert_eq!(snap.status, Status::Setup, "{snap:?}");
+    assert_eq!(
+        snap.trouble.as_deref(),
+        Some("the OpenCode background service is not running (refresh manually to check)")
+    );
+    assert_eq!(fake.calls(), ["--version", "service status"]);
+    let manual = query(
+        ProviderId::Opencode,
+        &fake_options(ProviderId::Opencode, true),
+    );
+    assert_eq!(manual.status, Status::Ok, "{manual:?}");
+    assert_eq!(
+        &fake.calls()[2..],
+        ["--version", "api experimental.usage.limits"]
     );
 }
 
