@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import strings from "./strings.json" with { type: "json" };
 import {
+  JUST_RESET,
   buildRows,
+  fitPill,
   formatAge,
   formatClock,
   formatCountdown,
@@ -13,14 +15,17 @@ import {
   headerCells,
   hintOf,
   hintText,
+  isUrgent,
   liveOutlook,
   loginCommand,
   outlookCell,
   outlookNote,
-  pillRows,
+  pillItems,
   shownPercent,
   text,
   themeOf,
+  toneOf,
+  toneWord,
   untilNextMinute,
   wantsHover,
   type Headline,
@@ -75,22 +80,25 @@ test("fixture rows cover every state", () => {
   assert.ok(ag.kind === "data" && ag.level === "blocked" && ag.percent === 100 && ag.instead === "5h");
   assert.ok(kiro.kind === "note" && kiro.reason === "err.transient");
   assert.ok(opencode.kind === "note" && opencode.reason === "err.auth");
-  const outlooks = (mode: "compact1Line" | "dual2Line" | "headline") =>
+  const outlooks = (mode: "compact1Line" | "dual2Line") =>
     buildRows(fixture, ORDER, mode).flatMap((r) => (r.kind === "data" ? [`${r.label}:${r.outlook}`] : []));
   assert.deepEqual(outlooks("compact1Line"), ["5h:runsOut", "5h:runsOut", "7d:exhausted"]);
   assert.deepEqual(outlooks("dual2Line"), [
     "5h:runsOut",
-    "7d:safe",
-    "5h:runsOut",
     "7d:unknown",
+    "5h:runsOut",
+    "7d:safe",
     "5h:runsOut",
     "7d:exhausted",
   ]);
-  const [pillAg] = pillRows(buildRows(fixture, ORDER, "headline"));
-  assert.ok(pillAg.instead === null && pillAg.percent === 100);
+  const now = Math.max(...fixture.map((s) => s.observedAt ?? 0));
+  const looks = buildRows(fixture, ORDER, "dual2Line").map((r) =>
+    r.kind === "data" ? `${toneOf(r.level, r.resetSeenAt, now)}${isUrgent(r.outlook, r.runsOutAt, r.urgentAt, now) ? "!" : ""}` : "note",
+  );
+  assert.deepEqual(looks, ["normal", "reset", "warn", "normal", "danger!", "blocked", "note", "note"]);
 });
 
-test("the one-line view uses the chosen limit and the pill keeps the fullest", () => {
+test("the one-line view and the pill use the chosen limit", () => {
   const snap: Snapshot = {
     provider: "claude",
     status: "ok",
@@ -101,7 +109,7 @@ test("the one-line view uses the chosen limit and the pill keeps the fullest", (
   };
   const [one] = buildRows([snap], ORDER, "compact1Line");
   assert.ok(one.kind === "data" && one.label === "5h" && one.outlook === "runsOut" && one.runsOutAt === 5);
-  assert.deepEqual(pillRows(buildRows([snap], ORDER, "headline")).map((r) => r.label), ["7d"]);
+  assert.deepEqual(pillItems("en", buildRows([snap], ORDER), "used", 0).map((i) => i.text), ["Cl 30%"]);
   const [old] = buildRows([{ ...snap, compact: undefined }], ORDER);
   assert.ok(old.kind === "data" && old.label === "7d" && old.outlook === "unknown" && old.runsOutAt === null);
 });
@@ -167,7 +175,7 @@ test("missing tools make no rows unless they report limits", () => {
   assert.deepEqual(rows.map((r) => r.provider), ["codex"]);
 });
 
-test("pill shows the top two by usage with display order on ties", () => {
+test("the pill lists every tool in display order with its state", () => {
   const snap = (provider: string, p: number): Snapshot => ({
     provider,
     status: "ok",
@@ -176,10 +184,76 @@ test("pill shows the top two by usage with display order on ties", () => {
     fiveHour: { usedPercent: p },
     headline: head(provider, SHORT[provider] ?? provider, p),
   });
-  const rows = buildRows([snap("claude", 50), snap("codex", 70), snap("kiro", 50)], ORDER);
-  assert.deepEqual(pillRows(rows).map((r) => r.short), ["Cx", "Cl"]);
-  assert.deepEqual(pillRows(buildRows([snap("kiro", 10)], ORDER)).map((r) => r.short), ["Ki"]);
-  assert.deepEqual(pillRows([]), []);
+  const rows = buildRows([snap("kiro", 50), snap("codex", 70), snap("claude", 50)], ORDER);
+  assert.deepEqual(pillItems("en", rows, "used", 0).map((i) => i.text), ["Cl 50%", "Cx 70%", "Ki 50%"]);
+  assert.deepEqual(pillItems("en", [], "used", 0), []);
+
+  const now = Math.max(...fixture.map((s) => s.observedAt ?? 0));
+  const all = pillItems("ko", buildRows(fixture, ORDER), "used", now);
+  assert.deepEqual(all.map((i) => i.text), ["Cl 42%", "Cx 75%", "AG 100%", "Ki —", "OC —"]);
+  assert.deepEqual(all.map((i) => i.tone), ["normal", "warn", "blocked", null, null]);
+  assert.deepEqual(all.map((i) => i.stale), [false, true, false, false, false]);
+  assert.equal(all[2].title, "AG·Gem 7d 100% 사용 소진");
+  assert.equal(all[3].title, "Kiro 일시 오류");
+  const left = pillItems("en", buildRows(fixture, ORDER), "remaining", now);
+  assert.deepEqual(left.slice(0, 3).map((i) => [i.text, i.tone]), [
+    ["Cl 58%", "normal"],
+    ["Cx 25%", "warn"],
+    ["AG 0%", "blocked"],
+  ]);
+
+  const m = 60_000;
+  const hurried: Snapshot = {
+    ...snap("claude", 40),
+    headline: { ...head("Claude", "Cl", 40), outlook: "runsOut", runsOutAt: now + 20 * m, urgentAt: now - 10 * m },
+  };
+  const [soon] = pillItems("en", buildRows([hurried], ORDER), "used", now);
+  assert.ok(soon.urgent && soon.tone === "normal");
+  assert.equal(soon.title, "Claude 5h 40% used Runs out in 20m");
+});
+
+test("the pill grows to fit every tool and folds the last ones into +n", () => {
+  const edge = 20;
+  const join = 15;
+  const dash = fitPill([9], join, 14, edge, 1920);
+  assert.deepEqual(dash, { count: 1, width: 29 });
+  assert.deepEqual(fitPill([40.2], join, 14, edge, 1920), { count: 1, width: 61 });
+  const full = [52.4, 52.4, 52.4, 52.4, 52.4];
+  const wide = fitPill(full, join, 14, edge, 1920);
+  assert.deepEqual(wide, { count: 5, width: Math.ceil(edge + 5 * 52.4 + 4 * join) });
+  assert.deepEqual(fitPill(full, join, 14, edge, wide.width), wide);
+  assert.deepEqual(fitPill(full, join, 14, edge, wide.width - 1), { count: 4, width: Math.ceil(edge + 4 * 52.4 + 14 + 4 * join) });
+  assert.deepEqual(fitPill(full, join, 14, edge, 50), { count: 1, width: 50 });
+});
+
+test("state colors follow the level first and a fresh reset second", () => {
+  const t0 = Date.UTC(2025, 0, 2, 10, 0);
+  assert.equal(toneOf("normal", null, t0), "normal");
+  assert.equal(toneOf("normal", t0, t0), "reset");
+  assert.equal(toneOf("normal", t0, t0 + JUST_RESET - 1), "reset");
+  assert.equal(toneOf("normal", t0, t0 + JUST_RESET), "normal");
+  assert.equal(toneOf("normal", t0, t0 - 1), "normal");
+  for (const level of ["warn", "danger", "blocked"] as const) assert.equal(toneOf(level, t0, t0), level);
+  assert.equal(toneWord("ko", "reset"), "방금 리셋됨");
+  assert.equal(toneWord("en", "reset"), "Just reset");
+  assert.equal(toneWord("en", "blocked"), "Used up");
+  assert.equal(toneWord("en", "normal"), "");
+});
+
+test("the runs-out time turns urgent in the last tenth of the period", () => {
+  const m = 60_000;
+  const now = Date.UTC(2025, 0, 2, 10, 0);
+  const five = now + 30 * m;
+  assert.equal(isUrgent("runsOut", five, five - 30 * m, now), true);
+  assert.equal(isUrgent("runsOut", five + 1, five + 1 - 30 * m, now), false);
+  const week = now + 16 * 60 * m + 48 * m;
+  assert.equal(isUrgent("runsOut", week, week - (7 * 1440 * m) / 10, now), true);
+  assert.equal(isUrgent("runsOut", week + m, week + m - (7 * 1440 * m) / 10, now), false);
+  assert.equal(isUrgent("runsOut", null, now - m, now), false);
+  assert.equal(isUrgent("runsOut", now - 1, now - m, now), false);
+  assert.equal(isUrgent("safe", null, null, now), false);
+  assert.equal(isUrgent("exhausted", null, null, now), false);
+  assert.equal(isUrgent("runsOut", five, null, now), false);
 });
 
 const ago = (minutes: number) => minutes * 60_000;
@@ -203,7 +277,7 @@ test("two-line layout adds a continuation row the pill ignores", () => {
       ["7d", 75, true],
     ],
   );
-  assert.deepEqual(pillRows(two).map((r) => r.percent), [40]);
+  assert.deepEqual(pillItems("en", two, "used", 0).map((i) => i.text), ["Cl 40%"]);
   const single = buildRows([{ ...dual, rows: undefined }], ORDER, "dual2Line");
   assert.equal(single.length, 1);
 });
@@ -269,4 +343,74 @@ test("the toolbar opens when the pointer is already over the restored panel", ()
   assert.equal(wantsHover(true, "below", false, false), false);
   assert.equal(wantsHover(true, null, true, false), false);
   assert.equal(wantsHover(true, null, false, true), false);
+});
+
+type Rgba = [number, number, number, number];
+const themeCss = readFileSync(new URL("./theme.css", import.meta.url), "utf8");
+
+function tokens(selector: string): Record<string, string> {
+  const start = themeCss.indexOf(`${selector} {`);
+  assert.ok(start >= 0, selector);
+  const body = themeCss.slice(start, themeCss.indexOf("}", start));
+  return Object.fromEntries([...body.matchAll(/--([\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
+}
+
+function color(theme: Record<string, string>, name: string): Rgba {
+  const value = theme[name] ?? "";
+  const ref = value.match(/^var\(--([\w-]+)\)$/);
+  if (ref) return color(theme, ref[1]);
+  const hex = value.match(/^#([0-9a-f]{6})$/i);
+  if (hex) return [0, 2, 4].map((i) => parseInt(hex[1].slice(i, i + 2), 16)).concat(1) as Rgba;
+  const rgb = value.match(/^rgb\((\d+) (\d+) (\d+)(?: \/ ([\d.]+))?\)$/);
+  assert.ok(rgb, `${name}: ${value}`);
+  return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3]), rgb[4] === undefined ? 1 : Number(rgb[4])];
+}
+
+function over(top: Rgba, below: Rgba): Rgba {
+  const a = top[3];
+  return [0, 1, 2].map((i) => top[i] * a + below[i] * (1 - a)).concat(1) as Rgba;
+}
+
+function luminance(c: Rgba): number {
+  const [r, g, b] = c.slice(0, 3).map((v) => {
+    const s = v / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrast(a: Rgba, b: Rgba): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+test("text, bars and icons stay readable over a white or black desktop", () => {
+  const light = tokens(":root");
+  const dark = { ...light, ...tokens(":root.dark") };
+  const high = tokens(":root.contrast");
+  assert.equal(color(light, "surface")[3], 0.92);
+  assert.equal(color(dark, "surface")[3], 0.92);
+  const texts = ["text", "text-2", "normal", "warn", "danger", "blocked", "reset"];
+  const marks = ["normal", "warn-fill", "danger-fill", "blocked-fill", "reset-fill"];
+  for (const [name, base] of [
+    ["light", light],
+    ["dark", dark],
+  ] as const) {
+    for (const theme of [base, { ...base, ...high }]) {
+      for (const desk of [
+        [255, 255, 255, 1],
+        [0, 0, 0, 1],
+      ] as Rgba[]) {
+        const surface = over(color(theme, "surface"), desk);
+        for (const key of texts) {
+          const ratio = contrast(color(theme, key), surface);
+          assert.ok(ratio >= 4.5, `${name} ${key} ${ratio.toFixed(2)} over ${desk[0]}`);
+        }
+        for (const key of marks) {
+          const ratio = contrast(color(theme, key), surface);
+          assert.ok(ratio >= 3, `${name} ${key} ${ratio.toFixed(2)} over ${desk[0]}`);
+        }
+      }
+    }
+  }
 });

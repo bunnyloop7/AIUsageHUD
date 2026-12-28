@@ -1,5 +1,5 @@
 use crate::config::CompactWindow;
-use crate::model::{ProviderId, SnapshotDTO, UsageWindow, WindowKind};
+use crate::model::{ProviderId, SnapshotDTO, UsageWindow, WindowKind, just_reset};
 use crate::pace::{self, Outlook, Pace, Reading};
 use serde::{Deserialize, Serialize};
 
@@ -64,7 +64,11 @@ pub struct Headline {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runs_out_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub urgent_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instead: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_seen_at: Option<i64>,
 }
 
 pub fn tool_name(provider: ProviderId) -> &'static str {
@@ -212,6 +216,7 @@ impl Ctx<'_> {
         if snap.stale && runs_out_at.is_some_and(|at| at <= self.now) {
             (outlook, runs_out_at) = (Outlook::Unknown, None);
         }
+        let level = self.look.thresholds.level(percent);
         Headline {
             name: group.name.to_string(),
             short: short_name(snap.provider).to_string(),
@@ -219,10 +224,16 @@ impl Ctx<'_> {
             label: kind_label(kind).to_string(),
             percent,
             resets_at: w.resets_at,
-            level: self.look.thresholds.level(percent),
+            level,
             outlook,
             runs_out_at,
+            urgent_at: runs_out_at
+                .zip(w.resets_at)
+                .and_then(|(at, reset)| pace::urgent_at(kind, reset, at)),
             instead: instead.map(|k| kind_label(k).to_string()),
+            reset_seen_at: w
+                .reset_seen_at
+                .filter(|&at| level == Level::Normal && just_reset(Some(at), self.now)),
         }
     }
 
@@ -292,6 +303,7 @@ pub fn headline(snap: &SnapshotDTO, look: Look, pace: &Pace, now: i64) -> Lines 
 
 pub fn decorate(snap: &mut SnapshotDTO, look: Look, pace: &Pace, now: i64) {
     snap.name = tool_name(snap.provider).to_string();
+    snap.short = short_name(snap.provider).to_string();
     let lines = headline(snap, look, pace, now);
     (snap.headline, snap.rows, snap.compact) = (lines.headline, lines.rows, lines.compact);
 }
@@ -625,7 +637,40 @@ mod tests {
             crate::model::Trouble::auth("signed out"),
         );
         decorate(&mut snap, Look::default(), &Pace::default(), NOW);
-        assert_eq!(snap.name, "OpenCode");
+        assert_eq!(
+            (snap.name.as_str(), snap.short.as_str()),
+            ("OpenCode", "OC")
+        );
         assert!(snap.headline.is_none() && snap.rows.is_empty() && snap.compact.is_none());
+    }
+
+    #[test]
+    fn lines_carry_a_fresh_reset_and_the_urgent_time() {
+        let mut codex = SnapshotDTO::ok(ProviderId::Codex, NOW);
+        codex.five_hour = at(50.0, 3 * HOUR);
+        codex.seven_day = at(4.0, 160 * HOUR);
+        codex.seven_day.as_mut().unwrap().reset_seen_at = Some(NOW - 5 * 60_000);
+        let rows = lines(&codex, CompactWindow::Auto).rows;
+        assert_eq!(
+            (
+                rows[0].runs_out_at,
+                rows[0].urgent_at,
+                rows[0].reset_seen_at
+            ),
+            (Some(NOW + 2 * HOUR), Some(NOW + 3 * HOUR / 2), None)
+        );
+        assert_eq!(
+            (rows[1].urgent_at, rows[1].reset_seen_at),
+            (None, Some(NOW - 5 * 60_000))
+        );
+
+        let late = headline(&codex, Look::default(), &Pace::default(), NOW + 10 * 60_000);
+        assert_eq!(late.rows[1].reset_seen_at, None);
+        codex.seven_day.as_mut().unwrap().used_percent = 80.0;
+        let warned = lines(&codex, CompactWindow::Auto).rows;
+        assert_eq!(
+            (warned[1].level, warned[1].reset_seen_at),
+            (Level::Warn, None)
+        );
     }
 }

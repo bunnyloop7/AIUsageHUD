@@ -606,7 +606,7 @@ mod mac {
     pub fn cursor(app: &AppHandle) -> Option<(f64, f64)> {
         let p = app.cursor_position().ok()?;
         let s = app.primary_monitor().ok().flatten()?.scale_factor();
-        (s > 0.0).then(|| (p.x / s, p.y / s))
+        (s > 0.0).then_some((p.x / s, p.y / s))
     }
 
     fn origin_key(x: f64, y: f64) -> String {

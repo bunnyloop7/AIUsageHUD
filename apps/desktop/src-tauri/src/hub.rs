@@ -5,8 +5,8 @@ use aiusage_core::pace::PACE_FILE;
 use aiusage_core::poll::SCAN_EVERY;
 use aiusage_core::{
     Cache, HudConfig, Outcome, Pace, Poller, ProviderId, QueryOptions, SnapshotDTO, Start, Store,
-    UsageWindow, activity, decorate, discover, load_config, merge_snapshot, persist_locks, query,
-    save_config,
+    UsageWindow, activity, decorate, discover, load_config, mark_resets, merge_snapshot,
+    persist_locks, query, save_config,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -132,8 +132,13 @@ pub fn rebase_fixture(list: &[SnapshotDTO], now: i64) -> Vec<SnapshotDTO> {
     };
     let shift = now - latest;
     let move_window = |w: &mut Option<UsageWindow>| {
-        if let Some(r) = w.as_mut().and_then(|w| w.resets_at.as_mut()) {
-            *r += shift;
+        if let Some(w) = w.as_mut() {
+            for t in [&mut w.resets_at, &mut w.reset_seen_at]
+                .into_iter()
+                .flatten()
+            {
+                *t += shift;
+            }
         }
     };
     list.iter()
@@ -147,7 +152,15 @@ pub fn rebase_fixture(list: &[SnapshotDTO], now: i64) -> Vec<SnapshotDTO> {
                 .chain(&mut s.rows)
                 .chain(&mut s.compact)
             {
-                for t in [&mut h.resets_at, &mut h.runs_out_at].into_iter().flatten() {
+                for t in [
+                    &mut h.resets_at,
+                    &mut h.runs_out_at,
+                    &mut h.urgent_at,
+                    &mut h.reset_seen_at,
+                ]
+                .into_iter()
+                .flatten()
+                {
                     *t += shift;
                 }
             }
@@ -509,10 +522,13 @@ impl Hub {
         }
     }
 
-    fn store(&self, fresh: SnapshotDTO, merge: bool) {
+    fn store(&self, mut fresh: SnapshotDTO, merge: bool) {
         let (merged, providers, all) = {
             let mut inner = self.lock();
             let now = now_ms();
+            if merge {
+                mark_resets(inner.cache.get(fresh.provider), &mut fresh, now);
+            }
             let mut merged = if merge {
                 merge_snapshot(inner.snapshots.get(&fresh.provider), fresh, now)
             } else {
@@ -526,8 +542,8 @@ impl Hub {
                 eprintln!("the {PACE_FILE} file could not be written: {e}");
             }
             decorate(&mut merged, inner.config.look(), &inner.pace, now);
-            if let Some(store) = &self.store
-                && inner.cache.record(&merged)
+            if inner.cache.record(&merged)
+                && let Some(store) = &self.store
                 && let Err(e) = inner.cache.save(store)
             {
                 eprintln!("the {CACHE_FILE} file could not be written: {e}");
@@ -598,6 +614,10 @@ mod tests {
                 .filter_map(|s| s.compact.as_ref())
                 .any(|c| c.instead.is_some())
         );
+        let now = list.iter().filter_map(|s| s.observed_at).max().unwrap();
+        assert!(lines.iter().any(|h| h.reset_seen_at.is_some()));
+        assert!(lines.iter().any(|h| h.urgent_at.is_some_and(|u| u <= now)));
+        assert!(lines.iter().any(|h| h.urgent_at.is_some_and(|u| u > now)));
         assert!(list.iter().any(|s| s.stale && s.has_usage()));
         assert!(
             list.iter()
@@ -675,6 +695,49 @@ mod tests {
         assert_ne!(again.lock().pace, Pace::default());
         let _ = std::fs::remove_dir_all(store.dir());
     }
+    #[test]
+    fn a_reset_stays_green_for_fifteen_minutes_across_a_restart() {
+        let store = scratch("reset");
+        let mut config = HudConfig::default();
+        config.reconcile(&[ProviderId::Codex, ProviderId::Kiro]);
+        save_config(&store, &config).unwrap();
+        let hub = Hub::new(None, Some(store.clone()), quiet);
+        let (now, hour) = (now_ms(), 3_600_000);
+        let snap = |at: i64, p: f64, reset: i64| {
+            let mut s = SnapshotDTO::ok(ProviderId::Codex, at);
+            s.five_hour = Some(UsageWindow::new(p, Some(reset)));
+            s
+        };
+        let green = |hub: &Hub| hub.snapshot(ProviderId::Codex).unwrap().rows[0].reset_seen_at;
+        hub.store(snap(now - 2 * hour, 60.0, now - 60_000), true);
+        for v in [
+            json!({"warnAt": 50}),
+            json!({"providers": [{"id": "codex", "enabled": false}, {"id": "kiro", "enabled": true}]}),
+            json!({"providers": [{"id": "codex", "enabled": true}, {"id": "kiro", "enabled": true}]}),
+        ] {
+            hub.patch(&patch(v)).unwrap();
+            assert_eq!(green(&hub), None);
+        }
+        hub.store(snap(now, 2.0, now + 5 * hour), true);
+        assert_eq!(green(&hub), Some(now - 60_000));
+        hub.store(
+            SnapshotDTO::failed(
+                ProviderId::Codex,
+                true,
+                aiusage_core::Trouble::transient("slow"),
+            ),
+            true,
+        );
+        assert!(hub.snapshot(ProviderId::Codex).unwrap().stale);
+        assert_eq!(green(&hub), Some(now - 60_000));
+
+        let again = Hub::new(None, Some(store.clone()), quiet);
+        assert_eq!(green(&again), Some(now - 60_000));
+        again.store(snap(now_ms(), 3.0, now + 5 * hour), true);
+        assert_eq!(green(&again), Some(now - 60_000));
+        let _ = std::fs::remove_dir_all(store.dir());
+    }
+
     #[test]
     fn failures_keep_the_last_good_values() {
         let seen = Arc::new(Mutex::new(Vec::new()));

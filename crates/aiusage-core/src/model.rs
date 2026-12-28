@@ -76,6 +76,8 @@ pub struct UsageWindow {
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amount: Option<Amount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_seen_at: Option<i64>,
 }
 
 impl UsageWindow {
@@ -85,6 +87,7 @@ impl UsageWindow {
             resets_at,
             label: None,
             amount: None,
+            reset_seen_at: None,
         }
     }
 
@@ -153,6 +156,8 @@ pub struct SnapshotDTO {
     pub locked: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub short: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headline: Option<Headline>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -224,6 +229,7 @@ impl SnapshotDTO {
             trouble_severity: None,
             locked: false,
             name: String::new(),
+            short: String::new(),
             headline: None,
             rows: Vec::new(),
             compact: None,
@@ -289,6 +295,45 @@ impl SnapshotDTO {
         )
     }
 
+    fn window(&self, group: &str, kind: WindowKind) -> Option<&UsageWindow> {
+        if !group.is_empty() {
+            let slot = self.slots.iter().find(|s| s.group == group)?;
+            return match kind {
+                WindowKind::FiveHour => slot.five_hour.as_ref(),
+                WindowKind::SevenDay => slot.seven_day.as_ref(),
+                _ => None,
+            };
+        }
+        match kind {
+            WindowKind::FiveHour => self.five_hour.as_ref(),
+            WindowKind::SevenDay => self.seven_day.as_ref(),
+            WindowKind::ModelWeekly => self.model_weekly.as_ref(),
+            WindowKind::ExtraUsage => self.extra_usage.as_ref(),
+            WindowKind::Monthly => self.monthly.as_ref(),
+        }
+    }
+
+    fn keyed_mut(&mut self) -> Vec<(&str, WindowKind, &mut Option<UsageWindow>)> {
+        let mut all: Vec<(&str, WindowKind, &mut Option<UsageWindow>)> = vec![
+            ("", WindowKind::FiveHour, &mut self.five_hour),
+            ("", WindowKind::SevenDay, &mut self.seven_day),
+            ("", WindowKind::ModelWeekly, &mut self.model_weekly),
+            ("", WindowKind::ExtraUsage, &mut self.extra_usage),
+            ("", WindowKind::Monthly, &mut self.monthly),
+        ];
+        for Slot {
+            group,
+            five_hour,
+            seven_day,
+        } in &mut self.slots
+        {
+            let group: &str = group;
+            all.push((group, WindowKind::FiveHour, five_hour));
+            all.push((group, WindowKind::SevenDay, seven_day));
+        }
+        all
+    }
+
     pub fn normalized(mut self, now: i64) -> SnapshotDTO {
         for w in self.windows_mut() {
             *w = w.take().map(|w| w.normalized(now));
@@ -329,6 +374,41 @@ impl SnapshotDTO {
     }
 }
 
+const MINUTE: i64 = 60_000;
+const RESET_FLOOR: f64 = 10.0;
+const PUSHED_BACK: i64 = 10 * MINUTE;
+pub const JUST_RESET: i64 = 15 * MINUTE;
+
+pub fn just_reset(seen_at: Option<i64>, now: i64) -> bool {
+    seen_at.is_some_and(|at| (0..JUST_RESET).contains(&(now - at)))
+}
+
+pub fn mark_resets(previous: Option<&SnapshotDTO>, fresh: &mut SnapshotDTO, now: i64) {
+    if fresh.status != Status::Ok || fresh.stale {
+        return;
+    }
+    let at = fresh.observed_at.unwrap_or(now);
+    let previous = previous.filter(|p| p.status == Status::Ok && !p.stale);
+    for (group, kind, w) in fresh.keyed_mut() {
+        let Some(w) = w.as_mut() else {
+            continue;
+        };
+        let Some(old) = previous.and_then(|p| p.window(group, kind)) else {
+            w.reset_seen_at = None;
+            continue;
+        };
+        let passed = old.resets_at.filter(|&r| r <= at);
+        let pushed =
+            matches!((old.resets_at, w.resets_at), (Some(a), Some(b)) if b - a > PUSHED_BACK);
+        let dropped = old.used_percent >= RESET_FLOOR && w.used_percent < old.used_percent;
+        w.reset_seen_at = if dropped && (passed.is_some() || pushed) {
+            Some(passed.unwrap_or(at))
+        } else {
+            old.reset_seen_at.filter(|&s| just_reset(Some(s), now))
+        };
+    }
+}
+
 pub fn merge_snapshot(previous: Option<&SnapshotDTO>, fresh: SnapshotDTO, now: i64) -> SnapshotDTO {
     let Some(previous) = previous.filter(|p| p.status == Status::Ok && p.has_usage()) else {
         return fresh;
@@ -361,8 +441,114 @@ pub fn merge_snapshot(previous: Option<&SnapshotDTO>, fresh: SnapshotDTO, now: i
         trouble_severity: fresh.trouble_severity,
         locked: fresh.locked,
         name: fresh.name,
+        short: fresh.short,
         headline: None,
         rows: Vec::new(),
         compact: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const T: i64 = 1_800_000_000_000;
+    const HOUR: i64 = 60 * MINUTE;
+
+    fn codex(at: i64, five: f64, reset: i64) -> SnapshotDTO {
+        let mut s = SnapshotDTO::ok(ProviderId::Codex, at);
+        s.five_hour = Some(UsageWindow::new(five, Some(reset)));
+        s.seven_day = Some(UsageWindow::new(30.0, Some(T + 100 * HOUR)));
+        s
+    }
+
+    fn seen(s: &SnapshotDTO) -> (Option<i64>, Option<i64>) {
+        (
+            s.five_hour.as_ref().and_then(|w| w.reset_seen_at),
+            s.seven_day.as_ref().and_then(|w| w.reset_seen_at),
+        )
+    }
+
+    fn marked(previous: &SnapshotDTO, mut fresh: SnapshotDTO) -> SnapshotDTO {
+        let now = fresh.observed_at.unwrap();
+        mark_resets(Some(previous), &mut fresh, now);
+        fresh
+    }
+
+    #[test]
+    fn a_reset_is_seen_when_usage_drops_after_the_reset_time() {
+        let before = codex(T, 60.0, T + HOUR);
+        let after = marked(&before, codex(T + HOUR + 2 * MINUTE, 3.0, T + 6 * HOUR));
+        assert_eq!(seen(&after), (Some(T + HOUR), None));
+        let later = marked(&after, codex(T + HOUR + 10 * MINUTE, 4.0, T + 6 * HOUR));
+        assert_eq!(seen(&later), (Some(T + HOUR), None));
+        let expired = marked(&later, codex(T + HOUR + 15 * MINUTE, 5.0, T + 6 * HOUR));
+        assert_eq!(seen(&expired), (None, None));
+
+        let pushed = marked(&before, codex(T + 10 * MINUTE, 2.0, T + HOUR + 11 * MINUTE));
+        assert_eq!(seen(&pushed).0, Some(T + 10 * MINUTE));
+        let late = marked(&before, codex(T + 3 * HOUR, 2.0, T + 6 * HOUR));
+        assert_eq!(seen(&late).0, Some(T + HOUR));
+        assert!(!just_reset(seen(&late).0, T + 3 * HOUR));
+    }
+
+    #[test]
+    fn other_changes_are_not_resets() {
+        let before = codex(T, 60.0, T + HOUR);
+        let lowered = marked(&before, codex(T + 5 * MINUTE, 40.0, T + HOUR + 9 * MINUTE));
+        assert_eq!(seen(&lowered), (None, None));
+        let low = codex(T, 9.9, T + HOUR);
+        assert_eq!(
+            seen(&marked(&low, codex(T + 2 * HOUR, 1.0, T + 6 * HOUR))),
+            (None, None)
+        );
+        let same = marked(&before, codex(T + 2 * HOUR, 60.0, T + 6 * HOUR));
+        assert_eq!(seen(&same), (None, None));
+
+        let mut stale = codex(T + 2 * HOUR, 1.0, T + 6 * HOUR);
+        stale.stale = true;
+        assert_eq!(seen(&marked(&before, stale)), (None, None));
+        let failed = SnapshotDTO::failed(ProviderId::Codex, true, Trouble::transient("x"));
+        let mut kept = failed.clone();
+        mark_resets(Some(&before), &mut kept, T + 2 * HOUR);
+        assert_eq!(kept, failed);
+        let mut old = before.clone();
+        old.stale = true;
+        assert_eq!(
+            seen(&marked(&old, codex(T + 2 * HOUR, 1.0, T + 6 * HOUR))),
+            (None, None)
+        );
+        let mut first = codex(T + 2 * HOUR, 1.0, T + 6 * HOUR);
+        mark_resets(None, &mut first, T + 2 * HOUR);
+        assert_eq!(seen(&first), (None, None));
+    }
+
+    #[test]
+    fn groups_are_compared_with_the_same_group() {
+        let slot = |group: &str, p: f64, reset: i64| Slot {
+            group: group.into(),
+            five_hour: Some(UsageWindow::new(p, Some(reset))),
+            seven_day: None,
+        };
+        let mut before = SnapshotDTO::ok(ProviderId::Antigravity, T);
+        before.slots = vec![slot("a", 50.0, T + HOUR), slot("b", 5.0, T + HOUR)];
+        let mut fresh = SnapshotDTO::ok(ProviderId::Antigravity, T + HOUR + MINUTE);
+        fresh.slots = vec![slot("b", 1.0, T + 6 * HOUR), slot("a", 2.0, T + 6 * HOUR)];
+        let fresh = marked(&before, fresh);
+        let marks: Vec<_> = fresh
+            .slots
+            .iter()
+            .map(|s| s.five_hour.as_ref().unwrap().reset_seen_at)
+            .collect();
+        assert_eq!(marks, [None, Some(T + HOUR)]);
+    }
+
+    #[test]
+    fn just_reset_lasts_fifteen_minutes() {
+        assert!(just_reset(Some(T), T));
+        assert!(just_reset(Some(T), T + JUST_RESET - 1));
+        assert!(!just_reset(Some(T), T + JUST_RESET));
+        assert!(!just_reset(Some(T), T - 1));
+        assert!(!just_reset(None, T));
     }
 }

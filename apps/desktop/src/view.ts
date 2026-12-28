@@ -15,6 +15,7 @@ export interface UsageWindow {
   usedPercent: number;
   resetsAt?: number;
   label?: string;
+  resetSeenAt?: number;
 }
 
 export interface Slot {
@@ -33,7 +34,9 @@ export interface Headline {
   level: Level;
   outlook?: Outlook;
   runsOutAt?: number;
+  urgentAt?: number;
   instead?: string;
+  resetSeenAt?: number;
 }
 
 export interface Snapshot {
@@ -52,6 +55,7 @@ export interface Snapshot {
   troubleSeverity?: "transient" | "auth" | "setup";
   locked?: boolean;
   name?: string;
+  short?: string;
   headline?: Headline;
   rows?: Headline[];
   compact?: Headline;
@@ -92,7 +96,9 @@ export interface DataRow {
   level: Level;
   outlook: Outlook;
   runsOutAt: number | null;
+  urgentAt: number | null;
   instead: string | null;
+  resetSeenAt: number | null;
   stale: boolean;
   observedAt: number | null;
   trouble: string | null;
@@ -104,6 +110,7 @@ export interface NoteRow {
   kind: "note";
   provider: string;
   name: string;
+  short: string;
   reason: Key;
   trouble: string | null;
   hint: Hint | null;
@@ -158,7 +165,7 @@ export function hintText(lang: Lang, hint: Hint | null): string {
   return hint ? text(lang, hint.key, hint.value) : "";
 }
 
-export function buildRows(snaps: Snapshot[], order: string[], mode: Layout | "headline" = "compact1Line"): Row[] {
+export function buildRows(snaps: Snapshot[], order: string[], mode: Layout = "compact1Line"): Row[] {
   const rows: Row[] = [];
   for (const provider of order) {
     const s = snaps.find((x) => x.provider === provider);
@@ -166,10 +173,7 @@ export function buildRows(snaps: Snapshot[], order: string[], mode: Layout | "he
     const h = s.headline;
     const hint = s.trouble || s.locked ? hintOf(s) : null;
     if (h) {
-      const heads =
-        mode === "dual2Line" && s.rows && s.rows.length > 0
-          ? s.rows.slice(0, 2)
-          : [mode === "compact1Line" ? (s.compact ?? h) : h];
+      const heads = mode === "dual2Line" && s.rows && s.rows.length > 0 ? s.rows.slice(0, 2) : [s.compact ?? h];
       heads.forEach((head, i) =>
         rows.push({
           kind: "data",
@@ -182,7 +186,9 @@ export function buildRows(snaps: Snapshot[], order: string[], mode: Layout | "he
           level: head.level,
           outlook: head.outlook ?? "unknown",
           runsOutAt: head.runsOutAt ?? null,
+          urgentAt: head.urgentAt ?? null,
           instead: head.instead ?? null,
+          resetSeenAt: head.resetSeenAt ?? null,
           stale: s.stale,
           observedAt: s.observedAt ?? null,
           trouble: s.trouble ?? null,
@@ -195,6 +201,7 @@ export function buildRows(snaps: Snapshot[], order: string[], mode: Layout | "he
         kind: "note",
         provider,
         name: s.name ?? provider,
+        short: s.short || s.name || provider,
         reason: reasonOf(s),
         trouble: s.trouble ?? null,
         hint: hintOf(s),
@@ -204,21 +211,84 @@ export function buildRows(snaps: Snapshot[], order: string[], mode: Layout | "he
   return rows;
 }
 
-export function pillRows(rows: Row[], max = 2): DataRow[] {
-  return rows
-    .filter((r): r is DataRow => r.kind === "data" && !r.cont)
-    .map((r, i) => ({ r, i }))
-    .sort((a, b) => b.r.percent - a.r.percent || a.i - b.i)
-    .slice(0, max)
-    .map((x) => x.r);
-}
-
 export function shownPercent(used: number, display: DisplayMode): number {
   const clamped = Math.min(100, Math.max(0, used));
   return display === "remaining" ? 100 - clamped : clamped;
 }
 
 const MINUTE = 60_000;
+export const JUST_RESET = 15 * MINUTE;
+
+export type Tone = Level | "reset";
+
+export function toneOf(level: Level, resetSeenAt: number | null, now: number): Tone {
+  if (level !== "normal") return level;
+  const fresh = resetSeenAt !== null && now >= resetSeenAt && now - resetSeenAt < JUST_RESET;
+  return fresh ? "reset" : "normal";
+}
+
+export function toneWord(lang: Lang, tone: Tone): string {
+  return tone === "normal" ? "" : text(lang, `level.${tone}` as Key);
+}
+
+export function isUrgent(outlook: Outlook, runsOutAt: number | null, urgentAt: number | null, now: number): boolean {
+  return liveOutlook(outlook, runsOutAt, now) === "runsOut" && urgentAt !== null && now >= urgentAt;
+}
+
+export interface PillItem {
+  provider: string;
+  text: string;
+  tone: Tone | null;
+  urgent: boolean;
+  stale: boolean;
+  title: string;
+}
+
+export function pillItems(lang: Lang, rows: Row[], display: DisplayMode, now: number): PillItem[] {
+  return rows
+    .filter((r) => r.kind === "note" || !r.cont)
+    .map((r) => {
+      if (r.kind === "note") {
+        return {
+          provider: r.provider,
+          text: `${r.short} —`,
+          tone: null,
+          urgent: false,
+          stale: false,
+          title: `${r.name} ${text(lang, r.reason)}`,
+        };
+      }
+      const shown = formatPercent(shownPercent(r.percent, display));
+      const tone = toneOf(r.level, r.resetSeenAt, now);
+      const urgent = isUrgent(r.outlook, r.runsOutAt, r.urgentAt, now);
+      const amount = text(lang, display === "remaining" ? "ui.left" : "ui.used", shown);
+      const soon = urgent ? text(lang, "ui.outlook.soon", formatCountdown((r.runsOutAt ?? now) - now)) : "";
+      return {
+        provider: r.provider,
+        text: `${r.short} ${shown}`,
+        tone,
+        urgent,
+        stale: r.stale,
+        title: [`${r.name} ${r.label} ${amount}`, toneWord(lang, tone), soon].filter(Boolean).join(" "),
+      };
+    });
+}
+
+export interface PillFit {
+  count: number;
+  width: number;
+}
+
+export function fitPill(items: number[], join: number, more: number, edge: number, room: number): PillFit {
+  const width = (count: number): number => {
+    const parts = items.slice(0, count);
+    if (count < items.length) parts.push(more);
+    return edge + parts.reduce((sum, w) => sum + w, 0) + join * Math.max(0, parts.length - 1);
+  };
+  let count = items.length;
+  while (count > 1 && width(count) > room) count -= 1;
+  return { count, width: Math.min(Math.ceil(width(count)), Math.floor(room)) };
+}
 
 export function formatCountdown(ms: number): string {
   const total = Math.max(0, Math.floor(ms / MINUTE));

@@ -93,6 +93,7 @@ pub fn credits_window(c: Credits, now: i64) -> UsageWindow {
             used: c.used,
             total: c.total,
         }),
+        reset_seen_at: None,
     }
 }
 

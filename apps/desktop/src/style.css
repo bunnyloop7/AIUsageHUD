@@ -21,7 +21,7 @@ body {
 }
 
 #app {
-  width: 252px;
+  width: 264px;
   height: 100vh;
   display: flex;
   flex-direction: column;
@@ -33,7 +33,7 @@ body {
 }
 
 #app.is-pill {
-  width: 142px;
+  width: max-content;
 }
 
 #app.is-pill .band {
@@ -62,8 +62,8 @@ body {
 
 .status {
   position: absolute;
-  left: 8px;
-  font-size: 10px;
+  left: var(--space-2);
+  font-size: var(--font-xs);
   color: var(--text-2);
   display: none;
 }
@@ -76,7 +76,7 @@ body {
   display: flex;
   gap: 1px;
   padding: 1px;
-  border-radius: 11px;
+  border-radius: calc(var(--radius-control) + 1px);
   background: var(--surface);
   box-shadow: inset 0 0 0 1px var(--hairline);
   opacity: 0;
@@ -96,20 +96,28 @@ body {
 }
 
 .tool {
-  width: 20px;
-  height: 20px;
+  width: var(--control);
+  height: var(--control);
   display: grid;
   place-items: center;
   padding: 0;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background: transparent;
   color: var(--text-2);
 }
 
-.tool:hover {
+.tool:hover:not(:disabled) {
   background: var(--hover);
   color: var(--text);
+}
+
+.tool:active:not(:disabled) {
+  background: var(--active);
+}
+
+.tool:disabled {
+  opacity: var(--disabled);
 }
 
 .tool.on {
@@ -140,28 +148,26 @@ body {
 .rows {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+}
+
+.rows > .row + .row:not(.cont) {
+  margin-top: var(--space-1);
 }
 
 .row {
   position: relative;
   display: grid;
-  grid-template-columns: 10px 56px 24px 32px 42px 1fr;
+  grid-template-columns: 10px 68px 24px 36px 40px 1fr;
   align-items: center;
-  column-gap: 4px;
-  min-height: 20px;
-  padding: 0 6px 0 4px;
+  column-gap: var(--space-1);
+  min-height: 26px;
+  padding: 0 6px 0 var(--space-1);
   border-radius: var(--radius-in);
   white-space: nowrap;
 }
 
 .row.data {
-  min-height: 22px;
-  padding-bottom: 2px;
-}
-
-.row.data.cont {
-  min-height: 20px;
+  padding-bottom: 5px;
 }
 
 .row:not(.head):hover {
@@ -169,13 +175,13 @@ body {
 }
 
 .row.head {
-  min-height: 16px;
-  font-size: 10px;
-  color: var(--text-2);
+  min-height: 20px;
+  border-bottom: 1px solid var(--hairline);
+  border-radius: 0;
 }
 
 .row.head > span {
-  font-size: 10px;
+  font-size: var(--font-xs);
   font-weight: 400;
   color: var(--text-2);
   overflow: hidden;
@@ -187,10 +193,20 @@ body {
   place-items: center;
   width: 10px;
   height: 10px;
+  color: var(--normal);
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
 }
 
 .mark svg,
+.out svg,
 .pill-item svg {
+  flex: none;
   width: 10px;
   height: 10px;
   fill: none;
@@ -201,13 +217,16 @@ body {
 }
 
 .name {
+  font-size: var(--font-md);
   font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.label {
-  font-size: 10px;
+.label,
+.time,
+.out {
+  font-size: var(--font-sm);
   color: var(--text-2);
 }
 
@@ -218,27 +237,39 @@ body {
 }
 
 .pct {
+  font-size: var(--font-lg);
   font-weight: 600;
 }
 
-.time,
 .out {
-  color: var(--text-2);
-  font-size: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
 }
 
 .outlook-runsOut .out {
   color: var(--warn);
-  font-weight: 600;
+  font-weight: 500;
+}
+
+.urgent .out {
+  color: var(--danger);
+  font-weight: 700;
+}
+
+.outlook-exhausted .out {
+  color: var(--blocked);
+  font-weight: 700;
 }
 
 .bar {
   position: absolute;
   left: 18px;
   right: 6px;
-  bottom: 1px;
-  height: 2px;
-  border-radius: 1px;
+  bottom: 2px;
+  height: 3px;
+  border-radius: 1.5px;
   background: var(--track);
   overflow: hidden;
 }
@@ -247,39 +278,48 @@ body {
   position: absolute;
   inset: 0 auto 0 0;
   width: var(--fill, 0%);
-  border-radius: 2px;
+  border-radius: 1.5px;
   background: var(--normal);
-  transition: width 200ms ease;
 }
 
-.level-warn .mark,
-.level-warn .pct,
-.pill-item.level-warn {
+.tone-warn .mark,
+.tone-warn .pct,
+.pill-item.tone-warn {
   color: var(--warn);
 }
 
-.level-warn .fill {
+.tone-warn .fill {
   background: var(--warn-fill);
 }
 
-.level-danger .mark,
-.level-danger .pct,
-.pill-item.level-danger {
+.tone-danger .mark,
+.tone-danger .pct,
+.pill-item.tone-danger {
   color: var(--danger);
 }
 
-.level-danger .fill {
+.tone-danger .fill {
   background: var(--danger-fill);
 }
 
-.level-blocked .mark,
-.level-blocked .pct,
-.pill-item.level-blocked {
+.tone-blocked .mark,
+.tone-blocked .pct,
+.pill-item.tone-blocked {
   color: var(--blocked);
 }
 
-.level-blocked .fill {
+.tone-blocked .fill {
   background: var(--blocked-fill);
+}
+
+.tone-reset .mark,
+.tone-reset .pct,
+.pill-item.tone-reset {
+  color: var(--reset);
+}
+
+.tone-reset .fill {
+  background: var(--reset-fill);
 }
 
 .row.stale,
@@ -309,22 +349,35 @@ body {
 }
 
 .pill {
-  width: 142px;
-  height: 26px;
+  align-self: flex-start;
+  width: max-content;
+  height: 28px;
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 5px;
-  padding: 0 10px;
+  gap: var(--space-1);
+  padding: 0 var(--space-3);
   border: 0;
-  border-radius: 13px;
+  border-radius: 14px;
   background: var(--surface);
   box-shadow: inset 0 0 0 1px var(--hairline);
   color: var(--text);
   font: inherit;
+  font-size: var(--font-md);
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
+}
+
+.pill:hover {
+  box-shadow:
+    inset 0 0 0 1px var(--hairline),
+    inset 0 0 0 14px var(--hover);
+}
+
+.pill:active {
+  box-shadow:
+    inset 0 0 0 1px var(--hairline),
+    inset 0 0 0 14px var(--active);
 }
 
 .pill[hidden],
@@ -337,24 +390,25 @@ body {
 }
 
 .pill-item {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 3px;
 }
 
+.pill-item.none,
+.pill-item.more,
 .pill-sep {
   color: var(--text-2);
+}
+
+.pill-sep {
+  flex: none;
 }
 
 #app.dragging,
 #app.dragging * {
   cursor: grabbing;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .fill {
-    transition: none;
-  }
 }
 
 :root.contrast .row.stale,
@@ -372,6 +426,10 @@ body {
     box-shadow: none;
   }
 
+  .row.head {
+    border-bottom-color: CanvasText;
+  }
+
   .bar {
     background: GrayText;
     forced-color-adjust: none;
@@ -379,6 +437,11 @@ body {
 
   .fill {
     background: Highlight;
+    forced-color-adjust: none;
+  }
+
+  .dot {
+    background: CanvasText;
     forced-color-adjust: none;
   }
 

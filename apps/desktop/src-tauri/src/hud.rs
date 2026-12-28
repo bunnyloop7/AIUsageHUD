@@ -14,7 +14,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, Webvi
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
 pub const LABEL: &str = "hud";
-const WIDTH: f64 = 252.0;
+const WIDTH: f64 = 264.0;
 const START_HEIGHT: f64 = 140.0;
 const MIN_SIDE: f64 = 20.0;
 const MAX_SIDE: f64 = 640.0;
@@ -173,6 +173,12 @@ fn hover_side_of(f: &Frame, unit: f64) -> Option<Side> {
         placement::band_px(unit),
         work,
     ))
+}
+
+fn room(f: &Frame, unit: f64) -> f64 {
+    f.home
+        .map_or(MAX_SIDE, |(_, work)| f64::from(work.w) / unit)
+        .max(MIN_SIDE)
 }
 
 fn apply(hud: &WebviewWindow, f: Frame) {
@@ -477,14 +483,16 @@ pub fn resize_hud(
     hub: State<'_, Arc<Hub>>,
     width: f64,
     height: f64,
-) {
-    if !(width.is_finite() && height.is_finite()) {
-        return;
-    }
+) -> f64 {
+    let unit = platform::unit(&window);
     let frame = {
         let mut f = shell.frame();
+        let limit = room(&f, unit);
+        if !(width.is_finite() && height.is_finite()) {
+            return limit;
+        }
         f.size = (
-            width.clamp(MIN_SIDE, MAX_SIDE),
+            width.clamp(MIN_SIDE, limit),
             height.clamp(MIN_SIDE, MAX_SIDE),
         );
         *f
@@ -495,6 +503,7 @@ pub fn resize_hud(
     if !shell.shown.swap(true, Ordering::SeqCst) {
         platform::show(&window, hub.config().pinned);
     }
+    room(&frame, unit)
 }
 
 #[tauri::command]
@@ -626,7 +635,7 @@ mod tests {
         let dropped = Rect {
             x: 1200,
             y: 1032 - 116,
-            w: 252,
+            w: 264,
             h: 116,
         };
         let frame = Frame {
@@ -668,6 +677,21 @@ mod tests {
         f.size.1 = 163.0;
         assert_eq!(window_of(&restarted, 1.0), window_of(&f, 1.0));
         assert_eq!(window_of(&restarted, 1.0).unwrap().y, 1032 - 163);
+    }
+
+    #[test]
+    fn a_wide_pill_is_limited_to_the_work_area_and_keeps_its_right_edge() {
+        let (mut f, _) = bottom_frame();
+        assert_eq!(room(&f, 1.0), 1920.0);
+        assert_eq!(room(&f, 1.5), 1280.0);
+        f.home = None;
+        assert_eq!(room(&f, 1.0), MAX_SIDE);
+        let (mut f, _) = bottom_frame();
+        let right = window_of(&f, 1.0).map(|r| r.x + r.w as i32);
+        f.size = (318.0, 28.0);
+        let pill = window_of(&f, 1.0).unwrap();
+        assert_eq!((pill.w, pill.h), (318, 28));
+        assert_eq!(Some(pill.x + pill.w as i32), right);
     }
 
     #[test]

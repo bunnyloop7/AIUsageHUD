@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { applyTheme } from "./theme.ts";
 import {
   buildRows,
+  fitPill,
   formatAge,
   formatCountdown,
   formatFull,
@@ -10,22 +11,26 @@ import {
   formatReset,
   headerCells,
   hintText,
+  isUrgent,
   liveOutlook,
   outlookCell,
   outlookNote,
-  pillRows,
+  pillItems,
   shownPercent,
   text,
+  toneOf,
+  toneWord,
   untilNextMinute,
   wantsHover,
   type Config,
   type DataRow,
   type Key,
   type Lang,
-  type Level,
   type NoteRow,
+  type PillItem,
   type Side,
   type Snapshot,
+  type Tone,
 } from "./view.ts";
 
 interface HudState {
@@ -37,19 +42,20 @@ interface HudState {
   config: Config;
 }
 
-const HUD_WIDTH = 252;
-const PILL_WIDTH = 142;
-const PILL_HEIGHT = 26;
+const HUD_WIDTH = 264;
+const PILL_HEIGHT = 28;
 const DRAG_THRESHOLD = 4;
 const LEAVE_DELAY = 150;
+const FILL_MOTION = 200;
 
-const ICONS: Record<Level | "note" | "stale", string[]> = {
-  normal: [],
+const ICONS: Record<Exclude<Tone, "normal"> | "note" | "stale" | "urgent", string[]> = {
   warn: ["M5 1.4 9 8.6H1z", "M5 4.2v1.9", "M5 7.3v.05"],
   danger: ["M5 1a4 4 0 1 1 0 8 4 4 0 1 1 0-8", "M5 3v2.4", "M5 7v.05"],
   blocked: ["M2.25 4.75h5.5v4.25h-5.5z", "M3.5 4.75V3.4a1.5 1.5 0 0 1 3 0v1.35"],
+  reset: ["M2.25 5.25 4.25 7.25 7.75 3"],
   note: ["M5 1a4 4 0 1 1 0 8 4 4 0 1 1 0-8", "M3.6 3.6l2.8 2.8", "M6.4 3.6 3.6 6.4"],
   stale: ["M5 1a4 4 0 1 1 0 8 4 4 0 1 1 0-8", "M5 2.9V5l1.4 1"],
+  urgent: ["M5 1.5v4.25", "M5 8.25v.05"],
 };
 
 function byId<T extends HTMLElement>(id: string): T {
@@ -71,6 +77,10 @@ let order: string[] | null = null;
 let band: Side | null = null;
 let sentSize = "";
 let resized: Promise<unknown> = Promise.resolve();
+let room = Number.POSITIVE_INFINITY;
+let pillWidth = 0;
+const fills = new Map<string, number>();
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
 let minuteTimer: number | undefined;
 let leaveTimer: number | undefined;
 let inside = false;
@@ -113,10 +123,6 @@ function cell(cls: string, content = ""): HTMLSpanElement {
   return el;
 }
 
-function levelWord(level: Level): string {
-  return level === "normal" ? "" : t(`level.${level}` as Key);
-}
-
 function headRow(): HTMLElement {
   const el = document.createElement("div");
   el.className = "row head";
@@ -136,11 +142,14 @@ function dataRow(row: DataRow, now: number): HTMLElement {
   const format = config?.resetFormat ?? "countdown";
   const el = document.createElement("div");
   const outlook = liveOutlook(row.outlook, row.runsOutAt, now);
-  el.className = `row data level-${row.level}${row.stale ? " stale" : ""}${row.cont ? " cont" : ""} outlook-${outlook}`;
+  const tone = toneOf(row.level, row.resetSeenAt, now);
+  const urgent = isUrgent(row.outlook, row.runsOutAt, row.urgentAt, now);
+  el.className = `row data tone-${tone}${row.stale ? " stale" : ""}${row.cont ? " cont" : ""} outlook-${outlook}${urgent ? " urgent" : ""}`;
   el.setAttribute("role", "row");
   const mark = cell("mark");
-  if (row.level !== "normal") mark.append(icon(row.level));
+  if (tone !== "normal") mark.append(icon(tone));
   else if (row.stale && !row.cont) mark.append(icon("stale"));
+  else mark.append(span("dot"));
   const future = row.resetsAt !== null && row.resetsAt > now ? row.resetsAt : null;
   const age = row.observedAt !== null ? formatAge(now - row.observedAt) : "";
   const time = row.stale && !row.cont ? t("ui.ago", age) : future !== null ? formatReset(lang(), future, now, format) : "—";
@@ -148,15 +157,18 @@ function dataRow(row: DataRow, now: number): HTMLElement {
   const bar = span("bar");
   bar.setAttribute("aria-hidden", "true");
   const fill = span("fill");
-  fill.style.setProperty("--fill", `${shown}%`);
+  showFill(fill, `${row.provider}:${row.cont ? 1 : 0}`, shown);
   bar.append(fill);
+  const out = cell("out");
+  if (urgent) out.append(icon("urgent"));
+  out.append(document.createTextNode(outlookCell(lang(), row.outlook, row.runsOutAt, now)));
   el.append(
     mark,
     cell("name", row.cont ? "" : row.name),
     cell("label", row.label),
     cell("pct", formatPercent(shown)),
     cell("time", time),
-    cell("out", outlookCell(lang(), row.outlook, row.runsOutAt, now)),
+    out,
     bar,
   );
   const amount = t(display === "remaining" ? "ui.left" : "ui.used", formatPercent(shown));
@@ -168,7 +180,7 @@ function dataRow(row: DataRow, now: number): HTMLElement {
         : t("ui.resets", formatCountdown(future - now));
   const parts = [
     `${row.name} ${row.label} ${amount}`,
-    levelWord(row.level),
+    toneWord(lang(), tone),
     row.instead ? t("ui.instead", row.instead, row.label) : "",
     reset,
     outlookNote(lang(), row.outlook, row.runsOutAt, row.resetsAt, now),
@@ -179,6 +191,14 @@ function dataRow(row: DataRow, now: number): HTMLElement {
   el.title = parts.join(" · ");
   el.setAttribute("aria-label", el.title);
   return el;
+}
+
+function showFill(fill: HTMLElement, key: string, shown: number): void {
+  const before = fills.get(key);
+  fills.set(key, shown);
+  fill.style.setProperty("--fill", `${shown}%`);
+  if (before === undefined || before === shown || reduceMotion.matches) return;
+  fill.animate([{ width: `${before}%` }, { width: `${shown}%` }], { duration: FILL_MOTION, easing: "ease-out" });
 }
 
 function noteRow(row: NoteRow): HTMLElement {
@@ -211,22 +231,7 @@ function render(): void {
   panelEl.hidden = isPill;
   pillEl.hidden = !isPill;
   if (isPill) {
-    const top = pillRows(buildRows([...snaps.values()], order ?? [], "headline"));
-    const display = config?.display ?? "used";
-    pillEl.replaceChildren();
-    if (top.length === 0) pillEl.append(span("pill-item", "—"));
-    top.forEach((r, i) => {
-      if (i > 0) pillEl.append(span("pill-sep", "·"));
-      const item = span(`pill-item level-${r.level}${r.stale ? " stale" : ""}`);
-      if (r.level !== "normal") item.append(icon(r.level));
-      item.append(document.createTextNode(`${r.short} ${formatPercent(shownPercent(r.percent, display))}`));
-      pillEl.append(item);
-    });
-    const summary = top
-      .map((r) => `${r.name} ${r.label} ${formatPercent(shownPercent(r.percent, display))}`)
-      .join(" · ");
-    pillEl.title = [t("ui.expand"), summary].filter(Boolean).join(" · ");
-    pillEl.setAttribute("aria-label", pillEl.title);
+    renderPill(now);
   } else {
     const rows = buildRows([...snaps.values()], order ?? [], config?.layout);
     const children: HTMLElement[] = rows.map((r) => (r.kind === "data" ? dataRow(r, now) : noteRow(r)));
@@ -242,14 +247,58 @@ function render(): void {
   syncSize();
 }
 
+function pillItem(item: PillItem): HTMLElement {
+  const el = span(`pill-item${item.tone ? ` tone-${item.tone}` : " none"}${item.stale ? " stale" : ""}`);
+  if (item.tone && item.tone !== "normal") el.append(icon(item.tone));
+  el.append(document.createTextNode(item.text));
+  if (item.urgent) el.append(icon("urgent"));
+  return el;
+}
+
+function joined(items: HTMLElement[]): HTMLElement[] {
+  return items.flatMap((item, i) => (i > 0 ? [span("pill-sep", "·"), item] : [item]));
+}
+
+function renderPill(now: number): void {
+  const display = hud?.config.display ?? "used";
+  const items = pillItems(lang(), buildRows([...snaps.values()], order ?? []), display, now);
+  const parts = items.length > 0 ? items.map(pillItem) : [span("pill-item", "—")];
+  const more = span("pill-item more", `+${Math.max(1, parts.length - 1)}`);
+  pillEl.style.width = "";
+  pillEl.replaceChildren(...joined([...parts, more]));
+  const style = getComputedStyle(pillEl);
+  const gap = parseFloat(style.columnGap) || 0;
+  const sides = ["paddingLeft", "paddingRight", "borderLeftWidth", "borderRightWidth"] as const;
+  const edge = sides.reduce((sum, k) => sum + (parseFloat(style[k]) || 0), 0);
+  const dot = pillEl.querySelector(".pill-sep")?.getBoundingClientRect().width ?? 0;
+  const fit = fitPill(
+    parts.map((p) => p.getBoundingClientRect().width),
+    2 * gap + dot,
+    more.getBoundingClientRect().width,
+    edge,
+    room,
+  );
+  const hidden = parts.length - fit.count;
+  more.textContent = `+${hidden}`;
+  pillEl.replaceChildren(...joined(hidden > 0 ? [...parts.slice(0, fit.count), more] : parts));
+  pillEl.style.width = `${fit.width}px`;
+  pillWidth = fit.width;
+  pillEl.title = [t("ui.expand"), ...items.map((i) => i.title)].join(" · ");
+  pillEl.setAttribute("aria-label", pillEl.title);
+}
+
 function syncSize(force = false): void {
   const isPill = pill();
-  const width = isPill ? PILL_WIDTH : HUD_WIDTH;
+  const width = isPill ? pillWidth : HUD_WIDTH;
   const height = isPill ? PILL_HEIGHT : Math.ceil(panelEl.getBoundingClientRect().height);
   const key = `${width}x${height}:${band ?? ""}`;
-  if ((!force && key === sentSize) || height <= 0) return;
+  if ((!force && key === sentSize) || height <= 0 || width <= 0) return;
   sentSize = key;
-  resized = invoke("resize_hud", { width, height });
+  resized = invoke<number>("resize_hud", { width, height }).then((limit) => {
+    if (limit === room) return;
+    room = limit;
+    if (pill()) render();
+  });
 }
 
 function setBand(side: Side | null): void {

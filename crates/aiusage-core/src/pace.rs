@@ -14,6 +14,7 @@ const SAME_RESET: i64 = 10 * MINUTE;
 const MIN_PERCENT: f64 = 10.0;
 const MIN_ELAPSED: f64 = 0.05;
 const MARGIN: f64 = 0.02;
+const URGENT_SHARE: i64 = 10;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -87,6 +88,12 @@ fn length(kind: WindowKind, resets_at: i64) -> Option<i64> {
         WindowKind::Monthly => month_before(resets_at).map(|start| resets_at - start),
         WindowKind::ExtraUsage => None,
     }
+}
+
+pub fn urgent_at(kind: WindowKind, resets_at: i64, runs_out_at: i64) -> Option<i64> {
+    length(kind, resets_at)
+        .filter(|&l| l > 0)
+        .map(|span| runs_out_at - span / URGENT_SHARE)
 }
 
 pub fn outlook(r: &Reading) -> (Outlook, Option<i64>) {
@@ -349,6 +356,29 @@ mod tests {
             ..extra
         };
         assert_eq!(outlook(&full).0, Outlook::Exhausted);
+    }
+
+    #[test]
+    fn the_last_tenth_of_the_period_is_urgent() {
+        let hit = T0 + 2 * HOUR;
+        assert_eq!(
+            urgent_at(WindowKind::FiveHour, T0 + 3 * HOUR, hit),
+            Some(hit - 30 * MINUTE)
+        );
+        assert_eq!(
+            urgent_at(WindowKind::SevenDay, T0 + 3 * HOUR, hit),
+            Some(hit - 16 * HOUR - 48 * MINUTE)
+        );
+        assert_eq!(
+            urgent_at(WindowKind::ModelWeekly, T0, hit),
+            urgent_at(WindowKind::SevenDay, T0, hit)
+        );
+        let reset = utc(2026, 3, 31);
+        assert_eq!(
+            urgent_at(WindowKind::Monthly, reset, reset),
+            Some(reset - (reset - utc(2026, 2, 28)) / 10)
+        );
+        assert_eq!(urgent_at(WindowKind::ExtraUsage, reset, hit), None);
     }
 
     #[test]

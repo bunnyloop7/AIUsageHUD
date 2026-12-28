@@ -24,6 +24,7 @@ fn keepable(snap: &SnapshotDTO) -> Option<SnapshotDTO> {
         trouble_severity: None,
         locked: false,
         name: String::new(),
+        short: String::new(),
         headline: None,
         rows: Vec::new(),
         compact: None,
@@ -66,6 +67,10 @@ impl Cache {
                 ..s.clone().normalized(now)
             })
             .collect()
+    }
+
+    pub fn get(&self, provider: ProviderId) -> Option<&SnapshotDTO> {
+        self.entries.get(&provider)
     }
 
     pub fn record(&mut self, snap: &SnapshotDTO) -> bool {

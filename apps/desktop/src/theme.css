@@ -4,24 +4,39 @@
   --pad: 6px;
   --radius-in: 8px;
   --band: 24px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --font-xs: 10px;
+  --font-sm: 11px;
+  --font-md: 12px;
+  --font-lg: 13px;
+  --control: 20px;
+  --control-field: 26px;
+  --radius-control: 6px;
+  --disabled: 0.45;
   --text: #1d1d1f;
   --text-2: #48484e;
-  --surface: rgb(246 246 248 / 0.86);
+  --surface: rgb(246 246 248 / 0.92);
   --surface-solid: #f4f4f6;
   --field: #ffffff;
   --hairline: rgb(0 0 0 / 0.14);
   --track: rgb(0 0 0 / 0.1);
   --hover: rgb(0 0 0 / 0.07);
-  --normal: #2563eb;
-  --warn: #a15c07;
-  --warn-fill: #d97706;
-  --danger: #c3261f;
-  --danger-fill: #e5484d;
-  --blocked: #9b1c1c;
-  --blocked-fill: #b91c1c;
+  --active: rgb(0 0 0 / 0.12);
+  --normal: #1d4ed8;
+  --warn: #8f4d00;
+  --warn-fill: #b45309;
+  --danger: #b42318;
+  --danger-fill: #d92d20;
+  --blocked: #8b1414;
+  --blocked-fill: #991b1b;
+  --reset: #17713a;
+  --reset-fill: #15803d;
   --motion: 150ms;
+  --motion-fill: 200ms;
   font-family: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", "Malgun Gothic", sans-serif;
-  font-size: 11px;
+  font-size: var(--font-sm);
   font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
 }
@@ -34,19 +49,22 @@
   color-scheme: dark;
   --text: #f5f5f7;
   --text-2: #bdbdc4;
-  --surface: rgb(30 30 33 / 0.84);
+  --surface: rgb(30 30 33 / 0.92);
   --surface-solid: #1e1e21;
   --field: #2a2a2e;
   --hairline: rgb(255 255 255 / 0.16);
   --track: rgb(255 255 255 / 0.14);
   --hover: rgb(255 255 255 / 0.1);
+  --active: rgb(255 255 255 / 0.16);
   --normal: #6ea8ff;
   --warn: #fbbf24;
   --warn-fill: #f59e0b;
   --danger: #ff7a7a;
-  --danger-fill: #f05252;
+  --danger-fill: #f8645a;
   --blocked: #ff9b9b;
-  --blocked-fill: #e02424;
+  --blocked-fill: #ec4b4b;
+  --reset: #4ade80;
+  --reset-fill: #22c55e;
 }
 
 :root.contrast {
@@ -67,6 +85,7 @@
 @media (prefers-reduced-motion: reduce) {
   :root {
     --motion: 0ms;
+    --motion-fill: 0ms;
   }
 }
 
