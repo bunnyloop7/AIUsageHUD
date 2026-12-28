@@ -25,6 +25,8 @@
   --hover: rgb(0 0 0 / 0.07);
   --active: rgb(0 0 0 / 0.12);
   --normal: #1d4ed8;
+  --short: #0369a1;
+  --long: #a21caf;
   --warn: #8f4d00;
   --warn-fill: #b45309;
   --danger: #b42318;
@@ -57,6 +59,8 @@
   --hover: rgb(255 255 255 / 0.1);
   --active: rgb(255 255 255 / 0.16);
   --normal: #6ea8ff;
+  --short: #5cc8ff;
+  --long: #d08bff;
   --warn: #fbbf24;
   --warn-fill: #f59e0b;
   --danger: #ff7a7a;

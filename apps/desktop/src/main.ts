@@ -18,6 +18,7 @@ import {
   outlookNote,
   pillItems,
   shownPercent,
+  spanOf,
   text,
   toneOf,
   toneWord,
@@ -146,7 +147,7 @@ function dataRow(row: DataRow, now: number): HTMLElement {
   const shows = hasOutlook(row.window);
   const urgent = shows && isUrgent(row.outlook, row.runsOutAt, row.urgentAt, now);
   const outlook = shows ? ` outlook-${liveOutlook(row.outlook, row.runsOutAt, now)}` : "";
-  el.className = `row data tone-${tone}${row.stale ? " stale" : ""}${row.cont ? " cont" : ""}${outlook}${urgent ? " urgent" : ""}`;
+  el.className = `row data tone-${tone} span-${spanOf(row.window)}${row.stale ? " stale" : ""}${row.cont ? " cont" : ""}${outlook}${urgent ? " urgent" : ""}`;
   el.setAttribute("role", "row");
   const mark = cell("mark");
   if (tone !== "normal") mark.append(icon(tone));
@@ -250,9 +251,15 @@ function render(): void {
 }
 
 function pillItem(item: PillItem): HTMLElement {
-  const el = span(`pill-item${item.tone ? ` tone-${item.tone}` : " none"}${item.stale ? " stale" : ""}${item.urgent ? " urgent" : ""}`);
+  const el = span(`pill-item${item.tone ? ` tone-${item.tone}` : " none"}${item.span ? ` span-${item.span}` : ""}${item.stale ? " stale" : ""}${item.urgent ? " urgent" : ""}`);
   if (item.tone && item.tone !== "normal") el.append(icon(item.tone));
-  el.append(document.createTextNode(item.text));
+  if (item.span) {
+    const label = span("pill-text");
+    label.append(span("pill-short", item.short), document.createTextNode(item.text.slice(item.short.length)));
+    el.append(label);
+  } else {
+    el.append(document.createTextNode(item.text));
+  }
   if (item.urgent) el.append(icon("urgent"));
   return el;
 }

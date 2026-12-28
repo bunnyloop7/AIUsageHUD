@@ -188,6 +188,21 @@ fn until(limit: Limit) -> i64 {
     limit.1.resets_at.unwrap_or(i64::MAX)
 }
 
+fn exhausted<'a>(limits: &[Limit<'a>], limit: Limit<'a>, shown: WindowKind) -> Limit<'a> {
+    limits
+        .iter()
+        .copied()
+        .filter(|&(k, w)| k != limit.0 && k != shown && blocks(k) && w.used_percent >= 100.0)
+        .fold(
+            (limit.1.used_percent >= 100.0).then_some(limit),
+            |best, next| match best {
+                Some(b) if until(next) <= until(b) => Some(b),
+                _ => Some(next),
+            },
+        )
+        .unwrap_or(limit)
+}
+
 struct Ctx<'a> {
     snap: &'a SnapshotDTO,
     look: Look,
@@ -245,19 +260,7 @@ impl Ctx<'_> {
                 .fold(None, fuller)
         })?;
         let (group, limit) = chosen;
-        let shown = group
-            .limits
-            .iter()
-            .copied()
-            .filter(|&(k, w)| k != limit.0 && blocks(k) && w.used_percent >= 100.0)
-            .fold(
-                (limit.1.used_percent >= 100.0).then_some(limit),
-                |best, next| match best {
-                    Some(b) if until(next) <= until(b) => Some(b),
-                    _ => Some(next),
-                },
-            )
-            .unwrap_or(limit);
+        let shown = exhausted(&group.limits, limit, limit.0);
         let instead = (shown.0 != limit.0).then_some(limit.0);
         Some(self.present(group, shown, instead))
     }
@@ -289,9 +292,19 @@ pub fn headline(snap: &SnapshotDTO, look: Look, pace: &Pace, now: i64) -> Lines 
         };
     };
     let headline = ctx.present(group, limit, None);
-    let rows = group.limits[..group.limits.len().min(2)]
+    let first = group.limits[0];
+    let rest = &group.limits[1..];
+    let second = rest
         .iter()
-        .map(|&l| ctx.present(group, l, None))
+        .rev()
+        .find(|l| blocks(l.0))
+        .or(rest.first())
+        .map(|&l| {
+            let shown = exhausted(&group.limits, l, first.0);
+            ctx.present(group, shown, (shown.0 != l.0).then_some(l.0))
+        });
+    let rows = std::iter::once(ctx.present(group, first, None))
+        .chain(second)
         .collect();
     let compact = ctx.compact(&all).or_else(|| Some(headline.clone()));
     Lines {
@@ -409,7 +422,7 @@ mod tests {
         partial.extra_usage = window(7.0);
         partial.monthly = window(9.0);
         let kinds: Vec<_> = lines(&partial, auto).rows.iter().map(|r| r.kind).collect();
-        assert_eq!(kinds, [WindowKind::SevenDay, WindowKind::ExtraUsage]);
+        assert_eq!(kinds, [WindowKind::SevenDay, WindowKind::Monthly]);
 
         let empty = lines(&SnapshotDTO::ok(ProviderId::Opencode, 0), auto);
         assert!(empty.headline.is_none() && empty.rows.is_empty() && empty.compact.is_none());
@@ -563,6 +576,66 @@ mod tests {
             pick(&claude, CompactWindow::FiveHour),
             picked("Claude", "Mo", Some("5h"))
         );
+    }
+
+    #[test]
+    fn the_two_line_view_shows_the_shortest_and_longest_period() {
+        use WindowKind::{FiveHour, ModelWeekly, Monthly, SevenDay};
+        let rows = |snap: &SnapshotDTO| {
+            lines(snap, CompactWindow::Auto)
+                .rows
+                .iter()
+                .map(|r| (r.kind, r.instead.clone()))
+                .collect::<Vec<_>>()
+        };
+        let mo = || Some("Mo".to_string());
+        let mut oc = SnapshotDTO::ok(ProviderId::Opencode, NOW);
+        oc.five_hour = at(30.0, HOUR);
+        oc.seven_day = at(60.0, 48 * HOUR);
+        oc.monthly = at(40.0, 240 * HOUR);
+        assert_eq!(rows(&oc), [(FiveHour, None), (Monthly, None)]);
+        oc.seven_day = at(100.0, 48 * HOUR);
+        assert_eq!(rows(&oc), [(FiveHour, None), (SevenDay, mo())]);
+        let c = lines(&oc, CompactWindow::Auto).rows[1].clone();
+        assert_eq!(
+            (c.label.as_str(), c.level, c.outlook),
+            ("7d", Level::Blocked, Outlook::Exhausted)
+        );
+        oc.monthly = at(100.0, 240 * HOUR);
+        assert_eq!(rows(&oc), [(FiveHour, None), (Monthly, None)]);
+        oc.seven_day = at(100.0, 480 * HOUR);
+        assert_eq!(rows(&oc), [(FiveHour, None), (SevenDay, mo())]);
+        oc.five_hour = at(100.0, 960 * HOUR);
+        assert_eq!(rows(&oc), [(FiveHour, None), (SevenDay, mo())]);
+
+        let mut claude = SnapshotDTO::ok(ProviderId::Claude, NOW);
+        claude.five_hour = at(20.0, HOUR);
+        claude.seven_day = at(30.0, 48 * HOUR);
+        claude.model_weekly = at(100.0, 48 * HOUR);
+        claude.extra_usage = at(100.0, 240 * HOUR);
+        assert_eq!(rows(&claude), [(FiveHour, None), (SevenDay, None)]);
+
+        let mut codex = SnapshotDTO::ok(ProviderId::Codex, NOW);
+        codex.five_hour = at(20.0, HOUR);
+        codex.seven_day = at(30.0, 48 * HOUR);
+        assert_eq!(rows(&codex), [(FiveHour, None), (SevenDay, None)]);
+
+        let mut ag = SnapshotDTO::ok(ProviderId::Antigravity, NOW);
+        ag.slots = vec![Slot {
+            group: "Gemini Models".into(),
+            five_hour: at(20.0, HOUR),
+            seven_day: at(30.0, 48 * HOUR),
+        }];
+        assert_eq!(rows(&ag), [(FiveHour, None), (SevenDay, None)]);
+
+        let mut kiro = SnapshotDTO::ok(ProviderId::Kiro, NOW);
+        kiro.monthly = at(30.0, 240 * HOUR);
+        assert_eq!(rows(&kiro), [(Monthly, None)]);
+
+        let mut weekly = SnapshotDTO::ok(ProviderId::Claude, NOW);
+        weekly.five_hour = at(20.0, HOUR);
+        weekly.model_weekly = at(30.0, 48 * HOUR);
+        assert_eq!(rows(&weekly), [(FiveHour, None), (ModelWeekly, None)]);
     }
 
     #[test]

@@ -23,6 +23,7 @@ import {
   outlookNote,
   pillItems,
   shownPercent,
+  spanOf,
   text,
   themeOf,
   toneOf,
@@ -204,6 +205,8 @@ test("the pill lists every tool in display order with its state", () => {
   const all = pillItems("ko", buildRows(fixture, ORDER), "used", now);
   assert.deepEqual(all.map((i) => i.text), ["Cl 80%", "Cx 2%", "AG 100%", "Ki —", "OC —"]);
   assert.deepEqual(all.map((i) => i.tone), ["warn", "reset", "blocked", null, null]);
+  assert.deepEqual(all.map((i) => i.span), ["long", "short", "long", null, null]);
+  for (const i of all) assert.ok(i.text.startsWith(`${i.short} `), i.text);
   assert.deepEqual(all.map((i) => i.stale), [false, true, false, false, false]);
   assert.deepEqual(all.map((i) => i.urgent), [true, false, false, false, false]);
   assert.equal(all[2].title, "AG·Gem 7d 100% 사용 소진");
@@ -267,6 +270,13 @@ test("the runs-out time turns urgent in the last tenth of the period", () => {
   assert.equal(isUrgent("runsOut", week, null, now), false);
   assert.equal(hasOutlook("fiveHour"), false);
   for (const kind of ["sevenDay", "modelWeekly", "extraUsage", "monthly"] as const) assert.equal(hasOutlook(kind), true);
+});
+
+test("five-hour limits get one color and the longer limits share another", () => {
+  assert.equal(spanOf("fiveHour"), "short");
+  for (const kind of ["sevenDay", "modelWeekly", "extraUsage", "monthly"] as const) assert.equal(spanOf(kind), "long");
+  const rows = buildRows(fixture, ORDER, "dual2Line").flatMap((r) => (r.kind === "data" ? [`${r.label}:${spanOf(r.window)}`] : []));
+  assert.deepEqual(rows, ["7d:long", "7d:long", "5h:short", "7d:long", "5h:short", "7d:long"]);
 });
 
 const ago = (minutes: number) => minutes * 60_000;
@@ -403,8 +413,8 @@ test("text, bars and icons stay readable over a white or black desktop", () => {
   const high = tokens(":root.contrast");
   assert.equal(color(light, "surface")[3], 0.92);
   assert.equal(color(dark, "surface")[3], 0.92);
-  const texts = ["text", "text-2", "normal", "warn", "danger", "blocked", "reset"];
-  const marks = ["normal", "warn-fill", "danger-fill", "blocked-fill", "reset-fill"];
+  const texts = ["text", "text-2", "normal", "short", "long", "warn", "danger", "blocked", "reset"];
+  const marks = ["normal", "short", "long", "warn-fill", "danger-fill", "blocked-fill", "reset-fill"];
   for (const [name, base] of [
     ["light", light],
     ["dark", dark],

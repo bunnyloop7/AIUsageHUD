@@ -237,14 +237,22 @@ export function hasOutlook(window: Headline["kind"]): boolean {
   return window !== "fiveHour";
 }
 
+export type Span = "short" | "long";
+
+export function spanOf(window: Headline["kind"]): Span {
+  return window === "fiveHour" ? "short" : "long";
+}
+
 export function isUrgent(outlook: Outlook, runsOutAt: number | null, urgentAt: number | null, now: number): boolean {
   return liveOutlook(outlook, runsOutAt, now) === "runsOut" && urgentAt !== null && now >= urgentAt;
 }
 
 export interface PillItem {
   provider: string;
+  short: string;
   text: string;
   tone: Tone | null;
+  span: Span | null;
   urgent: boolean;
   stale: boolean;
   title: string;
@@ -257,8 +265,10 @@ export function pillItems(lang: Lang, rows: Row[], display: DisplayMode, now: nu
       if (r.kind === "note") {
         return {
           provider: r.provider,
+          short: r.short,
           text: `${r.short} —`,
           tone: null,
+          span: null,
           urgent: false,
           stale: false,
           title: `${r.name} ${text(lang, r.reason)}`,
@@ -271,8 +281,10 @@ export function pillItems(lang: Lang, rows: Row[], display: DisplayMode, now: nu
       const soon = urgent ? text(lang, "ui.outlook.soon", formatCountdown((r.runsOutAt ?? now) - now)) : "";
       return {
         provider: r.provider,
+        short: r.short,
         text: `${r.short} ${shown}`,
         tone,
+        span: spanOf(r.window),
         urgent,
         stale: r.stale,
         title: [`${r.name} ${r.label} ${amount}`, toneWord(lang, tone), soon].filter(Boolean).join(" "),

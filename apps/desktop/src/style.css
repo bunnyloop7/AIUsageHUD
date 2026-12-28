@@ -202,12 +202,20 @@ body {
   text-overflow: ellipsis;
 }
 
+.span-short {
+  --span: var(--short);
+}
+
+.span-long {
+  --span: var(--long);
+}
+
 .mark {
   display: grid;
   place-items: center;
   width: 10px;
   height: 10px;
-  color: var(--normal);
+  color: var(--span);
 }
 
 .dot {
@@ -242,6 +250,11 @@ body {
 .out {
   font-size: var(--font-sm);
   color: var(--text-2);
+}
+
+.row.data .label {
+  color: var(--span);
+  font-weight: 600;
 }
 
 .pct,
@@ -293,7 +306,7 @@ body {
   inset: 0 auto 0 0;
   width: var(--fill, 0%);
   border-radius: 1.5px;
-  background: var(--normal);
+  background: var(--span);
 }
 
 .tone-warn .mark,
@@ -338,6 +351,10 @@ body {
 
 .pill-item.urgent svg:last-child {
   color: var(--danger);
+}
+
+.pill-item.tone-normal .pill-short {
+  color: var(--span);
 }
 
 .row.stale,
