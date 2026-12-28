@@ -1,0 +1,377 @@
+import Foundation
+import Testing
+@testable import AIUsageHUDCore
+
+private let m: Int64 = 60_000
+
+@Test func bothLanguagesHaveTheSameKeys() {
+    _ = stringsLoaded
+    let ko = Strings.table.table["ko"] ?? [:]
+    let en = Strings.table.table["en"] ?? [:]
+    #expect(!ko.isEmpty)
+    #expect(Set(ko.keys) == Set(en.keys))
+    #expect(text(.ko, "ui.ago", "12m") == "12m 전")
+    #expect(text(.en, "ui.ago", "12m") == "12m ago")
+    #expect(text(.en, "no.such.key") == "no.such.key")
+}
+
+@Test func countdownFormats() {
+    #expect(formatCountdown((3 * 60 + 5) * m + 30_000) == "3h05")
+    #expect(formatCountdown((13 * 1440 + 21 * 60 + 7) * m) == "13d21h")
+    #expect(formatCountdown(12 * m) == "12m")
+    #expect(formatCountdown(-5) == "0m")
+    #expect(formatAge(12 * m) == "12m")
+    #expect(formatAge(3 * 60 * m) == "3h")
+    #expect(formatAge(2 * 1440 * m) == "2d")
+    #expect(untilNextMinute(120_000) == 60_000)
+    #expect(untilNextMinute(120_500) == 59_500)
+}
+
+@Test func fixtureRowsCoverEveryState() {
+    let snaps = fixture()
+    let rows = buildRows(snaps, order)
+    #expect(rows.map(\.name) == ["Claude", "Codex", "AG·Gem", "Kiro", "OpenCode"])
+    let claude = rows[0].data!, codex = rows[1].data!, ag = rows[2].data!
+    #expect(claude.label == "7d" && claude.window == .sevenDay && claude.level == .warn)
+    #expect(codex.window == .fiveHour && codex.level == .normal && codex.stale)
+    #expect(ag.level == .blocked && ag.percent == 100 && ag.instead == "5h")
+    #expect(rows[3].note?.reason == "err.transient")
+    #expect(rows[4].note?.reason == "err.auth")
+    func outlooks(_ mode: Layout) -> [String] {
+        buildRows(snaps, order, mode).compactMap { $0.data.map { "\($0.label):\($0.outlook.rawValue)" } }
+    }
+    #expect(outlooks(.compact1Line) == ["7d:runsOut", "5h:unknown", "7d:exhausted"])
+    #expect(outlooks(.dual2Line) == ["7d:runsOut", "7d:runsOut", "5h:unknown", "7d:safe", "5h:unknown", "7d:exhausted"])
+    let now = snaps.compactMap(\.observedAt).max()!
+    let looks = buildRows(snaps, order, .dual2Line).map { row -> String in
+        guard let r = row.data else { return "note" }
+        let urgent = hasOutlook(r.window) && isUrgent(r.outlook, r.runsOutAt, r.urgentAt, now)
+        return toneOf(r.level, r.resetSeenAt, now).rawValue + (urgent ? "!" : "")
+    }
+    #expect(looks == ["warn!", "normal", "reset", "normal", "danger", "blocked", "note", "note"])
+}
+
+@Test func twoLineLayoutShowsShortestAndLongestLimits() {
+    let rows = buildRows(fixture(), order, .dual2Line).compactMap(\.data)
+    #expect(rows.map { "\($0.label):\(spanOf($0.window).rawValue):\($0.cont)" } == [
+        "7d:long:false", "7d:long:true", "5h:short:false", "7d:long:true", "5h:short:false", "7d:long:true",
+    ])
+    let opencode = Snapshot(
+        provider: "opencode",
+        name: "OpenCode",
+        headline: head("OpenCode", "OC", 20),
+        rows: [head("OpenCode", "OC", 20), Headline(name: "OpenCode", short: "OC", kind: .monthly, label: "Mo", percent: 55)]
+    )
+    let two = buildRows([opencode], order, .dual2Line).compactMap(\.data)
+    #expect(two.map(\.label) == ["5h", "Mo"])
+    #expect(two.map(\.cont) == [false, true])
+    #expect(spanOf(two[1].window) == .long)
+    #expect(pillItems(.en, buildRows([opencode], order, .dual2Line), .used, 0).map(\.text) == ["OC 20%"])
+}
+
+@Test func oneLineViewAndPillUseTheChosenLimit() {
+    _ = stringsLoaded
+    let snap = Snapshot(
+        provider: "claude",
+        headline: Headline(name: "Claude", short: "Cl", kind: .sevenDay, label: "7d", percent: 80),
+        compact: Headline(name: "Claude", short: "Cl", percent: 30, outlook: .runsOut, runsOutAt: 5)
+    )
+    let one = buildRows([snap], order, .compact1Line)[0].data!
+    #expect(one.label == "5h" && one.window == .fiveHour && one.outlook == .runsOut && one.runsOutAt == 5)
+    #expect(pillItems(.en, buildRows([snap], order), .used, 0).map(\.text) == ["Cl 30%"])
+    var old = snap
+    old.compact = nil
+    let back = buildRows([old], order)[0].data!
+    #expect(back.label == "7d" && back.outlook == .unknown && back.runsOutAt == nil)
+}
+
+@Test func titleRowFollowsLanguageAndNumbers() {
+    _ = stringsLoaded
+    #expect(headerCells(.ko, .used) == ["이름", "주기", "사용량", "리셋", "예상 소진"])
+    #expect(headerCells(.ko, .remaining) == ["이름", "주기", "남은량", "리셋", "예상 소진"])
+    #expect(headerCells(.en, .used) == ["Tool", "Limit", "Used", "Reset", "Runs out"])
+    #expect(headerCells(.en, .remaining) == ["Tool", "Limit", "Left", "Reset", "Runs out"])
+}
+
+@Test func runsOutColumnAndTooltip() {
+    _ = stringsLoaded
+    let now = utc(2025, 1, 2, 10, 0)
+    let at = now + 80 * m
+    let reset = at + 40 * m
+    let zone = TimeZone(identifier: "UTC")
+    #expect(outlookCell(.ko, .runsOut, at, now) == "1h20")
+    #expect(outlookCell(.en, .runsOut, now + 11 * 1440 * m + 14 * 60 * m, now) == "11d14h")
+    #expect(outlookCell(.ko, .runsOut, now, now) == "—")
+    #expect(outlookCell(.en, .runsOut, nil, now) == "—")
+    #expect(liveOutlook(.runsOut, now - 1, now) == .unknown)
+    #expect(outlookCell(.ko, .safe, nil, now) == "여유")
+    #expect(outlookCell(.en, .safe, nil, now) == "OK")
+    #expect(outlookCell(.ko, .exhausted, nil, now) == "소진")
+    #expect(outlookCell(.en, .exhausted, nil, now) == "Out")
+    #expect(outlookCell(.en, .unknown, nil, now) == "—")
+    #expect(outlookNote(.ko, .runsOut, at, reset, now, zone) == "지금 속도면 1h20 뒤(\(formatFull(.ko, at, zone))) 소진, 리셋보다 40m 빠름")
+    #expect(outlookNote(.en, .runsOut, at, reset, now, zone) == "At this pace it runs out in 1h20 (\(formatFull(.en, at, zone))), 40m before the reset")
+    #expect(outlookNote(.en, .safe, nil, reset, now) == "At this pace it lasts until the reset")
+    #expect(outlookNote(.ko, .runsOut, now - 1, reset, now) == text(.ko, "ui.outlook.unknown.note"))
+    #expect(text(.ko, "ui.instead", "5h", "7d") == "고른 5h 대신 소진된 7d 한도를 표시")
+    #expect(text(.en, "ui.instead", "5h", "7d") == "Showing the used-up 7d limit instead of the chosen 5h")
+}
+
+@Test func lockedAndMissingTools() {
+    let locked = Snapshot(provider: "kiro", status: "error", locked: true, name: "Kiro")
+    let row = buildRows([locked], order)[0].note!
+    #expect(row.reason == "err.locked" && row.name == "Kiro" && row.hint?.key == "hint.locked")
+    let missing = Snapshot(provider: "kiro", status: "setup", installed: false)
+    let remembered = Snapshot(provider: "codex", installed: false, fiveHour: UsageWindow(usedPercent: 20), stale: true, headline: head("Codex", "Cx", 20))
+    #expect(buildRows([missing, remembered], order).map(\.provider) == ["codex"])
+    #expect(buildRows([Snapshot(provider: "claude", status: "loading")], order).isEmpty)
+}
+
+@Test func pillListsEveryToolInOrderWithItsState() {
+    let snap = { (provider: String, p: Double) in
+        Snapshot(provider: provider, fiveHour: UsageWindow(usedPercent: p), headline: head(provider, shorts[provider] ?? provider, p))
+    }
+    let rows = buildRows([snap("kiro", 50), snap("codex", 70), snap("claude", 50)], order)
+    #expect(pillItems(.en, rows, .used, 0).map(\.text) == ["Cl 50%", "Cx 70%", "Ki 50%"])
+    #expect(pillItems(.en, [], .used, 0).isEmpty)
+
+    let snaps = fixture()
+    let now = snaps.compactMap(\.observedAt).max()!
+    let all = pillItems(.ko, buildRows(snaps, order), .used, now)
+    #expect(all.map(\.text) == ["Cl 80%", "Cx 2%", "AG 100%", "Ki —", "OC —"])
+    #expect(all.map(\.tone) == [.warn, .reset, .blocked, nil, nil])
+    #expect(all.map(\.span) == [.long, .short, .long, nil, nil])
+    #expect(all.map(\.stale) == [false, true, false, false, false])
+    #expect(all.map(\.urgent) == [true, false, false, false, false])
+    #expect(all[2].title == "AG·Gem 7d 100% 사용 소진")
+    #expect(all[3].title == "Kiro 일시 오류")
+    let left = pillItems(.en, buildRows(snaps, order), .remaining, now)
+    #expect(left.prefix(3).map(\.text) == ["Cl 20%", "Cx 98%", "AG 0%"])
+
+    let due = Headline(name: "Claude", short: "Cl", percent: 40, outlook: .runsOut, runsOutAt: now + 20 * m, urgentAt: now - 10 * m)
+    var weekly = due
+    weekly.kind = .sevenDay
+    weekly.label = "7d"
+    var hurried = snap("claude", 40)
+    hurried.headline = weekly
+    let soon = pillItems(.en, buildRows([hurried], order), .used, now)[0]
+    #expect(soon.urgent && soon.tone == .normal)
+    #expect(soon.title == "Claude 7d 40% used Runs out in 20m")
+    hurried.headline = due
+    let five = pillItems(.en, buildRows([hurried], order), .used, now)[0]
+    #expect(!five.urgent && five.title == "Claude 5h 40% used")
+}
+
+@Test func pillGrowsToFitAndFoldsIntoMore() {
+    let edge = 20.0, join = 15.0
+    #expect(fitPill([9], join: join, more: 14, edge: edge, room: 1920) == PillFit(count: 1, width: 29))
+    #expect(fitPill([40.2], join: join, more: 14, edge: edge, room: 1920) == PillFit(count: 1, width: 61))
+    let full = [52.4, 52.4, 52.4, 52.4, 52.4]
+    let wide = fitPill(full, join: join, more: 14, edge: edge, room: 1920)
+    #expect(wide == PillFit(count: 5, width: (edge + 5 * 52.4 + 4 * join).rounded(.up)))
+    #expect(fitPill(full, join: join, more: 14, edge: edge, room: wide.width) == wide)
+    #expect(fitPill(full, join: join, more: 14, edge: edge, room: wide.width - 1) == PillFit(count: 4, width: (edge + 4 * 52.4 + 14 + 4 * join).rounded(.up)))
+    #expect(fitPill(full, join: join, more: 14, edge: edge, room: 50) == PillFit(count: 1, width: 50))
+}
+
+@Test func toneFollowsLevelThenFreshReset() {
+    _ = stringsLoaded
+    let t0 = utc(2025, 1, 2, 10, 0)
+    #expect(toneOf(.normal, nil, t0) == .normal)
+    #expect(toneOf(.normal, t0, t0) == .reset)
+    #expect(toneOf(.normal, t0, t0 + justReset - 1) == .reset)
+    #expect(toneOf(.normal, t0, t0 + justReset) == .normal)
+    #expect(toneOf(.normal, t0, t0 - 1) == .normal)
+    for level in [Level.warn, .danger, .blocked] {
+        #expect(toneOf(level, t0, t0).rawValue == level.rawValue)
+    }
+    #expect(toneWord(.ko, .reset) == "방금 리셋됨")
+    #expect(toneWord(.en, .blocked) == "Used up")
+    #expect(toneWord(.en, .normal) == "")
+}
+
+@Test func runsOutTurnsUrgentInTheLastTenth() {
+    let now = utc(2025, 1, 2, 10, 0)
+    let week = now + 16 * 60 * m + 48 * m
+    #expect(isUrgent(.runsOut, week, week - (7 * 1440 * m) / 10, now))
+    #expect(!isUrgent(.runsOut, week + 1, week + 1 - (7 * 1440 * m) / 10, now))
+    #expect(!isUrgent(.runsOut, nil, now - m, now))
+    #expect(!isUrgent(.runsOut, now - 1, now - m, now))
+    #expect(!isUrgent(.safe, nil, nil, now))
+    #expect(!isUrgent(.runsOut, week, nil, now))
+    #expect(!hasOutlook(.fiveHour))
+    for kind in [WindowKind.sevenDay, .modelWeekly, .extraUsage, .monthly] {
+        #expect(hasOutlook(kind) && spanOf(kind) == .long)
+    }
+    #expect(spanOf(.fiveHour) == .short)
+}
+
+@Test func remainingModeClamps() {
+    #expect(shownPercent(30, .used) == 30)
+    #expect(shownPercent(30, .remaining) == 70)
+    #expect(shownPercent(120, .used) == 100)
+    #expect(shownPercent(120, .remaining) == 0)
+    #expect(shownPercent(-5, .remaining) == 100)
+    #expect(formatPercent(shownPercent(33.4, .remaining)) == "67%")
+    #expect(formatPercent(2.5) == "3%")
+}
+
+@Test func resetTimesShowAsCountdownOrClock() {
+    let zone = TimeZone(identifier: "UTC")
+    let now = utc(2025, 1, 2, 10, 0)
+    let today = utc(2025, 1, 2, 13, 5)
+    let later = utc(2025, 1, 9, 1, 0)
+    #expect(formatReset(.en, today, now, .countdown, zone) == "3h05")
+    #expect(formatReset(.en, today, now, .datetime, zone) == "13:05")
+    #expect(formatReset(.en, later, now, .datetime, zone) == "1/9")
+    #expect(formatReset(.ko, later, now, .datetime, zone) == "1. 9.")
+    #expect(formatClock(.ko, utc(2025, 1, 2, 0, 7), now, zone) == "00:07")
+    let night = utc(2025, 1, 2, 16, 0)
+    #expect(formatClock(.en, night, now, zone) == "16:00")
+    #expect(formatClock(.en, night, now, TimeZone(identifier: "Asia/Seoul")) == "1/3")
+    #expect(formatFull(.en, today, zone).contains("2025"))
+    #expect(formatFull(.ko, today, zone).contains("2025"))
+}
+
+@Test func troubleHintsMatchTheErrorGrade() {
+    _ = stringsLoaded
+    let base = Snapshot(provider: "opencode", status: "error", trouble: "x")
+    var auth = base
+    auth.troubleSeverity = .auth
+    #expect(hintOf(auth) == Hint(key: "hint.auth", value: "opencode auth login"))
+    auth.trouble = "expired (run: opencode auth login --x)"
+    #expect(hintOf(auth)?.value == "opencode auth login --x")
+    auth.trouble = "x"
+    #expect(hintText(.en, hintOf(auth)) == "Sign-in needed. Run in a terminal: opencode auth login")
+    var setup = base
+    setup.troubleSeverity = .setup
+    #expect(hintOf(setup)?.key == "hint.setup")
+    var noData = base
+    noData.status = "no-data"
+    #expect(hintOf(noData) == nil)
+    #expect(loginCommand("unknown") == "")
+    for id in order { #expect(loginCommand(id) != "") }
+}
+
+@Test func appearanceAndContrast() {
+    #expect(themeOf(.auto, false, true, false) == Theme(dark: true, contrast: false))
+    #expect(themeOf(.light, false, true, false) == Theme(dark: false, contrast: false))
+    #expect(themeOf(.dark, false, false, false) == Theme(dark: true, contrast: false))
+    #expect(themeOf(.auto, true, false, false) == Theme(dark: false, contrast: true))
+    #expect(themeOf(.auto, false, false, true) == Theme(dark: false, contrast: true))
+    #expect(wantsHover(true, nil, false, false))
+    #expect(!wantsHover(true, .below, false, false))
+    #expect(!wantsHover(true, nil, true, false))
+    #expect(!wantsHover(true, nil, false, true))
+}
+
+@Test func rowCellsAndTooltips() {
+    let snaps = fixture()
+    let now = snaps.compactMap(\.observedAt).max()!
+    let rows = buildRows(snaps, order)
+    let codex = rows[1].data!
+    #expect(rowTime(.en, codex, .countdown, now).hasSuffix(" ago"))
+    let claude = rows[0].data!
+    #expect(rowTime(.en, claude, .countdown, now) == formatCountdown(claude.resetsAt! - now))
+    let title = rowTitle(.en, claude, .used, .countdown, now)
+    #expect(title.hasPrefix("Claude 7d 80% used · Warning · Resets in "))
+    #expect(noteTitle(.en, rows[3].note!).hasPrefix("Kiro · Temporary error · "))
+    #expect(emptyHint(order, [:]) == "ui.loading")
+    #expect(emptyHint([], [:]) == "ui.none")
+    #expect(updatedText(.en, [], now) == "")
+    let tray = traySummary(.en, snaps)
+    #expect(tray.top == 100)
+    #expect(tray.tip.hasPrefix("AIUsageHUD\nClaude Mo 85%\n"))
+    #expect(traySummary(.ko, []).tip == "AIUsageHUD\n아직 사용량이 없습니다")
+}
+
+@Test func settingsOrderToggleAndStatus() {
+    _ = stringsLoaded
+    let list = [ProviderEntry(id: "claude", enabled: true), ProviderEntry(id: "codex", enabled: false), ProviderEntry(id: "kiro", enabled: true)]
+    #expect(moved(list, 1, -1)?.map(\.id) == ["codex", "claude", "kiro"])
+    #expect(moved(list, 1, 1)?.map(\.id) == ["claude", "kiro", "codex"])
+    #expect(moved(list, 0, -1) == nil)
+    #expect(moved(list, 2, 1) == nil)
+    #expect(moved(list, -1, 1) == nil)
+    #expect(toggled(list, "codex", true).map(\.enabled) == [true, true, true])
+    let codes = ["unknown", "read-only", "type", "range", "order", "relative", "missing", "not-program", "shortcut"]
+    for lang in Lang.allCases {
+        #expect(Set(codes.map { invalidText(lang, $0) }).count == codes.count)
+        #expect(invalidText(lang, "nonsense") == text(lang, "invalid.type"))
+    }
+    #expect(issueText(.en, nil) == "")
+    #expect(issueText(.en, .newer(version: 9)).contains("version 9"))
+    #expect(issueText(.en, .failed(message: "disk full")).contains("disk full"))
+    #expect(!issueText(.ko, .session).isEmpty)
+    let now = 10 * m
+    let ok = Snapshot(provider: "claude", observedAt: now - 120_000, headline: head("Claude", "Cl", 10))
+    #expect(statusOf(.en, false, ok, now) == Status(line: "Turned off", hint: "", retry: false))
+    #expect(statusOf(.en, true, nil, now) == Status(line: "Not checked yet", hint: "", retry: true))
+    #expect(statusOf(.en, true, ok, now) == Status(line: "Checked 2m ago", hint: "", retry: true))
+    var auth = ok
+    auth.headline = nil
+    auth.troubleSeverity = .auth
+    auth.trouble = "expired"
+    let status = statusOf(.en, true, auth, now)
+    #expect(status.line == "Sign-in needed: expired")
+    #expect(status.hint == "Sign-in needed. Run in a terminal: claude auth login")
+}
+
+@Test func missingLimitsAreMarkedOnlyWithUsage() {
+    let base = Snapshot(provider: "kiro")
+    #expect(missingWindows(nil).isEmpty)
+    #expect(missingWindows(base).isEmpty)
+    var monthly = base
+    monthly.monthly = UsageWindow(usedPercent: 40)
+    #expect(missingWindows(monthly) == [.fiveHour, .sevenDay])
+    var ag = base
+    ag.provider = "antigravity"
+    ag.slots = [Slot(group: "gemini", fiveHour: UsageWindow(usedPercent: 10)), Slot(group: "other", sevenDay: UsageWindow(usedPercent: 5))]
+    #expect(missingWindows(ag) == [.monthly])
+    var claude = base
+    claude.provider = "claude"
+    claude.extraUsage = UsageWindow(usedPercent: 3)
+    #expect(missingWindows(claude) == [.fiveHour, .sevenDay, .monthly])
+}
+
+@Test func panelGeometryMatchesTheStylesheet() {
+    let rows = buildRows(fixture(), order)
+    let items = HudGeometry.items(rows)
+    #expect(items == [.head, .data(cont: false), .data(cont: false), .data(cont: false), .note, .note])
+    let layout = HudGeometry.panel(items, native: false)
+    #expect(layout.height == 194)
+    #expect(layout.frames.map(\.top) == [6, 30, 63, 96, 129, 162])
+    #expect(layout.frames.map(\.divider) == [false, false, true, true, true, true])
+    let dual = HudGeometry.panel(HudGeometry.items(buildRows(fixture(), order, .dual2Line)), native: false)
+    #expect(dual.height == 194 + 3 * 26)
+    #expect(HudGeometry.panel([.hint], native: false).height == 38)
+    #expect(HudGeometry.panel([.hint], native: true).height == 34)
+    #expect(HudGeometry.toolbarWidth == 106)
+    #expect(HudGeometry.toolFrame(0, .below) == (159, 3, 20, 20))
+    #expect(HudGeometry.toolFrame(4, .above).x == 243)
+    #expect(HudGeometry.pillJoin == 9 && HudGeometry.pillEdge == 24)
+}
+
+@Test func decodesHubPayloads() throws {
+    let state = """
+    {"version":"0.1.0","providers":["codex"],"snapshots":[],"issue":{"kind":"newer","version":3},"dataDir":null,
+     "tools":[{"id":"codex","name":"Codex","snapshot":null}],"strings":{"en":{"a":"b"}},
+     "config":{"providers":[{"id":"codex","enabled":true,"autoOff":true}],"layout":"dual2Line","compactWindows":{"codex":"auto"},
+     "display":"remaining","resetFormat":"datetime","appearance":"dark","highContrast":true,"contentProtection":false,
+     "warnAt":70.0,"critAt":90.0,"language":"ko","topOffset":112.0,"cliPaths":{},"pinned":true,"pill":false,
+     "shortcut":null,"positions":{"m1":{"right":14.0,"top":112.0}},"lastMonitor":"m1","future":1}}
+    """
+    let s = try JSONDecoder().decode(HubStatePayload.self, from: Data(state.utf8))
+    #expect(s.issue == .newer(version: 3))
+    #expect(s.config.layout == .dual2Line && s.config.compactWindows["codex"] == .auto && s.config.shortcut == nil)
+    #expect(s.config.positions["m1"] == Offset(right: 14, top: 112))
+    #expect(s.tools.first?.snapshot == nil && s.strings.table["en"]?["a"] == "b")
+    let event = try JSONDecoder().decode(HubEventPayload.self, from: Data(#"{"kind":"lineup","snapshot":null,"providers":["a"],"snapshots":[]}"#.utf8))
+    #expect(event.kind == "lineup" && event.providers == ["a"])
+    let bad = try JSONDecoder().decode(PatchResult.self, from: Data(#"{"ok":false,"rejected":{"layout":"type"}}"#.utf8))
+    #expect(!bad.ok && bad.rejected == ["layout": "type"])
+    let odd = try JSONDecoder().decode(Headline.self, from: Data(#"{"name":"a","short":"b","kind":"weird","label":"x","percent":1,"level":"strange"}"#.utf8))
+    #expect(odd.level == .normal && odd.outlook == nil)
+    #expect(langFor(os: .ko, chosen: .auto) == .ko && langFor(os: .ko, chosen: .en) == .en)
+    #expect(Lang.fromLocale("ko-KR") == .ko && Lang.fromLocale("ja-JP") == .en && Lang.fromLocale("") == .en)
+}

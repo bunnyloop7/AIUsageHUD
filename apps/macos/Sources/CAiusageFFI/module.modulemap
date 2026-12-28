@@ -1,0 +1,4 @@
+module CAiusageFFI [system] {
+    header "shim.h"
+    export *
+}

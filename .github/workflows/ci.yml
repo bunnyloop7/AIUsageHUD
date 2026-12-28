@@ -42,6 +42,13 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+        if: runner.os == 'Windows'
+      - name: Test native macOS shell
+        if: runner.os == 'macOS'
+        run: swift test --package-path apps/macos
+      - name: Build native macOS app and DMG
+        if: runner.os == 'macOS'
+        run: ./scripts/macos/build-app.sh
       - name: Package portable zip
         if: runner.os == 'Windows'
         shell: pwsh

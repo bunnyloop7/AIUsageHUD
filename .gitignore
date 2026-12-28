@@ -38,6 +38,7 @@ out/
 *.pdb
 **/src-tauri/gen/
 .build/
+apps/macos/.build/
 xcuserdata/
 DerivedData/
 

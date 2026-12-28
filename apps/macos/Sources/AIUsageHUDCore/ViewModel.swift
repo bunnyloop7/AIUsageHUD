@@ -1,0 +1,548 @@
+import Foundation
+
+public struct Hint: Equatable, Sendable {
+    public var key: String
+    public var value: String
+
+    public init(key: String, value: String) {
+        self.key = key
+        self.value = value
+    }
+}
+
+public struct DataRow: Equatable, Sendable {
+    public var provider: String
+    public var name: String
+    public var short: String
+    public var label: String
+    public var window: WindowKind
+    public var percent: Double
+    public var resetsAt: Int64?
+    public var level: Level
+    public var outlook: Outlook
+    public var runsOutAt: Int64?
+    public var urgentAt: Int64?
+    public var instead: String?
+    public var resetSeenAt: Int64?
+    public var stale: Bool
+    public var observedAt: Int64?
+    public var trouble: String?
+    public var hint: Hint?
+    public var cont: Bool
+}
+
+public struct NoteRow: Equatable, Sendable {
+    public var provider: String
+    public var name: String
+    public var short: String
+    public var reason: String
+    public var trouble: String?
+    public var hint: Hint?
+}
+
+public enum Row: Equatable, Sendable {
+    case data(DataRow)
+    case note(NoteRow)
+
+    public var provider: String {
+        switch self {
+        case .data(let r): return r.provider
+        case .note(let r): return r.provider
+        }
+    }
+
+    public var name: String {
+        switch self {
+        case .data(let r): return r.name
+        case .note(let r): return r.name
+        }
+    }
+
+    public var data: DataRow? {
+        if case .data(let r) = self { return r }
+        return nil
+    }
+
+    public var note: NoteRow? {
+        if case .note(let r) = self { return r }
+        return nil
+    }
+
+    public var cont: Bool { data?.cont ?? false }
+}
+
+public enum Tone: String, Equatable, Sendable {
+    case normal, warn, danger, blocked, reset
+}
+
+public enum Span: String, Equatable, Sendable {
+    case short, long
+}
+
+public struct PillItem: Equatable, Sendable {
+    public var provider: String
+    public var short: String
+    public var text: String
+    public var tone: Tone?
+    public var span: Span?
+    public var urgent: Bool
+    public var stale: Bool
+    public var title: String
+}
+
+public struct PillFit: Equatable, Sendable {
+    public var count: Int
+    public var width: Double
+
+    public init(count: Int, width: Double) {
+        self.count = count
+        self.width = width
+    }
+}
+
+public struct Theme: Equatable, Sendable {
+    public var dark: Bool
+    public var contrast: Bool
+
+    public init(dark: Bool, contrast: Bool) {
+        self.dark = dark
+        self.contrast = contrast
+    }
+}
+
+public struct Status: Equatable, Sendable {
+    public var line: String
+    public var hint: String
+    public var retry: Bool
+
+    public init(line: String, hint: String, retry: Bool) {
+        self.line = line
+        self.hint = hint
+        self.retry = retry
+    }
+}
+
+public let minuteMs: Int64 = 60_000
+public let justReset: Int64 = 15 * minuteMs
+
+public func text(_ lang: Lang, _ key: String, _ values: String...) -> String {
+    let filled = values + Array(repeating: "", count: max(0, 3 - values.count))
+    var out = Strings.table.lookup(lang, key) ?? key
+    for (slot, value) in zip(["{t}", "{u}", "{v}"], filled) {
+        if let range = out.range(of: slot) {
+            out.replaceSubrange(range, with: value)
+        }
+    }
+    return out
+}
+
+public func reasonOf(_ s: Snapshot) -> String {
+    if s.isLocked { return "err.locked" }
+    if s.status == "unsupported" { return "err.unsupported" }
+    if s.status == "no-data" { return "err.nodata" }
+    if s.troubleSeverity == .auth { return "err.auth" }
+    if s.troubleSeverity == .setup || s.status == "setup" { return "err.setup" }
+    return "err.transient"
+}
+
+private let loginCommands: [String: String] = [
+    "claude": "claude auth login",
+    "codex": "codex login",
+    "antigravity": "agy login",
+    "kiro": "kiro-cli login",
+    "opencode": "opencode auth login",
+]
+
+public func loginCommand(_ provider: String, _ trouble: String? = nil) -> String {
+    if let trouble, let open = trouble.range(of: "(run: ") {
+        let rest = trouble[open.upperBound...]
+        if let close = rest.firstIndex(of: ")"), close > rest.startIndex {
+            let named = rest[..<close].trimmingCharacters(in: .whitespaces)
+            if !named.isEmpty { return named }
+        }
+    }
+    return loginCommands[provider] ?? ""
+}
+
+public func hintOf(_ s: Snapshot) -> Hint? {
+    if s.isLocked { return Hint(key: "hint.locked", value: "") }
+    if s.status == "unsupported" || s.status == "no-data" { return nil }
+    if s.troubleSeverity == .auth { return Hint(key: "hint.auth", value: loginCommand(s.provider, s.trouble)) }
+    if s.troubleSeverity == .setup || s.status == "setup" || !s.installed {
+        return Hint(key: "hint.setup", value: "")
+    }
+    if s.troubleSeverity == .transient || s.status == "error" { return Hint(key: "hint.transient", value: "") }
+    return nil
+}
+
+public func hintText(_ lang: Lang, _ hint: Hint?) -> String {
+    guard let hint else { return "" }
+    return text(lang, hint.key, hint.value)
+}
+
+public func buildRows(_ snaps: [Snapshot], _ order: [String], _ mode: Layout = .compact1Line) -> [Row] {
+    var rows: [Row] = []
+    for provider in order {
+        guard let s = snaps.first(where: { $0.provider == provider }) else { continue }
+        if (!s.installed && s.headline == nil) || s.status == "loading" { continue }
+        let hint = (s.trouble?.isEmpty == false) || s.isLocked ? hintOf(s) : nil
+        if let h = s.headline {
+            let heads: [Headline]
+            if mode == .dual2Line, let list = s.rows, !list.isEmpty {
+                heads = Array(list.prefix(2))
+            } else {
+                heads = [s.compact ?? h]
+            }
+            for (i, head) in heads.enumerated() {
+                rows.append(.data(DataRow(
+                    provider: provider,
+                    name: head.name,
+                    short: head.short,
+                    label: head.label,
+                    window: head.kind,
+                    percent: head.percent,
+                    resetsAt: head.resetsAt,
+                    level: head.level,
+                    outlook: head.outlook ?? .unknown,
+                    runsOutAt: head.runsOutAt,
+                    urgentAt: head.urgentAt,
+                    instead: head.instead,
+                    resetSeenAt: head.resetSeenAt,
+                    stale: s.stale,
+                    observedAt: s.observedAt,
+                    trouble: s.trouble,
+                    hint: hint,
+                    cont: i > 0
+                )))
+            }
+        } else {
+            let name = s.name.flatMap { $0.isEmpty ? nil : $0 } ?? provider
+            let short = s.short.flatMap { $0.isEmpty ? nil : $0 } ?? name
+            rows.append(.note(NoteRow(
+                provider: provider,
+                name: name,
+                short: short,
+                reason: reasonOf(s),
+                trouble: s.trouble,
+                hint: hintOf(s)
+            )))
+        }
+    }
+    return rows
+}
+
+public func shownPercent(_ used: Double, _ display: DisplayMode) -> Double {
+    let clamped = min(100, max(0, used))
+    return display == .remaining ? 100 - clamped : clamped
+}
+
+public func toneOf(_ level: Level, _ resetSeenAt: Int64?, _ now: Int64) -> Tone {
+    switch level {
+    case .warn: return .warn
+    case .danger: return .danger
+    case .blocked: return .blocked
+    case .normal:
+        guard let seen = resetSeenAt else { return .normal }
+        return now >= seen && now - seen < justReset ? .reset : .normal
+    }
+}
+
+public func toneWord(_ lang: Lang, _ tone: Tone) -> String {
+    tone == .normal ? "" : text(lang, "level.\(tone.rawValue)")
+}
+
+public func hasOutlook(_ window: WindowKind) -> Bool {
+    window != .fiveHour
+}
+
+public func spanOf(_ window: WindowKind) -> Span {
+    window == .fiveHour ? .short : .long
+}
+
+public func liveOutlook(_ outlook: Outlook, _ runsOutAt: Int64?, _ now: Int64) -> Outlook {
+    if outlook == .runsOut, runsOutAt == nil || runsOutAt! <= now { return .unknown }
+    return outlook
+}
+
+public func isUrgent(_ outlook: Outlook, _ runsOutAt: Int64?, _ urgentAt: Int64?, _ now: Int64) -> Bool {
+    guard liveOutlook(outlook, runsOutAt, now) == .runsOut, let urgentAt else { return false }
+    return now >= urgentAt
+}
+
+public func formatPercent(_ percent: Double) -> String {
+    "\(Int((percent + 0.5).rounded(.down)))%"
+}
+
+public func pillItems(_ lang: Lang, _ rows: [Row], _ display: DisplayMode, _ now: Int64) -> [PillItem] {
+    rows.filter { !$0.cont }.map { row in
+        switch row {
+        case .note(let r):
+            return PillItem(
+                provider: r.provider,
+                short: r.short,
+                text: "\(r.short) —",
+                tone: nil,
+                span: nil,
+                urgent: false,
+                stale: false,
+                title: "\(r.name) \(text(lang, r.reason))"
+            )
+        case .data(let r):
+            let shown = formatPercent(shownPercent(r.percent, display))
+            let tone = toneOf(r.level, r.resetSeenAt, now)
+            let urgent = hasOutlook(r.window) && isUrgent(r.outlook, r.runsOutAt, r.urgentAt, now)
+            let amount = text(lang, display == .remaining ? "ui.left" : "ui.used", shown)
+            let soon = urgent ? text(lang, "ui.outlook.soon", formatCountdown((r.runsOutAt ?? now) - now)) : ""
+            return PillItem(
+                provider: r.provider,
+                short: r.short,
+                text: "\(r.short) \(shown)",
+                tone: tone,
+                span: spanOf(r.window),
+                urgent: urgent,
+                stale: r.stale,
+                title: ["\(r.name) \(r.label) \(amount)", toneWord(lang, tone), soon].filter { !$0.isEmpty }.joined(separator: " ")
+            )
+        }
+    }
+}
+
+public func fitPill(_ items: [Double], join: Double, more: Double, edge: Double, room: Double) -> PillFit {
+    func width(_ count: Int) -> Double {
+        var parts = Array(items.prefix(count))
+        if count < items.count { parts.append(more) }
+        return edge + parts.reduce(0, +) + join * Double(max(0, parts.count - 1))
+    }
+    var count = items.count
+    while count > 1 && width(count) > room { count -= 1 }
+    return PillFit(count: count, width: min(width(count).rounded(.up), room.rounded(.down)))
+}
+
+public func formatCountdown(_ ms: Int64) -> String {
+    let total = max(0, Int64((Double(ms) / Double(minuteMs)).rounded(.down)))
+    let days = total / 1440
+    let hours = (total % 1440) / 60
+    let minutes = total % 60
+    if days > 0 { return "\(days)d\(hours)h" }
+    if hours > 0 { return "\(hours)h\(minutes < 10 ? "0" : "")\(minutes)" }
+    return "\(minutes)m"
+}
+
+private func localeOf(_ lang: Lang) -> Locale {
+    Locale(identifier: lang == .ko ? "ko_KR" : "en_US")
+}
+
+private func date(_ ms: Int64) -> Date {
+    Date(timeIntervalSince1970: Double(ms) / 1000)
+}
+
+private func formatter(_ lang: Lang, _ timeZone: TimeZone?) -> DateFormatter {
+    let f = DateFormatter()
+    f.locale = localeOf(lang)
+    f.calendar = Calendar(identifier: .gregorian)
+    f.timeZone = timeZone ?? .current
+    return f
+}
+
+public func formatClock(_ lang: Lang, _ at: Int64, _ now: Int64, _ timeZone: TimeZone? = nil) -> String {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = timeZone ?? .current
+    let today = calendar.isDate(date(at), inSameDayAs: date(now))
+    let f = formatter(lang, timeZone)
+    f.dateFormat = today ? "HH:mm" : (lang == .ko ? "M. d." : "M/d")
+    return f.string(from: date(at))
+}
+
+public func formatFull(_ lang: Lang, _ at: Int64, _ timeZone: TimeZone? = nil) -> String {
+    let f = formatter(lang, timeZone)
+    f.dateStyle = .medium
+    f.timeStyle = .short
+    return f.string(from: date(at))
+}
+
+public func formatReset(_ lang: Lang, _ at: Int64, _ now: Int64, _ format: ResetFormat, _ timeZone: TimeZone? = nil) -> String {
+    format == .datetime ? formatClock(lang, at, now, timeZone) : formatCountdown(at - now)
+}
+
+public func outlookCell(_ lang: Lang, _ outlook: Outlook, _ runsOutAt: Int64?, _ now: Int64) -> String {
+    switch liveOutlook(outlook, runsOutAt, now) {
+    case .runsOut: return formatCountdown((runsOutAt ?? now) - now)
+    case .safe: return text(lang, "ui.outlook.safe")
+    case .exhausted: return text(lang, "ui.outlook.exhausted")
+    case .unknown: return "—"
+    }
+}
+
+public func outlookNote(
+    _ lang: Lang,
+    _ outlook: Outlook,
+    _ runsOutAt: Int64?,
+    _ resetsAt: Int64?,
+    _ now: Int64,
+    _ timeZone: TimeZone? = nil
+) -> String {
+    switch liveOutlook(outlook, runsOutAt, now) {
+    case .runsOut:
+        let at = runsOutAt ?? now
+        let early = resetsAt.map { $0 > at ? formatCountdown($0 - at) : "0m" } ?? "0m"
+        return text(lang, "ui.outlook.runsOut.note", formatCountdown(at - now), formatFull(lang, at, timeZone), early)
+    case .safe: return text(lang, "ui.outlook.safe.note")
+    case .exhausted: return text(lang, "ui.outlook.exhausted.note")
+    case .unknown: return text(lang, "ui.outlook.unknown.note")
+    }
+}
+
+public func headerCells(_ lang: Lang, _ display: DisplayMode) -> [String] {
+    [
+        text(lang, "ui.col.name"),
+        text(lang, "ui.col.limit"),
+        text(lang, display == .remaining ? "ui.col.left" : "ui.col.used"),
+        text(lang, "ui.col.reset"),
+        text(lang, "ui.col.outlook"),
+    ]
+}
+
+public func formatAge(_ ms: Int64) -> String {
+    let total = max(0, Int64((Double(ms) / Double(minuteMs)).rounded(.down)))
+    if total < 60 { return "\(total)m" }
+    if total < 1440 { return "\(total / 60)h" }
+    return "\(total / 1440)d"
+}
+
+public func untilNextMinute(_ now: Int64) -> Int64 {
+    minuteMs - (now % minuteMs)
+}
+
+public func wantsHover(_ inside: Bool, _ band: Side?, _ dragging: Bool, _ pill: Bool) -> Bool {
+    inside && band == nil && !dragging && !pill
+}
+
+public func themeOf(_ appearance: Appearance, _ highContrast: Bool, _ systemDark: Bool, _ systemContrast: Bool) -> Theme {
+    Theme(
+        dark: appearance == .dark || (appearance == .auto && systemDark),
+        contrast: highContrast || systemContrast
+    )
+}
+
+public func rowTime(_ lang: Lang, _ row: DataRow, _ format: ResetFormat, _ now: Int64) -> String {
+    let future = row.resetsAt.flatMap { $0 > now ? $0 : nil }
+    if row.stale && !row.cont {
+        return text(lang, "ui.ago", row.observedAt.map { formatAge(now - $0) } ?? "")
+    }
+    guard let future else { return "—" }
+    return formatReset(lang, future, now, format)
+}
+
+public func rowTitle(_ lang: Lang, _ row: DataRow, _ display: DisplayMode, _ format: ResetFormat, _ now: Int64, _ timeZone: TimeZone? = nil) -> String {
+    let tone = toneOf(row.level, row.resetSeenAt, now)
+    let shows = hasOutlook(row.window)
+    let future = row.resetsAt.flatMap { $0 > now ? $0 : nil }
+    let age = row.observedAt.map { formatAge(now - $0) } ?? ""
+    let shown = shownPercent(row.percent, display)
+    let amount = text(lang, display == .remaining ? "ui.left" : "ui.used", formatPercent(shown))
+    let reset: String
+    if let future {
+        reset = format == .datetime
+            ? text(lang, "ui.resetsAt", formatFull(lang, future, timeZone))
+            : text(lang, "ui.resets", formatCountdown(future - now))
+    } else {
+        reset = ""
+    }
+    let parts = [
+        "\(row.name) \(row.label) \(amount)",
+        toneWord(lang, tone),
+        row.instead.map { text(lang, "ui.instead", $0, row.label) } ?? "",
+        reset,
+        shows ? outlookNote(lang, row.outlook, row.runsOutAt, row.resetsAt, now, timeZone) : "",
+        row.stale ? text(lang, "ui.updated", age) : "",
+        row.stale ? (row.trouble ?? "") : "",
+        row.stale ? hintText(lang, row.hint) : "",
+    ]
+    return parts.filter { !$0.isEmpty }.joined(separator: " · ")
+}
+
+public func noteTitle(_ lang: Lang, _ row: NoteRow) -> String {
+    [row.name, text(lang, row.reason), hintText(lang, row.hint), row.trouble ?? ""]
+        .filter { !$0.isEmpty }
+        .joined(separator: " · ")
+}
+
+public func emptyHint(_ order: [String], _ snaps: [String: Snapshot]) -> String {
+    order.allSatisfy { snaps[$0] != nil } ? "ui.none" : "ui.loading"
+}
+
+public func updatedText(_ lang: Lang, _ snaps: [Snapshot], _ now: Int64) -> String {
+    let latest = snaps.compactMap(\.observedAt).max() ?? 0
+    return latest > 0 ? text(lang, "ui.updated", formatAge(now - latest)) : ""
+}
+
+public func traySummary(_ lang: Lang, _ snaps: [Snapshot]) -> (top: Double?, tip: String) {
+    var top: Double?
+    var lines = ["AIUsageHUD"]
+    for h in snaps.compactMap(\.headline) {
+        if top == nil || h.percent > top! { top = h.percent }
+        lines.append("\(h.name) \(h.label) \(String(format: "%.0f", h.percent))%")
+    }
+    if top == nil { lines.append(text(lang, "tray.empty")) }
+    return (top, lines.joined(separator: "\n"))
+}
+
+public func missingWindows(_ snap: Snapshot?) -> [CompactWindow] {
+    guard let snap else { return [] }
+    let slots = snap.slots ?? []
+    let used: [UsageWindow?] = [snap.fiveHour, snap.sevenDay, snap.modelWeekly, snap.extraUsage, snap.monthly]
+        + slots.flatMap { [$0.fiveHour, $0.sevenDay] }
+    if !used.contains(where: { $0 != nil }) { return [] }
+    let groups: [[CompactWindow: Bool]]
+    if snap.provider == "antigravity" && !slots.isEmpty {
+        groups = slots.map { [.fiveHour: $0.fiveHour != nil, .sevenDay: $0.sevenDay != nil, .monthly: false] }
+    } else {
+        groups = [[.fiveHour: snap.fiveHour != nil, .sevenDay: snap.sevenDay != nil, .monthly: snap.monthly != nil]]
+    }
+    return [CompactWindow.fiveHour, .sevenDay, .monthly].filter { k in !groups.contains { $0[k] == true } }
+}
+
+public func moved(_ list: [ProviderEntry], _ index: Int, _ by: Int) -> [ProviderEntry]? {
+    let to = index + by
+    guard index >= 0, index < list.count, to >= 0, to < list.count else { return nil }
+    var next = list
+    next.swapAt(index, to)
+    return next
+}
+
+public func toggled(_ list: [ProviderEntry], _ id: String, _ enabled: Bool) -> [ProviderEntry] {
+    list.map { ProviderEntry(id: $0.id, enabled: $0.id == id ? enabled : $0.enabled) }
+}
+
+public func invalidText(_ lang: Lang, _ code: String) -> String {
+    let key = "invalid.\(code)"
+    return Strings.table.has(key) ? text(lang, key) : text(lang, "invalid.type")
+}
+
+public func issueText(_ lang: Lang, _ issue: SaveIssue?) -> String {
+    switch issue {
+    case .newer(let version): return text(lang, "issue.newer", String(version))
+    case .unreadable: return text(lang, "issue.unreadable")
+    case .session: return text(lang, "issue.session")
+    case .failed(let message): return text(lang, "issue.failed", message)
+    case nil: return ""
+    }
+}
+
+public func statusOf(_ lang: Lang, _ enabled: Bool, _ snap: Snapshot?, _ now: Int64) -> Status {
+    if !enabled { return Status(line: text(lang, "settings.status.off"), hint: "", retry: false) }
+    guard let snap, snap.status != "loading" else {
+        return Status(line: text(lang, "settings.status.none"), hint: "", retry: true)
+    }
+    let troubled = snap.trouble.map { !$0.isEmpty } ?? false
+    if snap.headline != nil && !snap.isLocked && (!snap.stale || !troubled) {
+        let age = snap.observedAt.map { formatAge(now - $0) } ?? "0m"
+        return Status(line: text(lang, "settings.status.ok", age), hint: "", retry: true)
+    }
+    let reason = text(lang, reasonOf(snap))
+    return Status(
+        line: troubled ? "\(reason): \(snap.trouble!)" : reason,
+        hint: hintText(lang, hintOf(snap)),
+        retry: true
+    )
+}
