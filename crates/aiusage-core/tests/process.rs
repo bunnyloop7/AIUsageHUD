@@ -1,0 +1,428 @@
+use aiusage_core::runner::{self, OUTPUT_LIMIT, Request, Step};
+use aiusage_core::{
+    ProviderId, QueryOptions, Status, TroubleSeverity, UsageWindow, is_locked, query,
+};
+use std::io::{BufRead, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+use std::{env, fs, process, thread};
+
+const HELPER: &str = "AIUSAGE_TEST_HELPER";
+const FAKE_FILE: &str = "AIUSAGE_FAKE_FILE";
+const FAKE_LOG: &str = "AIUSAGE_FAKE_LOG";
+const FAKE_NO_V2: &str = "AIUSAGE_FAKE_NO_V2";
+
+fn main() {
+    if let Ok(mode) = env::var(HELPER) {
+        helper(&mode);
+        return;
+    }
+    let tests: &[(&str, fn())] = &[
+        (
+            "large stdout and stderr together do not deadlock",
+            large_output,
+        ),
+        ("output beyond the limit is cut but drained", output_limit),
+        ("timeout ends the grandchild too", timeout_kills_tree),
+        (
+            "a grandchild holding the pipe after the child exits",
+            child_exits_first,
+        ),
+        (
+            "interactive mode answers lines and closes stdin",
+            interactive,
+        ),
+        ("cancel stops the run", cancel),
+        (
+            "a missing program is reported as not found",
+            missing_program,
+        ),
+        ("kiro safety lock and manual retry without --v2", kiro_lock),
+        ("claude model reply engages the safety lock", claude_lock),
+        ("codex app-server conversation", codex_app_server),
+    ];
+    let mut failed = 0;
+    for (name, test) in tests {
+        let start = Instant::now();
+        let result = std::panic::catch_unwind(test);
+        let status = if result.is_ok() { "ok" } else { "FAILED" };
+        if result.is_err() {
+            failed += 1;
+        }
+        println!(
+            "test {name} ... {status} ({} ms)",
+            start.elapsed().as_millis()
+        );
+    }
+    println!(
+        "\ntest result: {}. {} passed; {failed} failed",
+        if failed == 0 { "ok" } else { "FAILED" },
+        tests.len() - failed
+    );
+    if failed > 0 {
+        process::exit(1);
+    }
+}
+
+#[allow(clippy::zombie_processes)]
+fn helper(mode: &str) {
+    let mut out = std::io::stdout().lock();
+    match mode {
+        "flood" => {
+            let chunk = vec![b'o'; 16 * 1024];
+            let err_chunk = vec![b'e'; 16 * 1024];
+            let mut err = std::io::stderr().lock();
+            for _ in 0..64 {
+                out.write_all(&chunk).unwrap();
+                err.write_all(&err_chunk).unwrap();
+            }
+        }
+        "huge" => {
+            let chunk = vec![b'x'; 64 * 1024];
+            for _ in 0..80 {
+                out.write_all(&chunk).unwrap();
+            }
+        }
+        "sleep" => thread::sleep(Duration::from_secs(30)),
+        "spawn-then-sleep" | "spawn-then-exit" => {
+            let child = process::Command::new(env::current_exe().unwrap())
+                .env(HELPER, "sleep")
+                .spawn()
+                .unwrap();
+            writeln!(out, "{}", child.id()).unwrap();
+            out.flush().unwrap();
+            if mode == "spawn-then-sleep" {
+                thread::sleep(Duration::from_secs(30));
+            }
+        }
+        "echo" => {
+            for line in std::io::stdin().lock().lines() {
+                writeln!(out, "got:{}", line.unwrap()).unwrap();
+                out.flush().unwrap();
+            }
+        }
+        "fake-cli" => fake_cli(&mut out),
+        "fake-codex" => {
+            let answers = fs::read_to_string(env::var(FAKE_FILE).unwrap()).unwrap();
+            let lines: Vec<&str> = answers.lines().collect();
+            for line in std::io::stdin().lock().lines() {
+                let line = line.unwrap();
+                if line.contains("\"initialize\"") {
+                    writeln!(out, "{}\n{}", lines[0], lines[1]).unwrap();
+                } else if line.contains("account/rateLimits/read") {
+                    writeln!(out, "{}", lines[2]).unwrap();
+                }
+                out.flush().unwrap();
+            }
+        }
+        _ => process::exit(99),
+    }
+}
+
+fn fake_cli(out: &mut impl Write) {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if let Ok(log) = env::var(FAKE_LOG) {
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+            .unwrap();
+        writeln!(f, "{}", args.join(" ")).unwrap();
+    }
+    if args.first().map(String::as_str) == Some("whoami") {
+        writeln!(out, "Logged in with Builder ID").unwrap();
+        return;
+    }
+    if env::var(FAKE_NO_V2).is_ok() && args.iter().any(|a| a == "--v2") {
+        eprintln!("error: unexpected argument '--v2' found");
+        process::exit(2);
+    }
+    let mut answer = String::new();
+    fs::File::open(env::var(FAKE_FILE).unwrap())
+        .unwrap()
+        .read_to_string(&mut answer)
+        .unwrap();
+    write!(out, "{answer}").unwrap();
+}
+
+fn helper_request(mode: &str, timeout: Duration) -> Request {
+    Request::new(env::current_exe().unwrap(), Vec::<String>::new(), timeout).env(HELPER, mode)
+}
+
+fn large_output() {
+    let start = Instant::now();
+    let out = runner::run(&helper_request("flood", Duration::from_secs(20))).unwrap();
+    assert!(out.success(), "{out:?}");
+    assert_eq!(out.stdout.len(), 1024 * 1024);
+    assert_eq!(out.stderr.len(), 1024 * 1024);
+    assert!(!out.stdout_truncated && !out.stderr_truncated);
+    assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+fn output_limit() {
+    let out = runner::run(&helper_request("huge", Duration::from_secs(20))).unwrap();
+    assert!(out.success());
+    assert_eq!(out.stdout.len(), OUTPUT_LIMIT);
+    assert!(out.stdout_truncated);
+}
+
+fn grandchild(out: &str) -> u32 {
+    out.lines()
+        .next()
+        .and_then(|l| l.trim().parse().ok())
+        .expect("grandchild pid")
+}
+
+fn timeout_kills_tree() {
+    let start = Instant::now();
+    let out = runner::run(&helper_request(
+        "spawn-then-sleep",
+        Duration::from_millis(1500),
+    ))
+    .unwrap();
+    assert!(out.timed_out);
+    assert!(
+        start.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_gone(grandchild(&out.stdout));
+}
+
+fn child_exits_first() {
+    let start = Instant::now();
+    let out = runner::run(&helper_request("spawn-then-exit", Duration::from_secs(20))).unwrap();
+    assert!(!out.timed_out);
+    assert_eq!(out.code, Some(0));
+    assert!(
+        start.elapsed() < Duration::from_secs(6),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_gone(grandchild(&out.stdout));
+}
+
+fn interactive() {
+    let mut seen = Vec::new();
+    let start = Instant::now();
+    let out = runner::run_interactive(
+        &helper_request("echo", Duration::from_secs(20)),
+        &["hello".to_string()],
+        &mut |line| {
+            seen.push(line.to_string());
+            match line {
+                "got:hello" => Step::Send(vec!["again".into()]),
+                "got:again" => Step::Finish,
+                _ => Step::Continue,
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(seen, ["got:hello", "got:again"]);
+    assert!(!out.timed_out);
+    assert_eq!(out.code, Some(0));
+    assert!(start.elapsed() < Duration::from_secs(5));
+}
+
+fn cancel() {
+    let flag = Arc::new(AtomicBool::new(false));
+    let mut req = helper_request("sleep", Duration::from_secs(20));
+    req.cancel = Some(flag.clone());
+    let setter = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        flag.store(true, Ordering::SeqCst);
+    });
+    let start = Instant::now();
+    let out = runner::run(&req).unwrap();
+    setter.join().unwrap();
+    assert!(out.cancelled && !out.timed_out);
+    assert!(start.elapsed() < Duration::from_secs(6));
+}
+
+fn missing_program() {
+    let dir = scratch("missing");
+    let req = Request::new(dir.join("nothing.exe"), ["x"], Duration::from_secs(1));
+    let err = runner::run(&req).unwrap_err();
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = env::temp_dir().join(format!("aiusage-test-{}-{name}", process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures")
+        .join(name)
+}
+
+fn fake_options(provider: ProviderId, manual: bool) -> QueryOptions {
+    let mut opts = QueryOptions {
+        manual,
+        ..Default::default()
+    };
+    opts.custom_paths
+        .insert(provider, env::current_exe().unwrap());
+    opts
+}
+
+struct FakeEnv {
+    dir: PathBuf,
+    log: PathBuf,
+    answer: PathBuf,
+}
+
+impl FakeEnv {
+    fn new(name: &str, mode: &str) -> FakeEnv {
+        let dir = scratch(name);
+        let fake = FakeEnv {
+            log: dir.join("calls.log"),
+            answer: dir.join("answer.txt"),
+            dir,
+        };
+        unsafe {
+            env::set_var(HELPER, mode);
+            env::set_var(FAKE_FILE, &fake.answer);
+            env::set_var(FAKE_LOG, &fake.log);
+            env::set_var("CODEX_HOME", fake.dir.join("codex-home"));
+        }
+        fake
+    }
+
+    fn answer(&self, text: &str) {
+        fs::write(&self.answer, text).unwrap();
+    }
+
+    fn calls(&self) -> Vec<String> {
+        fs::read_to_string(&self.log)
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+}
+
+impl Drop for FakeEnv {
+    fn drop(&mut self) {
+        unsafe {
+            for key in [HELPER, FAKE_FILE, FAKE_LOG, FAKE_NO_V2, "CODEX_HOME"] {
+                env::remove_var(key);
+            }
+        }
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn kiro_lock() {
+    let fake = FakeEnv::new("kiro", "fake-cli");
+    fake.answer("I can help with that! Your usage looks fine.");
+    let snap = query(ProviderId::Kiro, &fake_options(ProviderId::Kiro, false));
+    assert_eq!(snap.status, Status::Error);
+    assert_eq!(snap.trouble_severity, Some(TroubleSeverity::Transient));
+    assert!(is_locked(ProviderId::Kiro));
+    assert_eq!(
+        fake.calls(),
+        ["whoami", "chat --no-interactive --v2 /usage"]
+    );
+
+    let again = query(ProviderId::Kiro, &fake_options(ProviderId::Kiro, false));
+    assert_eq!(again.status, Status::Error);
+    assert_eq!(fake.calls().len(), 2, "no run while locked");
+
+    fake.answer(&fs::read_to_string(fixture("kiro_usage.txt")).unwrap());
+    unsafe { env::set_var(FAKE_NO_V2, "1") };
+    let manual = query(ProviderId::Kiro, &fake_options(ProviderId::Kiro, true));
+    assert_eq!(manual.status, Status::Ok, "{manual:?}");
+    assert!(!is_locked(ProviderId::Kiro));
+    let monthly = manual.monthly.unwrap();
+    assert!((monthly.used_percent - 29.89).abs() < 1e-9);
+    assert_eq!(
+        &fake.calls()[2..],
+        [
+            "whoami",
+            "chat --no-interactive --v2 /usage",
+            "chat --no-interactive /usage"
+        ]
+    );
+}
+
+fn claude_lock() {
+    let fake = FakeEnv::new("claude", "fake-cli");
+    fake.answer(
+        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}\n\
+         {\"type\":\"result\",\"subtype\":\"success\",\"num_turns\":1,\"result\":\"ok\",\"usage\":{\"input_tokens\":12,\"output_tokens\":3}}\n",
+    );
+    let snap = query(ProviderId::Claude, &fake_options(ProviderId::Claude, false));
+    assert_eq!(snap.status, Status::Error);
+    assert!(is_locked(ProviderId::Claude));
+    let calls = fake.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0],
+        "-p /usage --output-format stream-json --verbose --model haiku --effort low --tools  --strict-mcp-config --setting-sources project --no-session-persistence"
+    );
+
+    assert_eq!(
+        query(ProviderId::Claude, &fake_options(ProviderId::Claude, false)).status,
+        Status::Error
+    );
+    assert_eq!(fake.calls().len(), 1);
+
+    fake.answer(&fs::read_to_string(fixture("claude_usage_stream.jsonl")).unwrap());
+    let manual = query(ProviderId::Claude, &fake_options(ProviderId::Claude, true));
+    assert_eq!(manual.status, Status::Ok, "{manual:?}");
+    assert!(!is_locked(ProviderId::Claude));
+    assert!(manual.five_hour.is_some() && manual.seven_day.is_some());
+}
+
+fn codex_app_server() {
+    let fake = FakeEnv::new("codex", "fake-codex");
+    fake.answer(&fs::read_to_string(fixture("codex_app_server.jsonl")).unwrap());
+    let snap = query(ProviderId::Codex, &fake_options(ProviderId::Codex, false));
+    let now = jiff::Timestamp::now().as_millisecond();
+    assert_eq!(snap.status, Status::Ok, "{snap:?}");
+    assert!(snap.installed && !snap.stale);
+    assert_eq!(
+        snap.five_hour,
+        Some(UsageWindow::new(71.0, Some(1_798_470_883_000)).normalized(now))
+    );
+    assert_eq!(
+        snap.seven_day,
+        Some(UsageWindow::new(41.0, Some(1_799_021_576_000)).normalized(now))
+    );
+}
+
+fn assert_gone(pid: u32) {
+    let until = Instant::now() + Duration::from_secs(3);
+    while alive(pid) {
+        assert!(Instant::now() < until, "process {pid} is still running");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(windows)]
+fn alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+    unsafe {
+        let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let running = WaitForSingleObject(handle, 0) == WAIT_TIMEOUT;
+        CloseHandle(handle);
+        running
+    }
+}
+
+#[cfg(unix)]
+fn alive(pid: u32) -> bool {
+    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+}
