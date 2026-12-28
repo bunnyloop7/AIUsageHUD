@@ -16,9 +16,9 @@ Windows 10/11과 macOS 14 이상에서 AI 코딩 도구의 5시간·7일·월간
 - **작업 방해 최소화**: 기본 위치는 화면 우측 상단에서 살짝 아래로 잡아, 최대화된 브라우저나 IDE의 우측 상단 버튼(`— □ ✕`, 툴바, 탭 액션)을 가리지 않습니다. HUD를 클릭해도 현재 작업 창의 입력 포커스를 뺏지 않도록 설계합니다.
 - **자유 이동과 2단 최소화**: 드래그로 원하는 모니터와 위치에 둘 수 있고, 모니터별로 위치를 기억합니다. 더 줄이고 싶을 때는 1줄 알약(Compact Pill)으로 접거나 시스템 트레이/메뉴바로 숨길 수 있습니다.
 - **공식 CLI · 0-토큰 조회**: 비밀번호나 브라우저 쿠키, 비공개 API를 읽지 않고 각 도구의 공식 CLI와 로컬 세션 로그만 사용합니다.
-- **단순 `%` 이상의 판단 정보**: 균등 소진 페이스 마크, 현재 속도 기준 예상 소진 시점(`▲`), 지금 가장 여유가 있는 다음 추천 도구(`★`), 상위 한도(7일/월간) 차단 표시, 임계치 돌파·리셋 복구 알림을 함께 보여 줍니다.
+- **단순 `%` 이상의 판단 정보**: 한 줄 보기 주기(5시간·7일·월간)를 고를 수 있고, 7일·월간 한도는 현재 속도 기준 예상 소진 시점을, 한도 임박·소진·방금 리셋은 색과 아이콘으로 보여 줍니다. 균등 소진 페이스 마크, 다음 추천 도구(`★`), 알림도 추가할 예정입니다.
 
-> 페이스 마크·소진 예측·추천 도구·알림은 아직 구현 전(M2)입니다.
+> 페이스 마크·추천 도구·알림은 아직 구현 전(M2)입니다.
 
 ### 지원 도구
 
@@ -45,7 +45,7 @@ Windows 10/11과 macOS 14 이상에서 AI 코딩 도구의 5시간·7일·월간
 - [x] M0 (Windows): 비활성 클릭(한글 IME 유지)·기본 위치·5개 CLI 실측·유휴 메모리/CPU 검증
 - [ ] M0 (macOS): 실제 Mac에서 같은 항목 검증 (현재 CI 빌드·테스트만 통과)
 - [x] M1: 핵심 MVP (5개 도구 폴링, 초소형 HUD, 알약 접기, 트레이/메뉴바 최소화, 자유 이동, 설정 창, 자동 시작)
-- [ ] M2: 페이스 예측, 다음 추천 도구, 알림, 상세 확장, 진단·로그인 실행
+- [ ] M2: 페이스 마크, 다음 추천 도구, 알림, 상세 확장, 진단·로그인 실행
 - [ ] M3: 공개 릴리스와 Homebrew Cask (로컬 설치 파일 생성은 가능)
 
 ### 소스에서 빌드
@@ -73,9 +73,9 @@ A compact desktop HUD for Windows 10/11 and macOS 14+ that keeps 5-hour, 7-day, 
 - **Stays out of your way**: Defaults to the top-right area slightly shifted downward so top-right window controls (`— □ ✕`, browser toolbars, IDE actions) remain clickable. Clicking or dragging the HUD is designed not to steal keyboard focus from the active app.
 - **Free positioning and two-stage minimize**: Drag anywhere across monitors with per-monitor position memory. Collapse in place into a single-line pill or hide completely into the Windows system tray / macOS menu bar.
 - **Official CLIs only, zero tokens**: Queries each tool's official CLI or local session logs without scraping browser cookies, reading passwords, or calling private endpoints.
-- **Actionable pacing signals**: Includes an even-use pace mark, projected run-out time (`▲`), a recommended next tool based on remaining headroom (`★`), longer-window cap warnings, and threshold/reset alerts.
+- **Actionable pacing signals**: Choose which limit the one-line view shows (5-hour, 7-day, or monthly). The 7-day and monthly limits show a projected run-out time, and near-limit, used-up, and just-reset states get their own color and icon. An even-use pace mark, a recommended next tool (`★`), and alerts are planned.
 
-> The pace mark, run-out forecast, next-tool recommendation, and alerts are not implemented yet (M2).
+> The pace mark, next-tool recommendation, and alerts are not implemented yet (M2).
 
 ### Supported tools
 
@@ -102,7 +102,7 @@ A compact desktop HUD for Windows 10/11 and macOS 14+ that keeps 5-hour, 7-day, 
 - [x] M0 (Windows): Non-activating focus/IME check, default position, live 5-CLI verification, idle RAM/CPU benchmarks
 - [ ] M0 (macOS): The same checks on a real Mac (only CI build and tests pass so far)
 - [x] M1: Core MVP (5 providers, compact HUD, pill collapse, tray/menu-bar minimize, drag & per-display positioning, settings window, autostart)
-- [ ] M2: Pace forecast, next-tool recommendation, alerts, inline details, troubleshooting & sign-in triggers
+- [ ] M2: Pace mark, next-tool recommendation, alerts, inline details, troubleshooting & sign-in triggers
 - [ ] M3: Public release and Homebrew Cask (local installers can already be built)
 
 ### Build from source

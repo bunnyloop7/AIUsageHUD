@@ -91,6 +91,7 @@ export interface DataRow {
   name: string;
   short: string;
   label: string;
+  window: Headline["kind"];
   percent: number;
   resetsAt: number | null;
   level: Level;
@@ -181,6 +182,7 @@ export function buildRows(snaps: Snapshot[], order: string[], mode: Layout = "co
           name: head.name,
           short: head.short,
           label: head.label,
+          window: head.kind,
           percent: head.percent,
           resetsAt: head.resetsAt ?? null,
           level: head.level,
@@ -231,6 +233,10 @@ export function toneWord(lang: Lang, tone: Tone): string {
   return tone === "normal" ? "" : text(lang, `level.${tone}` as Key);
 }
 
+export function hasOutlook(window: Headline["kind"]): boolean {
+  return window !== "fiveHour";
+}
+
 export function isUrgent(outlook: Outlook, runsOutAt: number | null, urgentAt: number | null, now: number): boolean {
   return liveOutlook(outlook, runsOutAt, now) === "runsOut" && urgentAt !== null && now >= urgentAt;
 }
@@ -260,7 +266,7 @@ export function pillItems(lang: Lang, rows: Row[], display: DisplayMode, now: nu
       }
       const shown = formatPercent(shownPercent(r.percent, display));
       const tone = toneOf(r.level, r.resetSeenAt, now);
-      const urgent = isUrgent(r.outlook, r.runsOutAt, r.urgentAt, now);
+      const urgent = hasOutlook(r.window) && isUrgent(r.outlook, r.runsOutAt, r.urgentAt, now);
       const amount = text(lang, display === "remaining" ? "ui.left" : "ui.used", shown);
       const soon = urgent ? text(lang, "ui.outlook.soon", formatCountdown((r.runsOutAt ?? now) - now)) : "";
       return {

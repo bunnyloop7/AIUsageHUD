@@ -8,7 +8,6 @@ pub const PACE_FILE: &str = "pace.json";
 const PACE_VERSION: u32 = 1;
 const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
-const FIVE_HOURS: i64 = 5 * HOUR;
 const SEVEN_DAYS: i64 = 7 * 24 * HOUR;
 const SAME_RESET: i64 = 10 * MINUTE;
 const MIN_PERCENT: f64 = 10.0;
@@ -50,25 +49,19 @@ struct Recent {
 
 fn recent(kind: WindowKind) -> Option<Recent> {
     match kind {
-        WindowKind::FiveHour => Some(Recent {
-            from: 15 * MINUTE,
-            to: 2 * HOUR,
-            target: HOUR,
-        }),
         WindowKind::SevenDay | WindowKind::ModelWeekly => Some(Recent {
             from: 12 * HOUR,
             to: 36 * HOUR,
             target: 24 * HOUR,
         }),
-        WindowKind::Monthly | WindowKind::ExtraUsage => None,
+        WindowKind::FiveHour | WindowKind::Monthly | WindowKind::ExtraUsage => None,
     }
 }
 
 fn spacing(kind: WindowKind) -> Option<(i64, i64)> {
     match kind {
-        WindowKind::FiveHour => Some((3 * MINUTE, 2 * HOUR)),
         WindowKind::SevenDay | WindowKind::ModelWeekly => Some((30 * MINUTE, 36 * HOUR)),
-        WindowKind::Monthly | WindowKind::ExtraUsage => None,
+        WindowKind::FiveHour | WindowKind::Monthly | WindowKind::ExtraUsage => None,
     }
 }
 
@@ -83,10 +76,9 @@ pub fn month_before(ms: i64) -> Option<i64> {
 
 fn length(kind: WindowKind, resets_at: i64) -> Option<i64> {
     match kind {
-        WindowKind::FiveHour => Some(FIVE_HOURS),
         WindowKind::SevenDay | WindowKind::ModelWeekly => Some(SEVEN_DAYS),
         WindowKind::Monthly => month_before(resets_at).map(|start| resets_at - start),
-        WindowKind::ExtraUsage => None,
+        WindowKind::FiveHour | WindowKind::ExtraUsage => None,
     }
 }
 
@@ -97,6 +89,9 @@ pub fn urgent_at(kind: WindowKind, resets_at: i64, runs_out_at: i64) -> Option<i
 }
 
 pub fn outlook(r: &Reading) -> (Outlook, Option<i64>) {
+    if r.kind == WindowKind::FiveHour {
+        return (Outlook::Unknown, None);
+    }
     if r.percent >= 100.0 {
         return (Outlook::Exhausted, None);
     }
@@ -168,13 +163,9 @@ fn key(provider: ProviderId, group: &str, kind: WindowKind) -> String {
 }
 
 fn kind_of(key: &str) -> Option<WindowKind> {
-    [
-        WindowKind::FiveHour,
-        WindowKind::SevenDay,
-        WindowKind::ModelWeekly,
-    ]
-    .into_iter()
-    .find(|&k| key.ends_with(&format!("/{}", kind_key(k))))
+    [WindowKind::SevenDay, WindowKind::ModelWeekly]
+        .into_iter()
+        .find(|&k| key.ends_with(&format!("/{}", kind_key(k))))
 }
 
 fn same_reset(a: i64, b: i64) -> bool {
@@ -282,16 +273,13 @@ impl Pace {
             return changed;
         };
         let top = [
-            ("", WindowKind::FiveHour, &snap.five_hour),
             ("", WindowKind::SevenDay, &snap.seven_day),
             ("", WindowKind::ModelWeekly, &snap.model_weekly),
         ];
-        let slots = snap.slots.iter().flat_map(|s| {
-            [
-                (s.group.as_str(), WindowKind::FiveHour, &s.five_hour),
-                (s.group.as_str(), WindowKind::SevenDay, &s.seven_day),
-            ]
-        });
+        let slots = snap
+            .slots
+            .iter()
+            .map(|s| (s.group.as_str(), WindowKind::SevenDay, &s.seven_day));
         for (group, kind, w) in top.into_iter().chain(slots) {
             if let Some(w) = w {
                 changed |= self.add(key(snap.provider, group, kind), kind, w, at);
@@ -320,11 +308,11 @@ mod tests {
         }
     }
 
-    fn five(percent: f64, elapsed: i64) -> (Outlook, Option<i64>) {
+    fn week(percent: f64, elapsed: i64) -> (Outlook, Option<i64>) {
         outlook(&reading(
-            WindowKind::FiveHour,
+            WindowKind::SevenDay,
             percent,
-            FIVE_HOURS - elapsed,
+            SEVEN_DAYS - elapsed,
         ))
     }
 
@@ -339,12 +327,13 @@ mod tests {
 
     #[test]
     fn thresholds_for_making_a_guess() {
-        assert_eq!(five(9.99, 4 * HOUR).0, Outlook::Unknown);
-        assert_eq!(five(10.0, 4 * HOUR).0, Outlook::Safe);
-        assert_eq!(five(50.0, 15 * MINUTE - 1).0, Outlook::Unknown);
-        assert_eq!(five(50.0, 15 * MINUTE).0, Outlook::RunsOut);
-        assert_eq!(five(100.0, HOUR), (Outlook::Exhausted, None));
-        let mut no_reset = reading(WindowKind::FiveHour, 60.0, HOUR);
+        assert_eq!(week(9.99, 96 * HOUR).0, Outlook::Unknown);
+        assert_eq!(week(10.0, 96 * HOUR).0, Outlook::Safe);
+        let early = SEVEN_DAYS / 20;
+        assert_eq!(week(50.0, early - 1).0, Outlook::Unknown);
+        assert_eq!(week(50.0, early).0, Outlook::RunsOut);
+        assert_eq!(week(100.0, HOUR), (Outlook::Exhausted, None));
+        let mut no_reset = reading(WindowKind::SevenDay, 60.0, HOUR);
         no_reset.resets_at = None;
         assert_eq!(outlook(&no_reset), (Outlook::Unknown, None));
         no_reset.percent = 100.0;
@@ -359,12 +348,20 @@ mod tests {
     }
 
     #[test]
+    fn the_five_hour_limit_never_guesses() {
+        for percent in [5.0, 10.0, 50.0, 99.0, 100.0] {
+            let five = reading(WindowKind::FiveHour, percent, HOUR);
+            assert_eq!(outlook(&five), (Outlook::Unknown, None), "{percent}");
+        }
+        let mut no_reset = reading(WindowKind::FiveHour, 100.0, HOUR);
+        no_reset.resets_at = None;
+        assert_eq!(outlook(&no_reset), (Outlook::Unknown, None));
+    }
+
+    #[test]
     fn the_last_tenth_of_the_period_is_urgent() {
         let hit = T0 + 2 * HOUR;
-        assert_eq!(
-            urgent_at(WindowKind::FiveHour, T0 + 3 * HOUR, hit),
-            Some(hit - 30 * MINUTE)
-        );
+        assert_eq!(urgent_at(WindowKind::FiveHour, T0 + 3 * HOUR, hit), None);
         assert_eq!(
             urgent_at(WindowKind::SevenDay, T0 + 3 * HOUR, hit),
             Some(hit - 16 * HOUR - 48 * MINUTE)
@@ -384,60 +381,20 @@ mod tests {
     #[test]
     fn runs_out_only_when_clearly_before_the_reset() {
         assert_eq!(
-            five(50.0, 2 * HOUR),
-            (Outlook::RunsOut, Some(T0 + 2 * HOUR))
+            week(50.0, 48 * HOUR),
+            (Outlook::RunsOut, Some(T0 + 48 * HOUR))
         );
-        let margin = FIVE_HOURS / 50;
-        let left = (FIVE_HOURS + margin + 2) / 2;
-        let edge = outlook(&reading(WindowKind::FiveHour, 50.0, left));
-        assert_eq!(edge, (Outlook::RunsOut, Some(T0 + FIVE_HOURS - left)));
-        let left = (FIVE_HOURS + margin - 2) / 2;
-        let close = outlook(&reading(WindowKind::FiveHour, 50.0, left));
+        let margin = SEVEN_DAYS / 50;
+        let left = (SEVEN_DAYS + margin + 2) / 2;
+        let edge = outlook(&reading(WindowKind::SevenDay, 50.0, left));
+        assert_eq!(edge, (Outlook::RunsOut, Some(T0 + SEVEN_DAYS - left)));
+        let left = (SEVEN_DAYS + margin - 2) / 2;
+        let close = outlook(&reading(WindowKind::SevenDay, 50.0, left));
         assert_eq!(close, (Outlook::Safe, None));
     }
 
     #[test]
     fn recent_pace_wins_and_flat_pace_falls_back_to_the_average() {
-        let base = reading(WindowKind::FiveHour, 40.0, 3 * HOUR);
-        assert_eq!(outlook(&base), (Outlook::Safe, None));
-        let quick = [
-            Sample {
-                at: T0 - 3 * HOUR,
-                percent: 0.0,
-            },
-            Sample {
-                at: T0 - 75 * MINUTE,
-                percent: 10.0,
-            },
-            Sample {
-                at: T0 - 50 * MINUTE,
-                percent: 20.0,
-            },
-            Sample {
-                at: T0 - 10 * MINUTE,
-                percent: 39.0,
-            },
-        ];
-        let rate = 20.0 / (50 * MINUTE) as f64;
-        let hit = (T0 as f64 + 60.0 / rate).round() as i64;
-        let fast = Reading {
-            samples: &quick,
-            ..base
-        };
-        assert_eq!(outlook(&fast), (Outlook::RunsOut, Some(hit)));
-        let flat = [Sample {
-            at: T0 - HOUR,
-            percent: 60.0,
-        }];
-        let steady = Reading {
-            samples: &flat,
-            ..reading(WindowKind::FiveHour, 60.0, 150 * MINUTE)
-        };
-        assert_eq!(
-            outlook(&steady),
-            (Outlook::RunsOut, Some(T0 + 100 * MINUTE))
-        );
-
         let week = reading(WindowKind::SevenDay, 30.0, 4 * 24 * HOUR);
         assert_eq!(outlook(&week).0, Outlook::Safe);
         let overnight = [
@@ -466,6 +423,24 @@ mod tests {
             ..busy
         };
         assert_eq!(outlook(&model), (Outlook::RunsOut, Some(hit)));
+        let five = Reading {
+            kind: WindowKind::FiveHour,
+            ..busy
+        };
+        assert_eq!(outlook(&five), (Outlook::Unknown, None));
+
+        let flat = [Sample {
+            at: T0 - 24 * HOUR,
+            percent: 60.0,
+        }];
+        let steady = Reading {
+            samples: &flat,
+            ..reading(WindowKind::SevenDay, 60.0, 100 * HOUR)
+        };
+        assert_eq!(
+            outlook(&steady),
+            (Outlook::RunsOut, Some(T0 + 2 * 68 * HOUR / 3))
+        );
     }
 
     #[test]
@@ -492,78 +467,75 @@ mod tests {
         assert_eq!(outlook(&r(30.0, at(0.5))).0, Outlook::Safe);
     }
 
-    fn snap(at: i64, five: f64, reset: i64) -> SnapshotDTO {
+    fn snap(at: i64, percent: f64, reset: i64) -> SnapshotDTO {
         let mut s = SnapshotDTO::ok(ProviderId::Codex, at);
-        s.five_hour = Some(UsageWindow::new(five, Some(reset)));
-        s.seven_day = Some(UsageWindow::new(five / 2.0, Some(reset + SEVEN_DAYS)));
+        s.five_hour = Some(UsageWindow::new(percent, Some(at + HOUR)));
+        s.seven_day = Some(UsageWindow::new(percent, Some(reset)));
         s.monthly = Some(UsageWindow::new(5.0, Some(reset)));
         s
     }
 
-    fn fives(p: &Pace, reset: i64) -> Vec<(i64, f64)> {
-        p.samples(ProviderId::Codex, "", WindowKind::FiveHour, Some(reset))
+    fn weeks(p: &Pace, reset: i64) -> Vec<(i64, f64)> {
+        p.samples(ProviderId::Codex, "", WindowKind::SevenDay, Some(reset))
             .iter()
             .map(|s| (s.at - T0, s.percent))
             .collect()
     }
 
-    fn weeks(p: &Pace, reset: i64) -> usize {
-        p.samples(ProviderId::Codex, "", WindowKind::SevenDay, Some(reset))
-            .len()
-    }
-
     #[test]
     fn history_keeps_only_useful_fresh_samples() {
-        let reset = T0 + 4 * HOUR;
+        let reset = T0 + 100 * HOUR;
         let mut p = Pace::default();
         assert!(p.record(&snap(T0, 10.0, reset), T0));
-        assert!(!p.record(&snap(T0 + 2 * MINUTE, 11.0, reset), T0 + 2 * MINUTE));
-        assert!(p.record(&snap(T0 + 3 * MINUTE, 12.0, reset), T0 + 3 * MINUTE));
-        let mut stale = snap(T0 + 10 * MINUTE, 50.0, reset);
+        assert!(!p.record(&snap(T0 + 29 * MINUTE, 11.0, reset), T0 + 29 * MINUTE));
+        assert!(p.record(&snap(T0 + 30 * MINUTE, 12.0, reset), T0 + 30 * MINUTE));
+        let mut stale = snap(T0 + 40 * MINUTE, 50.0, reset);
         stale.stale = true;
-        assert!(!p.record(&stale, T0 + 10 * MINUTE));
+        assert!(!p.record(&stale, T0 + 40 * MINUTE));
         let failed = SnapshotDTO::failed(ProviderId::Codex, true, Trouble::transient("x"));
-        assert!(!p.record(&failed, T0 + 10 * MINUTE));
-        let ahead = snap(T0 + 20 * MINUTE, 50.0, reset);
-        assert!(!p.record(&ahead, T0 + 10 * MINUTE));
+        assert!(!p.record(&failed, T0 + 40 * MINUTE));
+        let ahead = snap(T0 + 80 * MINUTE, 50.0, reset);
+        assert!(!p.record(&ahead, T0 + 40 * MINUTE));
         assert_eq!(
-            fives(&p, reset + 5 * MINUTE),
-            [(0, 10.0), (3 * MINUTE, 12.0)]
+            weeks(&p, reset + 5 * MINUTE),
+            [(0, 10.0), (30 * MINUTE, 12.0)]
         );
-        assert_eq!(fives(&p, reset + 11 * MINUTE), []);
-        let monthly = p.samples(ProviderId::Codex, "", WindowKind::Monthly, Some(reset));
-        assert!(monthly.is_empty());
-        assert_eq!(weeks(&p, reset + SEVEN_DAYS), 1);
+        assert_eq!(weeks(&p, reset + 11 * MINUTE), []);
+        assert_eq!(p.tracks.keys().collect::<Vec<_>>(), ["codex//sevenDay"]);
 
-        assert!(p.record(&snap(T0 + 40 * MINUTE, 11.0, reset), T0 + 40 * MINUTE));
-        assert_eq!(fives(&p, reset), [(40 * MINUTE, 11.0)]);
-        assert_eq!(weeks(&p, reset + SEVEN_DAYS), 2);
+        assert!(p.record(&snap(T0 + 60 * MINUTE, 11.0, reset), T0 + 60 * MINUTE));
+        assert_eq!(weeks(&p, reset), [(60 * MINUTE, 11.0)]);
         assert!(p.record(
-            &snap(T0 + 50 * MINUTE, 20.0, reset + HOUR),
-            T0 + 50 * MINUTE
+            &snap(T0 + 90 * MINUTE, 20.0, reset + HOUR),
+            T0 + 90 * MINUTE
         ));
-        assert_eq!(fives(&p, reset + HOUR), [(50 * MINUTE, 20.0)]);
+        assert_eq!(weeks(&p, reset + HOUR), [(90 * MINUTE, 20.0)]);
 
-        let late = T0 + 50 * MINUTE + 2 * HOUR + 1;
+        let late = T0 + 90 * MINUTE + 36 * HOUR + 1;
         assert!(p.record(&SnapshotDTO::ok(ProviderId::Claude, late), late));
-        assert_eq!(fives(&p, reset + HOUR), []);
-        assert_eq!(weeks(&p, reset + HOUR + SEVEN_DAYS), 1);
+        assert_eq!(p, Pace::default());
         assert!(!p.record(&SnapshotDTO::ok(ProviderId::Claude, late), late));
     }
 
     #[test]
     fn groups_are_kept_apart_and_windows_without_a_reset_are_dropped() {
+        let reset = T0 + 100 * HOUR;
         let mut ag = SnapshotDTO::ok(ProviderId::Antigravity, T0);
         ag.slots = vec![
             Slot {
                 group: "Gemini Models".into(),
                 five_hour: Some(UsageWindow::new(30.0, Some(T0 + HOUR))),
-                seven_day: None,
+                seven_day: Some(UsageWindow::new(30.0, Some(reset))),
             },
             Slot {
                 group: "Claude and GPT models".into(),
                 five_hour: Some(UsageWindow::new(70.0, Some(T0 + HOUR))),
-                seven_day: Some(UsageWindow::new(70.0, None)),
+                seven_day: Some(UsageWindow::new(70.0, Some(reset))),
+            },
+            Slot {
+                group: "other".into(),
+                five_hour: None,
+                seven_day: Some(UsageWindow::new(50.0, None)),
             },
         ];
         let mut p = Pace::default();
@@ -572,8 +544,8 @@ mod tests {
             p.samples(
                 ProviderId::Antigravity,
                 g,
-                WindowKind::FiveHour,
-                Some(T0 + HOUR),
+                WindowKind::SevenDay,
+                Some(reset),
             )
             .iter()
             .map(|s| s.percent)
@@ -588,13 +560,13 @@ mod tests {
     #[test]
     fn history_survives_a_restart_and_starts_over_when_broken() {
         let store = scratch("pace");
-        let reset = T0 + 4 * HOUR;
+        let reset = T0 + 100 * HOUR;
         let mut p = Pace::default();
         p.record(&snap(T0, 10.0, reset), T0);
-        p.record(&snap(T0 + 5 * MINUTE, 15.0, reset), T0 + 5 * MINUTE);
+        p.record(&snap(T0 + 30 * MINUTE, 15.0, reset), T0 + 30 * MINUTE);
         p.save(&store).unwrap();
-        assert_eq!(Pace::load(&store, T0 + 6 * MINUTE), p);
-        assert_eq!(fives(&Pace::load(&store, T0 + MINUTE), reset), [(0, 10.0)]);
+        assert_eq!(Pace::load(&store, T0 + 31 * MINUTE), p);
+        assert_eq!(weeks(&Pace::load(&store, T0 + MINUTE), reset), [(0, 10.0)]);
         assert_eq!(Pace::load(&store, T0 + 37 * HOUR), Pace::default());
 
         store.write(PACE_FILE, b"{ broken").unwrap();
@@ -603,8 +575,10 @@ mod tests {
             .write(PACE_FILE, br#"{"version": 9, "tracks": {}}"#)
             .unwrap();
         assert_eq!(Pace::load(&store, T0), Pace::default());
+        let track =
+            format!(r#"{{"resetsAt": {reset}, "samples": [{{"at": {T0}, "percent": 1}}]}}"#);
         let unknown = format!(
-            r#"{{"version": 1, "tracks": {{"codex//monthly": {{"resetsAt": {reset}, "samples": [{{"at": {T0}, "percent": 1}}]}}}}}}"#
+            r#"{{"version": 1, "tracks": {{"codex//fiveHour": {track}, "codex//monthly": {track}}}}}"#
         );
         store.write(PACE_FILE, unknown.as_bytes()).unwrap();
         assert_eq!(Pace::load(&store, T0), Pace::default());

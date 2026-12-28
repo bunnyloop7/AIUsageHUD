@@ -12,6 +12,7 @@ import {
   formatFull,
   formatPercent,
   formatReset,
+  hasOutlook,
   headerCells,
   hintOf,
   hintText,
@@ -75,27 +76,38 @@ test("fixture rows cover every state", () => {
     ["Claude", "Codex", "AG·Gem", "Kiro", "OpenCode"],
   );
   const [claude, codex, ag, kiro, opencode] = rows;
-  assert.ok(claude.kind === "data" && claude.label === "5h" && claude.level === "normal");
-  assert.ok(codex.kind === "data" && codex.level === "warn" && codex.stale);
+  assert.ok(claude.kind === "data" && claude.label === "7d" && claude.window === "sevenDay" && claude.level === "warn");
+  assert.ok(codex.kind === "data" && codex.window === "fiveHour" && codex.level === "normal" && codex.stale);
   assert.ok(ag.kind === "data" && ag.level === "blocked" && ag.percent === 100 && ag.instead === "5h");
   assert.ok(kiro.kind === "note" && kiro.reason === "err.transient");
   assert.ok(opencode.kind === "note" && opencode.reason === "err.auth");
   const outlooks = (mode: "compact1Line" | "dual2Line") =>
     buildRows(fixture, ORDER, mode).flatMap((r) => (r.kind === "data" ? [`${r.label}:${r.outlook}`] : []));
-  assert.deepEqual(outlooks("compact1Line"), ["5h:runsOut", "5h:runsOut", "7d:exhausted"]);
+  assert.deepEqual(outlooks("compact1Line"), ["7d:runsOut", "5h:unknown", "7d:exhausted"]);
   assert.deepEqual(outlooks("dual2Line"), [
-    "5h:runsOut",
-    "7d:unknown",
-    "5h:runsOut",
+    "7d:runsOut",
+    "7d:runsOut",
+    "5h:unknown",
     "7d:safe",
-    "5h:runsOut",
+    "5h:unknown",
     "7d:exhausted",
   ]);
+  const lines = fixture.flatMap((s) => [s.headline, ...(s.rows ?? []), s.compact]).filter((h) => h !== undefined);
+  const longer = lines.filter((h) => h.kind !== "fiveHour");
+  for (const outlook of ["unknown", "safe", "runsOut", "exhausted"]) {
+    assert.ok(longer.some((h) => h.outlook === outlook), outlook);
+  }
+  assert.ok(lines.some((h) => h.kind === "fiveHour"));
+  for (const h of lines.filter((h) => h.kind === "fiveHour")) {
+    assert.ok(h.outlook === "unknown" && h.runsOutAt === undefined && h.urgentAt === undefined);
+  }
   const now = Math.max(...fixture.map((s) => s.observedAt ?? 0));
   const looks = buildRows(fixture, ORDER, "dual2Line").map((r) =>
-    r.kind === "data" ? `${toneOf(r.level, r.resetSeenAt, now)}${isUrgent(r.outlook, r.runsOutAt, r.urgentAt, now) ? "!" : ""}` : "note",
+    r.kind === "data"
+      ? `${toneOf(r.level, r.resetSeenAt, now)}${hasOutlook(r.window) && isUrgent(r.outlook, r.runsOutAt, r.urgentAt, now) ? "!" : ""}`
+      : "note",
   );
-  assert.deepEqual(looks, ["normal", "reset", "warn", "normal", "danger!", "blocked", "note", "note"]);
+  assert.deepEqual(looks, ["warn!", "normal", "reset", "normal", "danger", "blocked", "note", "note"]);
 });
 
 test("the one-line view and the pill use the chosen limit", () => {
@@ -108,7 +120,7 @@ test("the one-line view and the pill use the chosen limit", () => {
     compact: { ...head("Claude", "Cl", 30), outlook: "runsOut", runsOutAt: 5 },
   };
   const [one] = buildRows([snap], ORDER, "compact1Line");
-  assert.ok(one.kind === "data" && one.label === "5h" && one.outlook === "runsOut" && one.runsOutAt === 5);
+  assert.ok(one.kind === "data" && one.label === "5h" && one.window === "fiveHour" && one.outlook === "runsOut" && one.runsOutAt === 5);
   assert.deepEqual(pillItems("en", buildRows([snap], ORDER), "used", 0).map((i) => i.text), ["Cl 30%"]);
   const [old] = buildRows([{ ...snap, compact: undefined }], ORDER);
   assert.ok(old.kind === "data" && old.label === "7d" && old.outlook === "unknown" && old.runsOutAt === null);
@@ -190,26 +202,28 @@ test("the pill lists every tool in display order with its state", () => {
 
   const now = Math.max(...fixture.map((s) => s.observedAt ?? 0));
   const all = pillItems("ko", buildRows(fixture, ORDER), "used", now);
-  assert.deepEqual(all.map((i) => i.text), ["Cl 42%", "Cx 75%", "AG 100%", "Ki —", "OC —"]);
-  assert.deepEqual(all.map((i) => i.tone), ["normal", "warn", "blocked", null, null]);
+  assert.deepEqual(all.map((i) => i.text), ["Cl 80%", "Cx 2%", "AG 100%", "Ki —", "OC —"]);
+  assert.deepEqual(all.map((i) => i.tone), ["warn", "reset", "blocked", null, null]);
   assert.deepEqual(all.map((i) => i.stale), [false, true, false, false, false]);
+  assert.deepEqual(all.map((i) => i.urgent), [true, false, false, false, false]);
   assert.equal(all[2].title, "AG·Gem 7d 100% 사용 소진");
   assert.equal(all[3].title, "Kiro 일시 오류");
   const left = pillItems("en", buildRows(fixture, ORDER), "remaining", now);
   assert.deepEqual(left.slice(0, 3).map((i) => [i.text, i.tone]), [
-    ["Cl 58%", "normal"],
-    ["Cx 25%", "warn"],
+    ["Cl 20%", "warn"],
+    ["Cx 98%", "reset"],
     ["AG 0%", "blocked"],
   ]);
 
   const m = 60_000;
-  const hurried: Snapshot = {
-    ...snap("claude", 40),
-    headline: { ...head("Claude", "Cl", 40), outlook: "runsOut", runsOutAt: now + 20 * m, urgentAt: now - 10 * m },
-  };
+  const due: Headline = { ...head("Claude", "Cl", 40), outlook: "runsOut", runsOutAt: now + 20 * m, urgentAt: now - 10 * m };
+  const hurried: Snapshot = { ...snap("claude", 40), headline: { ...due, kind: "sevenDay", label: "7d" } };
   const [soon] = pillItems("en", buildRows([hurried], ORDER), "used", now);
   assert.ok(soon.urgent && soon.tone === "normal");
-  assert.equal(soon.title, "Claude 5h 40% used Runs out in 20m");
+  assert.equal(soon.title, "Claude 7d 40% used Runs out in 20m");
+  const [five] = pillItems("en", buildRows([{ ...hurried, headline: due }], ORDER), "used", now);
+  assert.ok(!five.urgent && five.tone === "normal");
+  assert.equal(five.title, "Claude 5h 40% used");
 });
 
 test("the pill grows to fit every tool and folds the last ones into +n", () => {
@@ -243,17 +257,16 @@ test("state colors follow the level first and a fresh reset second", () => {
 test("the runs-out time turns urgent in the last tenth of the period", () => {
   const m = 60_000;
   const now = Date.UTC(2025, 0, 2, 10, 0);
-  const five = now + 30 * m;
-  assert.equal(isUrgent("runsOut", five, five - 30 * m, now), true);
-  assert.equal(isUrgent("runsOut", five + 1, five + 1 - 30 * m, now), false);
   const week = now + 16 * 60 * m + 48 * m;
   assert.equal(isUrgent("runsOut", week, week - (7 * 1440 * m) / 10, now), true);
-  assert.equal(isUrgent("runsOut", week + m, week + m - (7 * 1440 * m) / 10, now), false);
+  assert.equal(isUrgent("runsOut", week + 1, week + 1 - (7 * 1440 * m) / 10, now), false);
   assert.equal(isUrgent("runsOut", null, now - m, now), false);
   assert.equal(isUrgent("runsOut", now - 1, now - m, now), false);
   assert.equal(isUrgent("safe", null, null, now), false);
   assert.equal(isUrgent("exhausted", null, null, now), false);
-  assert.equal(isUrgent("runsOut", five, null, now), false);
+  assert.equal(isUrgent("runsOut", week, null, now), false);
+  assert.equal(hasOutlook("fiveHour"), false);
+  for (const kind of ["sevenDay", "modelWeekly", "extraUsage", "monthly"] as const) assert.equal(hasOutlook(kind), true);
 });
 
 const ago = (minutes: number) => minutes * 60_000;

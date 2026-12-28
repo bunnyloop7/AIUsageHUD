@@ -559,7 +559,7 @@ impl Hub {
 mod tests {
     use super::*;
     use aiusage_core::config::CONFIG_FILE;
-    use aiusage_core::{Headline, Level, Look, Outlook, Slot, Status};
+    use aiusage_core::{Headline, Level, Look, Outlook, Slot, Status, WindowKind};
     use serde_json::json;
 
     fn fixture() -> Vec<SnapshotDTO> {
@@ -596,18 +596,23 @@ mod tests {
         for level in [Level::Normal, Level::Warn, Level::Danger, Level::Blocked] {
             assert!(lines.iter().any(|h| h.level == level), "{level:?}");
         }
+        let (five, longer): (Vec<&Headline>, Vec<&Headline>) =
+            lines.iter().partition(|h| h.kind == WindowKind::FiveHour);
+        assert!(
+            list.iter()
+                .flat_map(|s| &s.rows)
+                .any(|h| h.kind == WindowKind::FiveHour)
+        );
+        assert!(five.iter().all(|h| h.outlook == Outlook::Unknown
+            && h.runs_out_at.is_none()
+            && h.urgent_at.is_none()));
         for outlook in [
             Outlook::Unknown,
             Outlook::Safe,
             Outlook::RunsOut,
             Outlook::Exhausted,
         ] {
-            assert!(
-                list.iter()
-                    .flat_map(|s| &s.rows)
-                    .any(|h| h.outlook == outlook),
-                "{outlook:?}"
-            );
+            assert!(longer.iter().any(|h| h.outlook == outlook), "{outlook:?}");
         }
         assert!(
             list.iter()
@@ -616,8 +621,8 @@ mod tests {
         );
         let now = list.iter().filter_map(|s| s.observed_at).max().unwrap();
         assert!(lines.iter().any(|h| h.reset_seen_at.is_some()));
-        assert!(lines.iter().any(|h| h.urgent_at.is_some_and(|u| u <= now)));
-        assert!(lines.iter().any(|h| h.urgent_at.is_some_and(|u| u > now)));
+        assert!(longer.iter().any(|h| h.urgent_at.is_some_and(|u| u <= now)));
+        assert!(longer.iter().any(|h| h.urgent_at.is_some_and(|u| u > now)));
         assert!(list.iter().any(|s| s.stale && s.has_usage()));
         assert!(
             list.iter()
@@ -646,7 +651,7 @@ mod tests {
         let gap = |l: &[SnapshotDTO]| {
             l.iter()
                 .find(|s| s.provider == ProviderId::Claude)
-                .and_then(|s| Some(s.five_hour.as_ref()?.resets_at? - s.observed_at?))
+                .and_then(|s| Some(s.seven_day.as_ref()?.resets_at? - s.observed_at?))
         };
         assert_eq!(gap(&list), gap(&moved));
         let ahead = |l: &[SnapshotDTO]| {
@@ -683,7 +688,7 @@ mod tests {
             let c = s.compact.unwrap();
             (c.label, c.outlook)
         };
-        assert_eq!(shown(&hub), ("5h".to_string(), Outlook::RunsOut));
+        assert_eq!(shown(&hub), ("5h".to_string(), Outlook::Unknown));
         assert!(store.read(PACE_FILE).unwrap().is_some());
         hub.patch(&patch(json!({"compactWindow": "sevenDay"})))
             .unwrap();

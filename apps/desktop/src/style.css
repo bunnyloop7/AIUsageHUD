@@ -322,6 +322,10 @@ body {
   background: var(--reset-fill);
 }
 
+.pill-item.urgent svg:last-child {
+  color: var(--danger);
+}
+
 .row.stale,
 .pill-item.stale {
   filter: saturate(0.25);

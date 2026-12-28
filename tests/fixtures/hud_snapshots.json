@@ -3,24 +3,25 @@
     "provider": "claude",
     "status": "ok",
     "installed": true,
-    "fiveHour": { "usedPercent": 42.0, "resetsAt": 1798465834000 },
-    "sevenDay": { "usedPercent": 3.0, "resetsAt": 1799058934000, "resetSeenAt": 1798454134000 },
+    "sevenDay": { "usedPercent": 80.0, "resetsAt": 1798886734000 },
+    "modelWeekly": { "usedPercent": 40.0, "resetsAt": 1798973134000 },
+    "extraUsage": { "usedPercent": 85.0, "resetsAt": 1799058934000 },
     "stale": false,
     "observedAt": 1798454734000,
     "name": "Claude",
     "short": "Cl",
-    "headline": { "name": "Claude", "short": "Cl", "kind": "fiveHour", "label": "5h", "percent": 42.0, "resetsAt": 1798465834000, "level": "normal", "outlook": "runsOut", "runsOutAt": 1798464262571, "urgentAt": 1798462462571 },
+    "headline": { "name": "Claude", "short": "Cl", "kind": "extraUsage", "label": "Mo", "percent": 85.0, "resetsAt": 1799058934000, "level": "warn", "outlook": "unknown" },
     "rows": [
-      { "name": "Claude", "short": "Cl", "kind": "fiveHour", "label": "5h", "percent": 42.0, "resetsAt": 1798465834000, "level": "normal", "outlook": "runsOut", "runsOutAt": 1798464262571, "urgentAt": 1798462462571 },
-      { "name": "Claude", "short": "Cl", "kind": "sevenDay", "label": "7d", "percent": 3.0, "resetsAt": 1799058934000, "level": "normal", "outlook": "unknown", "resetSeenAt": 1798454134000 }
+      { "name": "Claude", "short": "Cl", "kind": "sevenDay", "label": "7d", "percent": 80.0, "resetsAt": 1798886734000, "level": "warn", "outlook": "runsOut", "runsOutAt": 1798497934000, "urgentAt": 1798437454000 },
+      { "name": "Claude", "short": "Cl", "kind": "modelWeekly", "label": "7d", "percent": 40.0, "resetsAt": 1798973134000, "level": "normal", "outlook": "runsOut", "runsOutAt": 1798584334000, "urgentAt": 1798523854000 }
     ],
-    "compact": { "name": "Claude", "short": "Cl", "kind": "fiveHour", "label": "5h", "percent": 42.0, "resetsAt": 1798465834000, "level": "normal", "outlook": "runsOut", "runsOutAt": 1798464262571, "urgentAt": 1798462462571 }
+    "compact": { "name": "Claude", "short": "Cl", "kind": "sevenDay", "label": "7d", "percent": 80.0, "resetsAt": 1798886734000, "level": "warn", "outlook": "runsOut", "runsOutAt": 1798497934000, "urgentAt": 1798437454000 }
   },
   {
     "provider": "codex",
     "status": "ok",
     "installed": true,
-    "fiveHour": { "usedPercent": 75.0, "resetsAt": 1798460734000 },
+    "fiveHour": { "usedPercent": 2.0, "resetsAt": 1798471954000, "resetSeenAt": 1798453954000 },
     "sevenDay": { "usedPercent": 12.0, "resetsAt": 1798973134000 },
     "stale": true,
     "observedAt": 1798454014000,
@@ -28,12 +29,12 @@
     "troubleSeverity": "transient",
     "name": "Codex",
     "short": "Cx",
-    "headline": { "name": "Codex", "short": "Cx", "kind": "fiveHour", "label": "5h", "percent": 75.0, "resetsAt": 1798460734000, "level": "warn", "outlook": "runsOut", "runsOutAt": 1798457774000, "urgentAt": 1798455974000 },
+    "headline": { "name": "Codex", "short": "Cx", "kind": "sevenDay", "label": "7d", "percent": 12.0, "resetsAt": 1798973134000, "level": "normal", "outlook": "safe" },
     "rows": [
-      { "name": "Codex", "short": "Cx", "kind": "fiveHour", "label": "5h", "percent": 75.0, "resetsAt": 1798460734000, "level": "warn", "outlook": "runsOut", "runsOutAt": 1798457774000, "urgentAt": 1798455974000 },
+      { "name": "Codex", "short": "Cx", "kind": "fiveHour", "label": "5h", "percent": 2.0, "resetsAt": 1798471954000, "level": "normal", "outlook": "unknown", "resetSeenAt": 1798453954000 },
       { "name": "Codex", "short": "Cx", "kind": "sevenDay", "label": "7d", "percent": 12.0, "resetsAt": 1798973134000, "level": "normal", "outlook": "safe" }
     ],
-    "compact": { "name": "Codex", "short": "Cx", "kind": "fiveHour", "label": "5h", "percent": 75.0, "resetsAt": 1798460734000, "level": "warn", "outlook": "runsOut", "runsOutAt": 1798457774000, "urgentAt": 1798455974000 }
+    "compact": { "name": "Codex", "short": "Cx", "kind": "fiveHour", "label": "5h", "percent": 2.0, "resetsAt": 1798471954000, "level": "normal", "outlook": "unknown", "resetSeenAt": 1798453954000 }
   },
   {
     "provider": "antigravity",
@@ -57,7 +58,7 @@
     "short": "AG",
     "headline": { "name": "AG·Gem", "short": "AG", "kind": "sevenDay", "label": "7d", "percent": 100.0, "resetsAt": 1798886734000, "level": "blocked", "outlook": "exhausted" },
     "rows": [
-      { "name": "AG·Gem", "short": "AG", "kind": "fiveHour", "label": "5h", "percent": 90.0, "resetsAt": 1798469134000, "level": "danger", "outlook": "runsOut", "runsOutAt": 1798455134000, "urgentAt": 1798453334000 },
+      { "name": "AG·Gem", "short": "AG", "kind": "fiveHour", "label": "5h", "percent": 90.0, "resetsAt": 1798469134000, "level": "danger", "outlook": "unknown" },
       { "name": "AG·Gem", "short": "AG", "kind": "sevenDay", "label": "7d", "percent": 100.0, "resetsAt": 1798886734000, "level": "blocked", "outlook": "exhausted" }
     ],
     "compact": { "name": "AG·Gem", "short": "AG", "kind": "sevenDay", "label": "7d", "percent": 100.0, "resetsAt": 1798886734000, "level": "blocked", "outlook": "exhausted", "instead": "5h" }

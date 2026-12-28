@@ -9,6 +9,7 @@ import {
   formatFull,
   formatPercent,
   formatReset,
+  hasOutlook,
   headerCells,
   hintText,
   isUrgent,
@@ -141,10 +142,11 @@ function dataRow(row: DataRow, now: number): HTMLElement {
   const display = config?.display ?? "used";
   const format = config?.resetFormat ?? "countdown";
   const el = document.createElement("div");
-  const outlook = liveOutlook(row.outlook, row.runsOutAt, now);
   const tone = toneOf(row.level, row.resetSeenAt, now);
-  const urgent = isUrgent(row.outlook, row.runsOutAt, row.urgentAt, now);
-  el.className = `row data tone-${tone}${row.stale ? " stale" : ""}${row.cont ? " cont" : ""} outlook-${outlook}${urgent ? " urgent" : ""}`;
+  const shows = hasOutlook(row.window);
+  const urgent = shows && isUrgent(row.outlook, row.runsOutAt, row.urgentAt, now);
+  const outlook = shows ? ` outlook-${liveOutlook(row.outlook, row.runsOutAt, now)}` : "";
+  el.className = `row data tone-${tone}${row.stale ? " stale" : ""}${row.cont ? " cont" : ""}${outlook}${urgent ? " urgent" : ""}`;
   el.setAttribute("role", "row");
   const mark = cell("mark");
   if (tone !== "normal") mark.append(icon(tone));
@@ -161,7 +163,7 @@ function dataRow(row: DataRow, now: number): HTMLElement {
   bar.append(fill);
   const out = cell("out");
   if (urgent) out.append(icon("urgent"));
-  out.append(document.createTextNode(outlookCell(lang(), row.outlook, row.runsOutAt, now)));
+  if (shows) out.append(document.createTextNode(outlookCell(lang(), row.outlook, row.runsOutAt, now)));
   el.append(
     mark,
     cell("name", row.cont ? "" : row.name),
@@ -183,7 +185,7 @@ function dataRow(row: DataRow, now: number): HTMLElement {
     toneWord(lang(), tone),
     row.instead ? t("ui.instead", row.instead, row.label) : "",
     reset,
-    outlookNote(lang(), row.outlook, row.runsOutAt, row.resetsAt, now),
+    shows ? outlookNote(lang(), row.outlook, row.runsOutAt, row.resetsAt, now) : "",
     row.stale ? t("ui.updated", age) : "",
     row.stale && row.trouble ? row.trouble : "",
     row.stale ? hintText(lang(), row.hint) : "",
@@ -248,7 +250,7 @@ function render(): void {
 }
 
 function pillItem(item: PillItem): HTMLElement {
-  const el = span(`pill-item${item.tone ? ` tone-${item.tone}` : " none"}${item.stale ? " stale" : ""}`);
+  const el = span(`pill-item${item.tone ? ` tone-${item.tone}` : " none"}${item.stale ? " stale" : ""}${item.urgent ? " urgent" : ""}`);
   if (item.tone && item.tone !== "normal") el.append(icon(item.tone));
   el.append(document.createTextNode(item.text));
   if (item.urgent) el.append(icon("urgent"));

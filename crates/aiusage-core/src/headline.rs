@@ -569,7 +569,7 @@ mod tests {
     fn every_line_carries_its_outlook() {
         let mut codex = SnapshotDTO::ok(ProviderId::Codex, NOW);
         codex.five_hour = at(50.0, 3 * HOUR);
-        codex.seven_day = at(5.0, 24 * HOUR);
+        codex.seven_day = at(60.0, 120 * HOUR);
         let pace = Pace::default();
         let mut snap = codex.clone();
         decorate(&mut snap, Look::default(), &pace, NOW);
@@ -581,54 +581,69 @@ mod tests {
         assert_eq!(
             rows,
             [
-                (Outlook::RunsOut, Some(NOW + 2 * HOUR)),
-                (Outlook::Unknown, None)
+                (Outlook::Unknown, None),
+                (Outlook::RunsOut, Some(NOW + 32 * HOUR))
             ]
         );
+        let compact = snap.compact.as_ref().unwrap();
         assert_eq!(
-            snap.compact.as_ref().unwrap().runs_out_at,
-            Some(NOW + 2 * HOUR)
+            (compact.kind, compact.outlook, compact.runs_out_at),
+            (WindowKind::FiveHour, Outlook::Unknown, None)
         );
         assert_eq!(snap.headline.as_ref().unwrap().outlook, Outlook::RunsOut);
 
         let mut stale = codex.clone();
         stale.stale = true;
-        decorate(&mut stale, Look::default(), &pace, NOW + HOUR);
-        assert_eq!(stale.rows[0].outlook, Outlook::RunsOut);
-        decorate(&mut stale, Look::default(), &pace, NOW + 2 * HOUR);
+        decorate(&mut stale, Look::default(), &pace, NOW + 31 * HOUR);
+        assert_eq!(stale.rows[1].outlook, Outlook::RunsOut);
+        decorate(&mut stale, Look::default(), &pace, NOW + 32 * HOUR);
         assert_eq!(
-            (stale.rows[0].outlook, stale.rows[0].runs_out_at),
+            (stale.rows[1].outlook, stale.rows[1].runs_out_at),
             (Outlook::Unknown, None)
         );
 
         let mut fresh = codex.clone();
-        fresh.five_hour = at(50.0, 2 * HOUR);
+        fresh.seven_day = at(30.0, 96 * HOUR);
         decorate(&mut fresh, Look::default(), &pace, NOW);
-        assert_eq!(fresh.rows[0].outlook, Outlook::Safe);
+        assert_eq!(fresh.rows[1].outlook, Outlook::Safe);
         let mut history = Pace::default();
         let mut earlier = codex.clone();
-        earlier.observed_at = Some(NOW - HOUR);
+        earlier.observed_at = Some(NOW - 24 * HOUR);
         earlier.five_hour = at(10.0, 2 * HOUR);
-        assert!(history.record(&earlier, NOW - HOUR));
+        earlier.seven_day = at(10.0, 96 * HOUR);
+        assert!(history.record(&earlier, NOW - 24 * HOUR));
         assert_eq!(
             history.samples(
                 ProviderId::Codex,
                 "",
-                WindowKind::FiveHour,
-                Some(NOW + 2 * HOUR)
+                WindowKind::SevenDay,
+                Some(NOW + 96 * HOUR)
             ),
             [Sample {
-                at: NOW - HOUR,
+                at: NOW - 24 * HOUR,
                 percent: 10.0
             }]
         );
+        assert!(
+            history
+                .samples(
+                    ProviderId::Codex,
+                    "",
+                    WindowKind::FiveHour,
+                    Some(NOW + 2 * HOUR)
+                )
+                .is_empty()
+        );
         decorate(&mut fresh, Look::default(), &history, NOW);
         assert_eq!(
+            (fresh.rows[1].outlook, fresh.rows[1].runs_out_at),
+            (Outlook::RunsOut, Some(NOW + 84 * HOUR))
+        );
+        assert_eq!(
             (fresh.rows[0].outlook, fresh.rows[0].runs_out_at),
-            (Outlook::RunsOut, Some(NOW + 5 * HOUR / 4))
+            (Outlook::Unknown, None)
         );
     }
-
     #[test]
     fn decorate_fills_the_display_fields() {
         let mut snap = SnapshotDTO::failed(
@@ -647,9 +662,9 @@ mod tests {
     #[test]
     fn lines_carry_a_fresh_reset_and_the_urgent_time() {
         let mut codex = SnapshotDTO::ok(ProviderId::Codex, NOW);
-        codex.five_hour = at(50.0, 3 * HOUR);
-        codex.seven_day = at(4.0, 160 * HOUR);
-        codex.seven_day.as_mut().unwrap().reset_seen_at = Some(NOW - 5 * 60_000);
+        codex.five_hour = at(2.0, 5 * HOUR);
+        codex.five_hour.as_mut().unwrap().reset_seen_at = Some(NOW - 5 * 60_000);
+        codex.seven_day = at(60.0, 120 * HOUR);
         let rows = lines(&codex, CompactWindow::Auto).rows;
         assert_eq!(
             (
@@ -657,19 +672,27 @@ mod tests {
                 rows[0].urgent_at,
                 rows[0].reset_seen_at
             ),
-            (Some(NOW + 2 * HOUR), Some(NOW + 3 * HOUR / 2), None)
+            (None, None, Some(NOW - 5 * 60_000))
         );
         assert_eq!(
-            (rows[1].urgent_at, rows[1].reset_seen_at),
-            (None, Some(NOW - 5 * 60_000))
+            (
+                rows[1].runs_out_at,
+                rows[1].urgent_at,
+                rows[1].reset_seen_at
+            ),
+            (
+                Some(NOW + 32 * HOUR),
+                Some(NOW + 15 * HOUR + 12 * 60_000),
+                None
+            )
         );
 
         let late = headline(&codex, Look::default(), &Pace::default(), NOW + 10 * 60_000);
-        assert_eq!(late.rows[1].reset_seen_at, None);
-        codex.seven_day.as_mut().unwrap().used_percent = 80.0;
+        assert_eq!(late.rows[0].reset_seen_at, None);
+        codex.five_hour.as_mut().unwrap().used_percent = 80.0;
         let warned = lines(&codex, CompactWindow::Auto).rows;
         assert_eq!(
-            (warned[1].level, warned[1].reset_seen_at),
+            (warned[0].level, warned[0].reset_seen_at),
             (Level::Warn, None)
         );
     }
