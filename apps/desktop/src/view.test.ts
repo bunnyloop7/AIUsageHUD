@@ -18,6 +18,7 @@ import {
   text,
   themeOf,
   untilNextMinute,
+  wantsHover,
   type Headline,
   type Snapshot,
 } from "./view.ts";
@@ -194,4 +195,12 @@ test("appearance can force a theme and contrast follows either switch", () => {
   assert.deepEqual(themeOf("dark", false, false, false), { dark: true, contrast: false });
   assert.deepEqual(themeOf("auto", true, false, false), { dark: false, contrast: true });
   assert.deepEqual(themeOf("auto", false, false, true), { dark: false, contrast: true });
+});
+
+test("the toolbar opens when the pointer is already over the restored panel", () => {
+  assert.equal(wantsHover(true, null, false, false), true);
+  assert.equal(wantsHover(false, null, false, false), false);
+  assert.equal(wantsHover(true, "below", false, false), false);
+  assert.equal(wantsHover(true, null, true, false), false);
+  assert.equal(wantsHover(true, null, false, true), false);
 });

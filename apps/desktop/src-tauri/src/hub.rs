@@ -107,6 +107,10 @@ fn jitter() -> f64 {
     (bits % 2001) as f64 / 10_000.0 - 0.1
 }
 
+fn scan_due(next: i64, now: i64) -> bool {
+    now >= next || next - now > SCAN_EVERY
+}
+
 pub fn load_fixture(path: &Path) -> Vec<SnapshotDTO> {
     match std::fs::read_to_string(path)
         .map_err(|e| e.to_string())
@@ -311,7 +315,7 @@ impl Hub {
                 if inner.stopped {
                     return;
                 }
-                (now_ms() >= inner.next_scan)
+                scan_due(inner.next_scan, now_ms())
                     .then(|| (inner.providers(), inner.config.cli_paths.clone()))
             };
             if let Some((providers, paths)) = scan {
@@ -363,7 +367,7 @@ impl Hub {
             .collect();
         let mut inner = self.lock();
         let now = now_ms();
-        for (p, at) in found {
+        for (p, at) in found.into_iter().filter(|&(_, at)| at <= now) {
             inner.poller.activity(p, at);
         }
         for p in lifted {
@@ -731,6 +735,17 @@ mod tests {
         assert_eq!(hub.lock().causes.set(Cause::Lock, true), None);
         hub.set_cause(Cause::Lock, false);
         assert_eq!(hub.lock().causes, Causes::default());
+    }
+
+    #[test]
+    fn a_clock_set_back_does_not_postpone_the_scan() {
+        let next = 1_900_000_000_000;
+        assert!(!scan_due(next, next - SCAN_EVERY));
+        assert!(!scan_due(next, next - 1));
+        assert!(scan_due(next, next));
+        assert!(scan_due(next, next + 5));
+        assert!(scan_due(next, next - SCAN_EVERY - 1));
+        assert!(scan_due(next, next - 3 * 60 * 60 * 1_000));
     }
 
     #[test]

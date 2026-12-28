@@ -22,7 +22,7 @@ const MAX_SIDE: f64 = 640.0;
 #[derive(Clone, Copy)]
 struct Frame {
     size: (f64, f64),
-    anchor: Option<Anchor>,
+    home: Option<(Anchor, Rect)>,
     side: Option<Side>,
     grab: Option<(f64, f64)>,
 }
@@ -42,7 +42,7 @@ impl Shell {
             material,
             frame: Mutex::new(Frame {
                 size: (WIDTH, START_HEIGHT),
-                anchor: None,
+                home: None,
                 side: None,
                 grab: None,
             }),
@@ -154,18 +154,31 @@ fn band(side: Option<Side>, unit: f64) -> Option<(Side, u32)> {
 }
 
 fn panel_now(f: &Frame, unit: f64) -> Option<Rect> {
-    Some(placement::panel_rect(
-        f.anchor?,
+    let (anchor, work) = f.home?;
+    Some(placement::shown(
+        anchor,
         placement::size_px(f.size.0, f.size.1, unit),
+        work,
+    ))
+}
+
+fn window_of(f: &Frame, unit: f64) -> Option<Rect> {
+    panel_now(f, unit).map(|panel| placement::window_rect(panel, band(f.side, unit)))
+}
+
+fn hover_side_of(f: &Frame, unit: f64) -> Option<Side> {
+    let (_, work) = f.home?;
+    Some(placement::hover_side(
+        panel_now(f, unit)?,
+        placement::band_px(unit),
+        work,
     ))
 }
 
 fn apply(hud: &WebviewWindow, f: Frame) {
-    let unit = platform::unit(hud);
-    let Some(panel) = panel_now(&f, unit) else {
+    let Some(next) = window_of(&f, platform::unit(hud)) else {
         return;
     };
-    let next = placement::window_rect(panel, band(f.side, unit));
     if platform::window_rect(hud) != Some(next) {
         platform::set_rect(hud, next);
     }
@@ -193,8 +206,7 @@ pub fn place(app: &AppHandle) {
             return;
         }
         let s = &screens[i];
-        let size = placement::size_px(f.size.0, f.size.1, s.unit);
-        f.anchor = Some(placement::anchor_on(s, offset, size, config.top_offset));
+        f.home = Some((placement::anchor_on(s, offset, config.top_offset), s.work));
         *f
     };
     apply(&hud, frame);
@@ -352,14 +364,33 @@ pub fn reset_position(app: &AppHandle) {
 
 pub fn show(app: &AppHandle) {
     if let (Some(hud), Some(hub)) = (window(app), hub(app)) {
-        platform::show(&hud, hub.config().pinned);
         place(app);
+        platform::show(&hud, hub.config().pinned);
     }
+}
+
+fn collapse(f: &mut Frame) -> Frame {
+    f.side = None;
+    *f
+}
+
+pub fn hide(app: &AppHandle) {
+    let Some(hud) = window(app) else {
+        return;
+    };
+    platform::hide(&hud);
+    if let Some(shell) = app.try_state::<Shell>() {
+        let frame = collapse(&mut shell.frame());
+        if frame.grab.is_none() {
+            apply(&hud, frame);
+        }
+    }
+    let _ = app.emit("hidden", ());
 }
 
 pub fn toggle(app: &AppHandle) {
     match window(app) {
-        Some(hud) if platform::is_visible(&hud) => platform::hide(&hud),
+        Some(hud) if platform::is_visible(&hud) => hide(app),
         Some(_) => show(app),
         None => {}
     }
@@ -430,8 +461,8 @@ pub fn set_pill(app: AppHandle, shell: State<'_, Shell>, hub: State<'_, Arc<Hub>
 }
 
 #[tauri::command]
-pub fn hide_hud(window: WebviewWindow) {
-    platform::hide(&window);
+pub fn hide_hud(app: AppHandle) {
+    hide(&app);
 }
 
 #[tauri::command]
@@ -484,17 +515,12 @@ pub fn hover_hud(
             .zip(platform::window_rect(&window))
             .is_some_and(|((x, y), r)| r.contains(x, y));
         frame.side.filter(|_| still)
-    } else if hub.config().pill {
+    } else if hub.config().pill || !platform::is_visible(&window) {
         None
     } else if frame.side.is_some() {
         frame.side
     } else {
-        panel_now(&frame, unit).map(|panel| {
-            let screens = screens(&app);
-            screen_of(&screens, panel).map_or(Side::Below, |i| {
-                placement::hover_side(panel, placement::band_px(unit), screens[i].work)
-            })
-        })
+        hover_side_of(&frame, unit)
     };
     let mut f = shell.frame();
     if f.grab.is_none() {
@@ -555,7 +581,7 @@ pub fn drag_end(
         .side
         .map(|_| placement::hover_side(settled, placement::band_px(unit), s.work));
     let mut f = shell.frame();
-    f.anchor = Some(placement::anchor_of(settled));
+    f.home = Some((placement::anchor_of(settled), s.work));
     f.side = side;
     side
 }
@@ -581,5 +607,77 @@ mod tests {
             check_shortcut(&patch(json!({"shortcut": "Ctrl+Nope"}))).unwrap_err(),
             Rejected::from([("shortcut".to_string(), Invalid::Shortcut)])
         );
+    }
+
+    const WORK: Rect = Rect {
+        x: 0,
+        y: 0,
+        w: 1920,
+        h: 1032,
+    };
+
+    fn bottom_frame() -> (Frame, Screen) {
+        let screen = Screen {
+            key: "a".into(),
+            work: WORK,
+            unit: 1.0,
+            primary: true,
+        };
+        let dropped = Rect {
+            x: 1200,
+            y: 1032 - 116,
+            w: 224,
+            h: 116,
+        };
+        let frame = Frame {
+            size: (WIDTH, 116.0),
+            home: Some((placement::anchor_of(dropped), WORK)),
+            side: None,
+            grab: None,
+        };
+        (frame, screen)
+    }
+
+    #[test]
+    fn the_panel_follows_its_content_without_leaving_the_work_area() {
+        let (mut f, screen) = bottom_frame();
+        let first = window_of(&f, 1.0).unwrap();
+        let saved = placement::offset_of(first, &screen);
+        for height in [163.0, 116.0, 163.0] {
+            f.size.1 = height;
+            let panel = panel_now(&f, 1.0).unwrap();
+            assert_eq!(placement::clamp_into(panel, WORK), panel);
+            f.side = hover_side_of(&f, 1.0);
+            assert_eq!(f.side, Some(Side::Above));
+            let win = window_of(&f, 1.0).unwrap();
+            assert_eq!(placement::clamp_into(win, WORK), win);
+            f.side = None;
+        }
+        f.size.1 = 116.0;
+        assert_eq!(window_of(&f, 1.0), Some(first));
+        assert_eq!(f.home.map(|h| h.0), Some(placement::anchor_of(first)));
+
+        let mut restarted = Frame {
+            size: (WIDTH, START_HEIGHT),
+            home: Some((placement::anchor_on(&screen, Some(saved), 120.0), WORK)),
+            side: None,
+            grab: None,
+        };
+        assert_eq!(restarted.home, f.home);
+        restarted.size.1 = 163.0;
+        f.size.1 = 163.0;
+        assert_eq!(window_of(&restarted, 1.0), window_of(&f, 1.0));
+        assert_eq!(window_of(&restarted, 1.0).unwrap().y, 1032 - 163);
+    }
+
+    #[test]
+    fn hiding_drops_the_toolbar_band() {
+        let (mut f, _) = bottom_frame();
+        f.side = Some(Side::Below);
+        assert_eq!(window_of(&f, 1.0).map(|r| r.h), Some(140));
+        let hidden = collapse(&mut f);
+        assert_eq!(f.side, None);
+        assert_eq!(window_of(&hidden, 1.0).map(|r| r.h), Some(116));
+        assert_eq!(hover_side_of(&hidden, 1.0), Some(Side::Above));
     }
 }

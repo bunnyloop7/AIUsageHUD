@@ -261,6 +261,10 @@ export function untilNextMinute(now: number): number {
   return MINUTE - (now % MINUTE);
 }
 
+export function wantsHover(inside: boolean, band: Side | null, dragging: boolean, pill: boolean): boolean {
+  return inside && band === null && !dragging && !pill;
+}
+
 export function formatPercent(percent: number): string {
   return `${Math.round(percent)}%`;
 }

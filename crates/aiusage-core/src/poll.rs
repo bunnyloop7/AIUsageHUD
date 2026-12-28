@@ -15,6 +15,7 @@ const WAKE_DELAY: i64 = 5 * SECOND;
 const MANUAL_COOLDOWN: i64 = 10 * SECOND;
 const BACKOFF_MINUTES: [i64; 5] = [1, 2, 4, 8, 15];
 const JITTER: f64 = 0.1;
+const CLOCK_SLIP: i64 = MINUTE;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -83,6 +84,7 @@ pub struct Poller {
     tools: [Tool; 5],
     suspended: bool,
     hold_until: Option<i64>,
+    seen: Option<i64>,
 }
 
 fn earliest(a: Option<i64>, b: Option<i64>) -> Option<i64> {
@@ -101,11 +103,33 @@ impl Poller {
         &mut self.tools[provider.index()]
     }
 
+    fn tick(&mut self, now: i64) {
+        if self.seen.is_some_and(|s| s - now > CLOCK_SLIP) {
+            self.hold_until = None;
+            for t in &mut self.tools {
+                t.started = t.running.then_some(now);
+                t.retry_at = None;
+                t.last_manual = None;
+                t.activity = None;
+                t.active_since = None;
+                t.reset_at = None;
+                t.quiet.clear();
+                t.soon = if t.enabled && !t.running && t.outcome != Some(Outcome::Locked) {
+                    Some(now)
+                } else {
+                    t.soon.map(|s| s.min(now))
+                };
+            }
+        }
+        self.seen = Some(now);
+    }
+
     pub fn is_running(&self, provider: ProviderId) -> bool {
         self.tools[provider.index()].running
     }
 
     pub fn set_enabled(&mut self, provider: ProviderId, on: bool, now: i64) {
+        self.tick(now);
         let t = self.tool(provider);
         if on && !t.enabled {
             t.soon = Some(now);
@@ -130,6 +154,7 @@ impl Poller {
     }
 
     pub fn request(&mut self, provider: ProviderId, unlock: bool, now: i64) -> bool {
+        self.tick(now);
         let t = self.tool(provider);
         if !t.enabled || t.last_manual.is_some_and(|m| now - m < MANUAL_COOLDOWN) {
             return false;
@@ -145,6 +170,7 @@ impl Poller {
     }
 
     pub fn nudge(&mut self, provider: ProviderId, now: i64) {
+        self.tick(now);
         let t = self.tool(provider);
         if t.enabled {
             t.soon = earliest(t.soon, Some(now));
@@ -152,6 +178,7 @@ impl Poller {
     }
 
     pub fn lock_lifted(&mut self, provider: ProviderId, now: i64) {
+        self.tick(now);
         let t = self.tool(provider);
         if t.outcome == Some(Outcome::Locked) {
             t.soon = earliest(t.soon, Some(now));
@@ -159,6 +186,7 @@ impl Poller {
     }
 
     pub fn set_suspended(&mut self, on: bool, now: i64) {
+        self.tick(now);
         if self.suspended && !on {
             for t in self.tools.iter_mut().filter(|t| t.enabled) {
                 if t.started.is_none_or(|s| now - s > BUSY_INTERVAL) {
@@ -178,6 +206,7 @@ impl Poller {
         jitter: f64,
         now: i64,
     ) {
+        self.tick(now);
         let t = self.tool(provider);
         if let Some(started) = t.started.filter(|_| t.running) {
             if t.quiet.len() == QUIET_KEPT {
@@ -228,6 +257,7 @@ impl Poller {
     }
 
     pub fn poll(&mut self, now: i64) -> Plan {
+        self.tick(now);
         let mut plan = Plan::default();
         if self.suspended {
             return plan;
@@ -356,7 +386,10 @@ mod tests {
         p.finished(k, Outcome::Ok, None, 0.0, T0 + 10 * SECOND);
         p.activity(k, T0 + 15 * SECOND);
         assert_eq!(p.poll(T0 + 30 * SECOND).wake_at, Some(T0 + 20 * MINUTE));
-        assert_eq!(p.poll(T0 + 4 * MINUTE).wake_at, Some(T0 + 20 * MINUTE));
+        assert_eq!(
+            p.clone().poll(T0 + 4 * MINUTE).wake_at,
+            Some(T0 + 20 * MINUTE)
+        );
 
         p.activity(k, T0 + 16 * SECOND);
         assert_eq!(p.poll(T0 + 30 * SECOND).wake_at, Some(T0 + 3 * MINUTE));
@@ -483,7 +516,7 @@ mod tests {
         p.finished(ProviderId::Kiro, Outcome::Ok, None, 0.0, T0);
         p.set_suspended(true, T0 + MINUTE);
         assert!(p.request(C, false, T0 + MINUTE));
-        assert_eq!(p.poll(T0 + 2 * 60 * MINUTE), Plan::default());
+        assert_eq!(p.clone().poll(T0 + 2 * 60 * MINUTE), Plan::default());
         p.set_suspended(false, T0 + 2 * MINUTE);
         assert_eq!(
             p.poll(T0 + 2 * MINUTE).wake_at,
@@ -540,6 +573,48 @@ mod tests {
                 unlock: false
             }]
         );
+    }
+
+    #[test]
+    fn a_clock_set_back_forgets_future_times_and_queries_again() {
+        let (x, k, o, l) = (
+            ProviderId::Codex,
+            ProviderId::Kiro,
+            ProviderId::Opencode,
+            ProviderId::Antigravity,
+        );
+        let late = T0 + 5 * 60 * MINUTE;
+        let mut p = Poller::new();
+        for id in [C, x, l, k, o] {
+            p.set_enabled(id, true, late);
+        }
+        assert_eq!(started(&p.poll(late)), [C, x, l, k, o]);
+        p.finished(C, Outcome::Transient, None, 0.0, late + SECOND);
+        p.finished(x, Outcome::Ok, Some(late + MINUTE), 0.0, late + SECOND);
+        p.finished(l, Outcome::Locked, None, 0.0, late + SECOND);
+        p.finished(k, Outcome::Ok, None, 0.0, late + SECOND);
+        assert!(p.request(k, false, late + 2 * SECOND));
+        assert_eq!(started(&p.poll(late + 2 * SECOND)), [k]);
+        p.finished(k, Outcome::Ok, None, 0.0, late + 3 * SECOND);
+        p.activity(k, late + 30 * SECOND);
+        p.activity(x, late + 30 * SECOND);
+        p.set_suspended(true, late + 31 * SECOND);
+        p.set_suspended(false, late + 32 * SECOND);
+
+        assert!(p.request(k, false, T0));
+        let plan = p.poll(T0);
+        assert_eq!(started(&plan), [C, x, k]);
+        assert!(plan.start.iter().any(|s| s.provider == k && s.manual));
+        assert!(p.is_running(o));
+        assert_eq!(p.poll(T0 + SECOND), Plan::default());
+        assert!(!p.request(k, false, T0 - 30 * SECOND));
+
+        for id in [C, x, k, o] {
+            p.finished(id, Outcome::Ok, None, 0.0, T0 + 2 * SECOND);
+        }
+        assert_eq!(p.poll(T0 + 3 * SECOND).wake_at, Some(T0 + 10 * MINUTE));
+        assert_eq!(started(&p.poll(T0 + 10 * MINUTE)), [o]);
+        assert_eq!(started(&p.poll(T0 + 20 * MINUTE)), [C, x, k]);
     }
 
     #[test]

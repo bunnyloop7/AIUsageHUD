@@ -7,7 +7,7 @@ use std::time::Duration;
 use std::{env, process, thread};
 
 pub const DATA_DIR_ENV: &str = "AIUSAGEHUD_DATA_DIR";
-const APP_DIR: &str = "AIUsageHUD";
+const APP_DIR: &str = "com.aiusagehud.desktop";
 const TEMP_SUFFIX: &str = ".tmp";
 const RETRY_MS: [u64; 3] = [25, 50, 100];
 
@@ -173,10 +173,25 @@ pub(crate) mod tests {
             None => {
                 assert!(dir.ends_with(APP_DIR));
                 if cfg!(target_os = "macos") {
-                    assert!(dir.ends_with("Library/Application Support/AIUsageHUD"));
+                    assert!(dir.ends_with("Library/Application Support/com.aiusagehud.desktop"));
+                }
+                if cfg!(windows) {
+                    let local = env::var_os("LOCALAPPDATA").filter(|d| !d.is_empty());
+                    if let Some(local) = local {
+                        assert_eq!(dir, PathBuf::from(local).join("com.aiusagehud.desktop"));
+                    }
                 }
             }
         }
+    }
+
+    #[test]
+    fn data_folder_is_the_bundle_identifier_folder() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../apps/desktop/src-tauri/tauri.conf.json"
+        ))
+        .unwrap();
+        assert_eq!(conf["identifier"], APP_DIR);
     }
 
     #[cfg(windows)]

@@ -149,18 +149,16 @@ pub fn offset_of(panel: Rect, screen: &Screen) -> Offset {
     }
 }
 
-pub fn anchor_on(
-    screen: &Screen,
-    offset: Option<Offset>,
-    size: (u32, u32),
-    top_offset: f64,
-) -> Anchor {
+pub fn anchor_on(screen: &Screen, offset: Option<Offset>, top_offset: f64) -> Anchor {
     let (right, top) = offset.map_or((EDGE_MARGIN, top_offset), |o| (o.right, o.top));
-    let wanted = Anchor {
+    Anchor {
         right: coord(screen.work.right() - px(right, screen.unit)),
         top: coord(i64::from(screen.work.y) + px(top, screen.unit)),
-    };
-    anchor_of(clamp_into(panel_rect(wanted, size), screen.work))
+    }
+}
+
+pub fn shown(anchor: Anchor, size: (u32, u32), work: Rect) -> Rect {
+    clamp_into(panel_rect(anchor, size), work)
 }
 
 pub fn restore(
@@ -244,7 +242,7 @@ mod tests {
     #[test]
     fn default_position_is_right_top_with_the_configured_offset() {
         let main = screen("a", WORK, 1.0, true);
-        let a = anchor_on(&main, None, (224, 140), 120.0);
+        let a = anchor_on(&main, None, 120.0);
         assert_eq!(
             panel_rect(a, (224, 140)),
             Rect {
@@ -257,7 +255,7 @@ mod tests {
         let hi = screen("b", WORK, 1.5, true);
         let size = size_px(224.0, 140.0, 1.5);
         assert_eq!(size, (336, 210));
-        let r = panel_rect(anchor_on(&hi, None, size, 120.0), size);
+        let r = shown(anchor_on(&hi, None, 120.0), size, hi.work);
         assert_eq!((r.x, r.y), (1920 - 21 - 336, 180));
         let left = screen(
             "c",
@@ -271,7 +269,7 @@ mod tests {
             false,
         );
         let size = size_px(224.0, 140.0, 1.25);
-        let r = panel_rect(anchor_on(&left, None, size, 92.0), size);
+        let r = shown(anchor_on(&left, None, 92.0), size, left.work);
         assert_eq!((r.x, r.y), (-18 - 280, -200 + 115));
     }
 
@@ -347,7 +345,7 @@ mod tests {
         };
         let saved = offset_of(panel, &wide);
         assert_eq!((saved.right, saved.top), (656.0, 150.0));
-        assert_eq!(anchor_on(&wide, Some(saved), size, 120.0), anchor_of(panel));
+        assert_eq!(anchor_on(&wide, Some(saved), 120.0), anchor_of(panel));
 
         let shrunk = Screen {
             work: Rect {
@@ -356,7 +354,7 @@ mod tests {
             },
             ..wide.clone()
         };
-        let moved = panel_rect(anchor_on(&shrunk, Some(saved), size, 120.0), size);
+        let moved = shown(anchor_on(&shrunk, Some(saved), 120.0), size, shrunk.work);
         assert_eq!(clamp_into(moved, shrunk.work), moved);
         assert_eq!(moved.x, 1920);
         let rescaled = Screen {
@@ -369,8 +367,50 @@ mod tests {
             ..wide
         };
         let small = size_px(224.0, 140.0, 1.0);
-        let back = panel_rect(anchor_on(&rescaled, Some(saved), small, 120.0), small);
+        let back = shown(
+            anchor_on(&rescaled, Some(saved), 120.0),
+            small,
+            rescaled.work,
+        );
         assert_eq!((back.x, back.y), (1920 + 1920 - 656 - 224, 150));
+    }
+
+    #[test]
+    fn growing_content_stays_on_screen_and_shrinking_returns_home() {
+        for unit in [1.0, 1.5] {
+            let s = screen("a", WORK, unit, true);
+            let small = size_px(224.0, 116.0, unit);
+            let tall = size_px(224.0, 163.0, unit);
+            let dropped = Rect {
+                x: 1200,
+                y: 1032 - small.1 as i32,
+                w: small.0,
+                h: small.1,
+            };
+            let home = anchor_of(dropped);
+            let saved = offset_of(dropped, &s);
+            let steps: Vec<Rect> = [small, tall, small]
+                .into_iter()
+                .map(|size| shown(home, size, WORK))
+                .collect();
+            for r in &steps {
+                assert_eq!(clamp_into(*r, WORK), *r);
+            }
+            assert_eq!(steps[0], dropped);
+            assert_eq!(steps[1].y, 1032 - tall.1 as i32);
+            assert_eq!(steps[1].x, dropped.x);
+            assert_eq!(steps[2], dropped);
+            let band = band_px(unit);
+            let up = window_rect(steps[1], Some((hover_side(steps[1], band, WORK), band)));
+            assert_eq!(clamp_into(up, WORK), up);
+
+            let restarted = anchor_on(&s, Some(saved), 120.0);
+            assert_eq!(restarted, home);
+            let start = shown(restarted, size_px(224.0, 140.0, unit), WORK);
+            assert_eq!(clamp_into(start, WORK), start);
+            assert_eq!(shown(restarted, tall, WORK), steps[1]);
+            assert_eq!(shown(restarted, small, WORK), dropped);
+        }
     }
 
     #[test]

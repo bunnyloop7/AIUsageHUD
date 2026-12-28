@@ -70,9 +70,7 @@ fn main() {
             match event {
                 WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
-                    if let Some(hud) = window.app_handle().get_webview_window(hud::LABEL) {
-                        platform::hide(&hud);
-                    }
+                    hud::hide(window.app_handle());
                 }
                 WindowEvent::ScaleFactorChanged { .. } => {
                     let app = window.app_handle().clone();

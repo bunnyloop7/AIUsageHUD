@@ -13,6 +13,7 @@ import {
   shownPercent,
   text,
   untilNextMinute,
+  wantsHover,
   type Config,
   type DataRow,
   type Key,
@@ -65,6 +66,7 @@ let hud: HudState | null = null;
 let order: string[] | null = null;
 let band: Side | null = null;
 let sentSize = "";
+let resized: Promise<unknown> = Promise.resolve();
 let minuteTimer: number | undefined;
 let leaveTimer: number | undefined;
 let inside = false;
@@ -218,7 +220,7 @@ function syncSize(force = false): void {
   const key = `${width}x${height}:${band ?? ""}`;
   if ((!force && key === sentSize) || height <= 0) return;
   sentSize = key;
-  void invoke("resize_hud", { width, height });
+  resized = invoke("resize_hud", { width, height });
 }
 
 function setBand(side: Side | null): void {
@@ -274,6 +276,11 @@ function applyConfig(next: Config, nextLang: Lang): void {
     root.classList.remove("expanded");
   }
   render();
+  if (wasPill && !next.pill) {
+    void resized.then(() => {
+      if (wantsHover(inside, band, dragging, pill())) void hover(true);
+    });
+  }
 }
 
 let press: { x: number; y: number; clientX: number; clientY: number; id: number } | null = null;
@@ -330,7 +337,7 @@ function wire(): void {
   document.documentElement.addEventListener("pointerenter", () => {
     inside = true;
     window.clearTimeout(leaveTimer);
-    if (band === null && !dragging && !pill()) void hover(true);
+    if (wantsHover(inside, band, dragging, pill())) void hover(true);
   });
   document.documentElement.addEventListener("pointerleave", () => {
     inside = false;
@@ -371,6 +378,11 @@ async function start(): Promise<void> {
     render();
   });
   await listen<{ lang: Lang; config: Config }>("config", (e) => applyConfig(e.payload.config, e.payload.lang));
+  await listen("hidden", () => {
+    inside = false;
+    window.clearTimeout(leaveTimer);
+    setBand(null);
+  });
   hud = await invoke<HudState>("hud_state");
   order ??= hud.providers;
   for (const s of hud.snapshots) if (!snaps.has(s.provider)) snaps.set(s.provider, s);
