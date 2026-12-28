@@ -1,18 +1,37 @@
 import { themeOf, type Appearance, type Lang } from "./view.ts";
 
+export interface Accessibility {
+  reduceTransparency: boolean;
+  increaseContrast: boolean;
+  reduceMotion: boolean;
+}
+
 const systemDark = matchMedia("(prefers-color-scheme: dark)");
 const systemContrast = matchMedia("(prefers-contrast: more)");
 let wanted: { appearance: Appearance; highContrast: boolean } = { appearance: "auto", highContrast: false };
+let nativeA11y: Accessibility = { reduceTransparency: false, increaseContrast: false, reduceMotion: false };
 
 function paint(): void {
-  const t = themeOf(wanted.appearance, wanted.highContrast, systemDark.matches, systemContrast.matches);
+  const t = themeOf(
+    wanted.appearance,
+    wanted.highContrast,
+    systemDark.matches,
+    systemContrast.matches || nativeA11y.increaseContrast,
+  );
   const root = document.documentElement;
   root.classList.toggle("dark", t.dark);
   root.classList.toggle("contrast", t.contrast);
+  root.classList.toggle("reduce-transparency", nativeA11y.reduceTransparency);
+  root.classList.toggle("reduce-motion", nativeA11y.reduceMotion);
 }
 
 systemDark.addEventListener("change", paint);
 systemContrast.addEventListener("change", paint);
+
+export function applyAccessibility(next?: Accessibility): void {
+  if (next) nativeA11y = next;
+  paint();
+}
 
 export function applyTheme(appearance: Appearance, highContrast: boolean, platform: string, lang: Lang): void {
   wanted = { appearance, highContrast };

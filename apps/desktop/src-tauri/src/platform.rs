@@ -24,12 +24,24 @@ impl Material {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Accessibility {
+    pub reduce_transparency: bool,
+    pub increase_contrast: bool,
+    pub reduce_motion: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Signal {
     Display,
     Sleep(bool),
     Lock(bool),
     ScreenSleep(bool),
+    #[cfg(target_os = "macos")]
+    Hover(bool),
+    #[cfg(target_os = "macos")]
+    Accessibility(Accessibility),
 }
 
 pub type OnSignal = std::sync::Arc<dyn Fn(Signal) + Send + Sync>;
@@ -74,7 +86,7 @@ pub use self::mac::*;
 
 #[cfg(windows)]
 mod windows {
-    use super::{Material, OnSignal, Rect, Signal, tool_style};
+    use super::{Accessibility, Material, OnSignal, Rect, Signal, tool_style};
     use std::sync::OnceLock;
     use tauri::{AppHandle, Monitor, WebviewWindow};
     use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
@@ -130,6 +142,10 @@ mod windows {
 
     pub fn content_protection_supported() -> bool {
         build() >= CAPTURE_EXCLUSION_BUILD
+    }
+
+    pub fn accessibility() -> Accessibility {
+        Accessibility::default()
     }
 
     pub fn locale() -> String {
@@ -411,17 +427,23 @@ mod windows {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::{Material, OnSignal, Rect, Signal};
+    use super::{Accessibility, Material, OnSignal, Rect, Signal};
     use block2::RcBlock;
-    use objc2::MainThreadMarker;
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{
+        AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    };
     use objc2_app_kit::{
-        NSApplication, NSApplicationDidChangeScreenParametersNotification, NSScreen, NSWindow,
-        NSWorkspace, NSWorkspaceDidWakeNotification, NSWorkspaceScreensDidSleepNotification,
+        NSApplication, NSApplicationDidChangeScreenParametersNotification, NSEvent, NSScreen,
+        NSTrackingArea, NSTrackingAreaOptions, NSWindow, NSWindowCollectionBehavior, NSWindowLevel,
+        NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+        NSWorkspaceDidWakeNotification, NSWorkspaceScreensDidSleepNotification,
         NSWorkspaceScreensDidWakeNotification, NSWorkspaceWillSleepNotification,
     };
     use objc2_foundation::{
         NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSNotificationName,
-        NSPoint, NSRect, NSSize, NSString,
+        NSObject, NSPoint, NSRect, NSSize, NSString,
     };
     use std::ffi::{c_char, c_void};
     use std::ptr::NonNull;
@@ -457,6 +479,8 @@ mod mac {
 
     const UTF8: u32 = 0x0800_0100;
     const MAX_DISPLAYS: usize = 32;
+    const FLOATING_LEVEL: NSWindowLevel = 5;
+    const NORMAL_LEVEL: NSWindowLevel = 0;
 
     pub fn content_protection_supported() -> bool {
         true
@@ -469,6 +493,23 @@ mod mac {
             .unwrap_or_default()
     }
 
+    pub fn accessibility() -> Accessibility {
+        let workspace = NSWorkspace::sharedWorkspace();
+        Accessibility {
+            reduce_transparency: workspace.accessibilityDisplayShouldReduceTransparency(),
+            increase_contrast: workspace.accessibilityDisplayShouldIncreaseContrast(),
+            reduce_motion: workspace.accessibilityDisplayShouldReduceMotion(),
+        }
+    }
+
+    fn watch(center: &NSNotificationCenter, name: &NSNotificationName, act: impl Fn() + 'static) {
+        let block = RcBlock::new(move |_: NonNull<NSNotification>| act());
+        let token = unsafe {
+            center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
+        };
+        std::mem::forget(token);
+    }
+
     fn observe(
         center: &NSNotificationCenter,
         name: &NSNotificationName,
@@ -476,11 +517,75 @@ mod mac {
         signal: Signal,
     ) {
         let on = on.clone();
-        let block = RcBlock::new(move |_: NonNull<NSNotification>| on(signal));
-        let token = unsafe {
-            center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
+        watch(center, name, move || on(signal));
+    }
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[ivars = OnSignal]
+        struct Tracker;
+
+        impl Tracker {
+            #[unsafe(method(mouseEntered:))]
+            fn entered(&self, _event: &NSEvent) {
+                (self.ivars())(Signal::Hover(true));
+            }
+
+            #[unsafe(method(mouseExited:))]
+            fn exited(&self, _event: &NSEvent) {
+                (self.ivars())(Signal::Hover(false));
+            }
+        }
+    );
+
+    fn track(ns: &NSWindow, mtm: MainThreadMarker, on: OnSignal) {
+        let Some(view) = ns.contentView() else {
+            return;
         };
-        std::mem::forget(token);
+        let tracker: Retained<Tracker> =
+            unsafe { msg_send![super(Tracker::alloc(mtm).set_ivars(on)), init] };
+        let owner: &AnyObject = tracker.as_ref();
+        let area = unsafe {
+            NSTrackingArea::initWithRect_options_owner_userInfo(
+                NSTrackingArea::alloc(),
+                NSRect::ZERO,
+                NSTrackingAreaOptions::MouseEnteredAndExited
+                    | NSTrackingAreaOptions::ActiveAlways
+                    | NSTrackingAreaOptions::InVisibleRect,
+                Some(owner),
+                None,
+            )
+        };
+        view.addTrackingArea(&area);
+        std::mem::forget(tracker);
+    }
+
+    fn join_spaces(ns: &NSWindow) {
+        ns.setCollectionBehavior(
+            (ns.collectionBehavior() - NSWindowCollectionBehavior::MoveToActiveSpace)
+                | NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::Stationary
+                | NSWindowCollectionBehavior::FullScreenAuxiliary,
+        );
+    }
+
+    fn on_main(
+        window: &WebviewWindow,
+        act: impl FnOnce(&NSWindow, MainThreadMarker) + Send + 'static,
+    ) {
+        if let Some(mtm) = MainThreadMarker::new() {
+            if let Some(ns) = ns_window(window) {
+                act(ns, mtm);
+            }
+            return;
+        }
+        let target = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            if let (Some(mtm), Some(ns)) = (MainThreadMarker::new(), ns_window(&target)) {
+                act(ns, mtm);
+            }
+        });
     }
 
     pub fn prepare(window: &WebviewWindow, material: Material, on: OnSignal) {
@@ -493,6 +598,11 @@ mod mac {
                     .build(),
             );
         }
+        let hover = on.clone();
+        on_main(window, move |ns, mtm| {
+            join_spaces(ns);
+            track(ns, mtm, hover);
+        });
         let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
         let distributed = NSDistributedNotificationCenter::defaultCenter();
         let local = NSNotificationCenter::defaultCenter();
@@ -527,6 +637,12 @@ mod mac {
                 &on,
                 Signal::Display,
             );
+            let changed = on.clone();
+            watch(
+                &workspace,
+                NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+                move || changed(Signal::Accessibility(accessibility())),
+            );
         }
         observe(
             &distributed,
@@ -547,13 +663,14 @@ mod mac {
         (!ptr.is_null()).then(|| unsafe { &*ptr.cast::<NSWindow>() })
     }
 
+    fn level(pinned: bool) -> NSWindowLevel {
+        if pinned { FLOATING_LEVEL } else { NORMAL_LEVEL }
+    }
+
     pub fn show(window: &WebviewWindow, pinned: bool) {
-        let _ = window.set_always_on_top(pinned);
-        let target = window.clone();
-        let _ = window.run_on_main_thread(move || {
-            if let Some(ns) = ns_window(&target) {
-                ns.orderFrontRegardless();
-            }
+        on_main(window, move |ns, _| {
+            ns.setLevel(level(pinned));
+            ns.orderFrontRegardless();
         });
     }
 
@@ -566,7 +683,7 @@ mod mac {
     }
 
     pub fn set_pinned(window: &WebviewWindow, pinned: bool) {
-        let _ = window.set_always_on_top(pinned);
+        on_main(window, move |ns, _| ns.setLevel(level(pinned)));
     }
 
     pub fn set_rect(window: &WebviewWindow, r: Rect) {
@@ -660,7 +777,8 @@ mod mac {
     pub fn activate(app: &AppHandle) {
         let _ = app.run_on_main_thread(|| {
             if let Some(mtm) = MainThreadMarker::new() {
-                NSApplication::sharedApplication(mtm).activate();
+                #[allow(deprecated)]
+                NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
             }
         });
     }

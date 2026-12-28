@@ -1,7 +1,7 @@
 use crate::hub::{Hub, SaveIssue};
 use crate::hud::{self, Shell};
 use crate::i18n::{self, Lang};
-use crate::platform;
+use crate::platform::{self, Accessibility};
 use aiusage_core::config::Rejected;
 use aiusage_core::headline::tool_name;
 use aiusage_core::{HudConfig, ProviderId, SnapshotDTO};
@@ -36,6 +36,7 @@ pub struct SettingsState {
     shortcut_error: Option<String>,
     protection_supported: bool,
     data_dir: Option<String>,
+    accessibility: Accessibility,
 }
 
 pub fn open(app: &AppHandle) {
@@ -100,6 +101,7 @@ pub fn settings_state(
         shortcut_error: shell.shortcut_error(),
         protection_supported: platform::content_protection_supported(),
         data_dir: hub.data_dir().map(|d| d.display().to_string()),
+        accessibility: platform::accessibility(),
         config,
     }
 }

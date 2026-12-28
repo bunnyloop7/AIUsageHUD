@@ -99,3 +99,13 @@
     --surface: var(--surface-solid);
   }
 }
+
+:root.reduce-transparency,
+:root.dark.reduce-transparency {
+  --surface: var(--surface-solid);
+}
+
+:root.reduce-motion {
+  --motion: 0ms;
+  --motion-fill: 0ms;
+}

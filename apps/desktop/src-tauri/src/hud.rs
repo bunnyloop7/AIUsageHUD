@@ -1,7 +1,7 @@
 use crate::hub::{Cause, Change, Hub};
 use crate::i18n::Lang;
 use crate::placement::{self, Anchor, Rect, Screen, Side};
-use crate::platform::{self, Material, Signal};
+use crate::platform::{self, Accessibility, Material, Signal};
 use crate::settings;
 use crate::tray::Tray;
 use aiusage_core::config::{Invalid, Language, Rejected};
@@ -92,6 +92,7 @@ pub struct HudState {
     providers: Vec<ProviderId>,
     snapshots: Vec<SnapshotDTO>,
     config: HudConfig,
+    accessibility: Accessibility,
 }
 
 #[derive(Clone, Serialize)]
@@ -221,7 +222,7 @@ pub fn place(app: &AppHandle) {
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let material = app.state::<Shell>().material;
     let protect = hub(app).is_some_and(|h| h.config().content_protection);
-    let hud = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::default())
+    let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::default())
         .title("AIUsageHUD")
         .inner_size(WIDTH, START_HEIGHT)
         .decorations(false)
@@ -234,8 +235,10 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .skip_taskbar(true)
         .focusable(false)
         .focused(false)
-        .visible(false)
-        .build()?;
+        .visible(false);
+    #[cfg(target_os = "macos")]
+    let builder = builder.accept_first_mouse(true);
+    let hud = builder.build()?;
     if protect {
         let _ = hud.set_content_protected(true);
     }
@@ -255,6 +258,16 @@ fn signal(app: &AppHandle, s: Signal) {
         Signal::Sleep(on) => (Cause::Sleep, on),
         Signal::Lock(on) => (Cause::Lock, on),
         Signal::ScreenSleep(on) => (Cause::Display, on),
+        #[cfg(target_os = "macos")]
+        Signal::Hover(inside) => {
+            let _ = app.emit_to(LABEL, "native-hover", inside);
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        Signal::Accessibility(a) => {
+            let _ = app.emit("accessibility", a);
+            return;
+        }
     };
     if let Some(hub) = hub(app) {
         hub.set_cause(cause.0, cause.1);
@@ -442,6 +455,7 @@ pub fn hud_state(shell: State<'_, Shell>, hub: State<'_, Arc<Hub>>) -> HudState 
         providers: hub.providers(),
         snapshots: hub.snapshots(),
         config,
+        accessibility: platform::accessibility(),
     }
 }
 

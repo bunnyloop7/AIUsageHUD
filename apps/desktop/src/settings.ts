@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { issueText, invalidText, missingWindows, moved, shortcutFrom, statusOf, toggled, type Issue } from "./settings-model.ts";
-import { applyTheme } from "./theme.ts";
+import { applyAccessibility, applyTheme, type Accessibility } from "./theme.ts";
 import { text, untilNextMinute, type CompactWindow, type Config, type Key, type Lang, type Snapshot } from "./view.ts";
 
 interface Tool {
@@ -21,6 +21,7 @@ interface SettingsState {
   shortcutError: string | null;
   protectionSupported: boolean;
   dataDir: string | null;
+  accessibility?: Accessibility;
 }
 
 type Choice = [string, Key];
@@ -473,7 +474,9 @@ async function start(): Promise<void> {
   });
   await listen("lineup", () => void reload());
   await listen("config", () => void reload());
+  await listen<Accessibility>("accessibility", (e) => applyAccessibility(e.payload));
   await reload();
+  applyAccessibility(state?.accessibility);
   scheduleMinute();
 }
 

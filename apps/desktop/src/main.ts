@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { applyTheme } from "./theme.ts";
+import { applyAccessibility, applyTheme, type Accessibility } from "./theme.ts";
 import {
   buildRows,
   fitPill,
@@ -42,6 +42,7 @@ interface HudState {
   providers: string[];
   snapshots: Snapshot[];
   config: Config;
+  accessibility?: Accessibility;
 }
 
 const HUD_WIDTH = 264;
@@ -200,7 +201,7 @@ function showFill(fill: HTMLElement, key: string, shown: number): void {
   const before = fills.get(key);
   fills.set(key, shown);
   fill.style.setProperty("--fill", `${shown}%`);
-  if (before === undefined || before === shown || reduceMotion.matches) return;
+  if (before === undefined || before === shown || reduceMotion.matches || document.documentElement.classList.contains("reduce-motion")) return;
   fill.animate([{ width: `${before}%` }, { width: `${shown}%` }], { duration: FILL_MOTION, easing: "ease-out" });
 }
 
@@ -422,20 +423,28 @@ function onPointerUp(e: PointerEvent): void {
     .then((side) => setBand(side));
 }
 
+function onHoverEnter(): void {
+  inside = true;
+  window.clearTimeout(leaveTimer);
+  if (wantsHover(inside, band, dragging, pill())) void hover(true);
+}
+
+function onHoverLeave(): void {
+  inside = false;
+  window.clearTimeout(leaveTimer);
+  leaveTimer = window.setTimeout(() => void hover(false), LEAVE_DELAY);
+}
+
 function wire(): void {
   root.addEventListener("pointerdown", onPointerDown);
   root.addEventListener("pointermove", onPointerMove);
   root.addEventListener("pointerup", onPointerUp);
   root.addEventListener("pointercancel", onPointerUp);
   document.documentElement.addEventListener("pointerenter", () => {
-    inside = true;
-    window.clearTimeout(leaveTimer);
-    if (wantsHover(inside, band, dragging, pill())) void hover(true);
+    if (hud?.platform !== "macos") onHoverEnter();
   });
   document.documentElement.addEventListener("pointerleave", () => {
-    inside = false;
-    window.clearTimeout(leaveTimer);
-    leaveTimer = window.setTimeout(() => void hover(false), LEAVE_DELAY);
+    if (hud?.platform !== "macos") onHoverLeave();
   });
   root.addEventListener(
     "click",
@@ -471,6 +480,8 @@ async function start(): Promise<void> {
     render();
   });
   await listen<{ lang: Lang; config: Config }>("config", (e) => applyConfig(e.payload.config, e.payload.lang));
+  await listen<Accessibility>("accessibility", (e) => applyAccessibility(e.payload));
+  await listen<boolean>("native-hover", (e) => (e.payload ? onHoverEnter() : onHoverLeave()));
   await listen("hidden", () => {
     inside = false;
     window.clearTimeout(leaveTimer);
@@ -480,6 +491,7 @@ async function start(): Promise<void> {
   order ??= hud.providers;
   for (const s of hud.snapshots) if (!snaps.has(s.provider)) snaps.set(s.provider, s);
   document.documentElement.classList.add(`material-${hud.material}`);
+  applyAccessibility(hud.accessibility);
   applyConfig(hud.config, hud.lang);
   scheduleMinute();
 }
