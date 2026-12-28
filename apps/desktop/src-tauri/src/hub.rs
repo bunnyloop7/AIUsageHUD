@@ -1,5 +1,5 @@
 use aiusage_core::cache::CACHE_FILE;
-use aiusage_core::config::ConfigState;
+use aiusage_core::config::{ConfigState, Rejected};
 use aiusage_core::locks::LOCKS_FILE;
 use aiusage_core::poll::SCAN_EVERY;
 use aiusage_core::{
@@ -7,6 +7,8 @@ use aiusage_core::{
     UsageWindow, activity, decorate, discover, load_config, merge_snapshot, persist_locks, query,
     save_config,
 };
+use serde::Serialize;
+use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -30,9 +32,49 @@ pub struct Hub {
     publish: Publish,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SaveIssue {
+    Newer { version: u64 },
+    Unreadable,
+    Session,
+    Failed { message: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    Sleep,
+    Lock,
+    Display,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Causes(u8);
+
+impl Causes {
+    pub fn set(&mut self, cause: Cause, on: bool) -> Option<bool> {
+        let was = self.0 != 0;
+        let bit = 1 << cause as u8;
+        if on {
+            self.0 |= bit;
+        } else {
+            self.0 &= !bit;
+        }
+        let now = self.0 != 0;
+        (was != now).then_some(now)
+    }
+}
+
+#[derive(Debug)]
+pub struct Change {
+    pub before: HudConfig,
+    pub after: HudConfig,
+}
+
 struct Inner {
     config: HudConfig,
-    writable: bool,
+    issue: Option<SaveIssue>,
+    causes: Causes,
     poller: Poller,
     snapshots: BTreeMap<ProviderId, SnapshotDTO>,
     cache: Cache,
@@ -107,7 +149,7 @@ impl Hub {
         let now = now_ms();
         let store = store.filter(|_| fixture.is_none());
         let mut config = HudConfig::default();
-        let mut writable = false;
+        let mut issue = Some(SaveIssue::Session);
         let mut cache = Cache::default();
         if let Some(list) = &fixture {
             for p in &mut config.providers {
@@ -117,24 +159,26 @@ impl Hub {
         } else if let Some(store) = &store {
             store.clean_temp();
             let loaded = load_config(store, now);
-            match &loaded.state {
+            issue = match &loaded.state {
                 ConfigState::Recovered(aside) => {
                     eprintln!(
                         "settings were unreadable and were moved to {}",
                         aside.display()
                     );
+                    None
                 }
                 ConfigState::Newer(v) => {
                     eprintln!(
                         "settings were written by a newer version ({v}); changes will not be saved"
                     );
+                    Some(SaveIssue::Newer { version: *v })
                 }
                 ConfigState::Unreadable => {
-                    eprintln!("settings could not be read; changes will not be saved")
+                    eprintln!("settings could not be read; changes will not be saved");
+                    Some(SaveIssue::Unreadable)
                 }
-                ConfigState::Fresh | ConfigState::Loaded => {}
-            }
-            writable = loaded.writable();
+                ConfigState::Fresh | ConfigState::Loaded => None,
+            };
             config = loaded.config;
             cache = Cache::load(store);
             persist_locks(store.path(LOCKS_FILE));
@@ -151,7 +195,8 @@ impl Hub {
         Hub {
             inner: Mutex::new(Inner {
                 config,
-                writable,
+                issue,
+                causes: Causes::default(),
                 poller: Poller::new(),
                 snapshots,
                 cache,
@@ -190,8 +235,16 @@ impl Hub {
         self.lock().config.clone()
     }
 
-    pub fn saves_config(&self) -> bool {
-        self.lock().writable
+    pub fn snapshot(&self, provider: ProviderId) -> Option<SnapshotDTO> {
+        self.lock().snapshots.get(&provider).cloned()
+    }
+
+    pub fn issue(&self) -> Option<SaveIssue> {
+        self.lock().issue.clone()
+    }
+
+    pub fn data_dir(&self) -> Option<std::path::PathBuf> {
+        self.store.as_ref().map(|s| s.dir().to_path_buf())
     }
 
     pub fn start(self: &Arc<Self>) {
@@ -222,10 +275,8 @@ impl Hub {
             .collect();
         let mut inner = self.lock();
         let now = now_ms();
-        if inner.config.reconcile(&installed)
-            && let Err(e) = self.save(&inner)
-        {
-            eprintln!("detected tools were not saved: {e}");
+        if inner.config.reconcile(&installed) {
+            self.save(&mut inner);
         }
         for p in inner.providers() {
             inner.poller.set_enabled(p, true, now);
@@ -235,11 +286,22 @@ impl Hub {
         (self.publish)(None, &providers, &all);
     }
 
-    fn save(&self, inner: &Inner) -> Result<(), String> {
-        let Some(store) = self.store.as_ref().filter(|_| inner.writable) else {
-            return Err("settings are not saved in this session".into());
+    fn save(&self, inner: &mut Inner) {
+        if !matches!(inner.issue, None | Some(SaveIssue::Failed { .. })) {
+            return;
+        }
+        let Some(store) = &self.store else {
+            return;
         };
-        save_config(store, &inner.config).map_err(|e| e.to_string())
+        inner.issue = match save_config(store, &inner.config) {
+            Ok(()) => None,
+            Err(e) => {
+                eprintln!("settings could not be saved: {e}");
+                Some(SaveIssue::Failed {
+                    message: e.to_string(),
+                })
+            }
+        };
     }
 
     fn run(self: &Arc<Self>) {
@@ -371,35 +433,47 @@ impl Hub {
         self.poke(inner);
     }
 
-    pub fn set_suspended(&self, suspended: bool) {
+    pub fn set_cause(&self, cause: Cause, on: bool) {
         let mut inner = self.lock();
-        inner.poller.set_suspended(suspended, now_ms());
-        self.poke(inner);
+        if let Some(suspended) = inner.causes.set(cause, on) {
+            inner.poller.set_suspended(suspended, now_ms());
+            self.poke(inner);
+        }
     }
 
-    pub fn update_config(&self, config: HudConfig) -> Result<(), String> {
+    pub fn patch(&self, patch: &Map<String, Value>) -> Result<Change, Rejected> {
         let mut inner = self.lock();
+        let next = inner.config.patched(patch)?;
         let now = now_ms();
-        let mut next = config.validated();
-        next.adopt_edit(&inner.config);
+        let live = self.fixture.is_none();
         for p in ProviderId::ALL {
             let on = next.is_enabled(p);
             if on != inner.config.is_enabled(p) {
-                inner
-                    .poller
-                    .set_enabled(p, on && self.fixture.is_none(), now);
+                inner.poller.set_enabled(p, on && live, now);
+            } else if on && live && next.cli_paths.get(&p) != inner.config.cli_paths.get(&p) {
+                inner.poller.nudge(p, now);
             }
         }
         let th = next.thresholds();
-        inner.config = next;
+        let before = std::mem::replace(&mut inner.config, next);
         for snap in inner.snapshots.values_mut() {
             decorate(snap, th);
         }
-        let saved = self.save(&inner);
+        self.save(&mut inner);
+        let after = inner.config.clone();
         let (providers, all) = (inner.providers(), inner.ordered());
         self.poke(inner);
         (self.publish)(None, &providers, &all);
-        saved
+        Ok(Change { before, after })
+    }
+
+    pub fn remember(&self, edit: impl FnOnce(&mut HudConfig)) {
+        let mut inner = self.lock();
+        let before = inner.config.clone();
+        edit(&mut inner.config);
+        if inner.config != before {
+            self.save(&mut inner);
+        }
     }
 
     pub fn shutdown(&self) {
@@ -440,6 +514,7 @@ mod tests {
     use super::*;
     use aiusage_core::config::CONFIG_FILE;
     use aiusage_core::{Headline, Slot, Status, Thresholds};
+    use serde_json::json;
 
     fn fixture() -> Vec<SnapshotDTO> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -456,6 +531,10 @@ mod tests {
     }
 
     fn quiet(_: Option<&SnapshotDTO>, _: &[ProviderId], _: &[SnapshotDTO]) {}
+
+    fn patch(v: Value) -> Map<String, Value> {
+        v.as_object().cloned().unwrap()
+    }
 
     #[test]
     fn hud_fixture_covers_every_state() {
@@ -570,28 +649,88 @@ mod tests {
             (80.0, aiusage_core::Level::Warn)
         );
 
-        let mut edit = hub.config();
-        edit.warn_at = 85.0;
-        edit.providers
-            .iter_mut()
-            .find(|p| p.id == ProviderId::Kiro)
-            .unwrap()
-            .enabled = true;
-        hub.update_config(edit).unwrap();
+        hub.patch(&patch(json!({
+            "warnAt": 85,
+            "providers": [{"id": "codex", "enabled": true}, {"id": "kiro", "enabled": true}]
+        })))
+        .unwrap();
         assert_eq!(hub.providers(), [ProviderId::Codex, ProviderId::Kiro]);
         assert_eq!(
             hub.snapshots()[0].headline.as_ref().unwrap().level,
             aiusage_core::Level::Normal
         );
+        hub.remember(|c| c.pill = true);
         hub.retry(ProviderId::Kiro);
-        hub.set_suspended(true);
-        hub.set_suspended(false);
         hub.refresh();
 
         let again = Hub::new(None, Some(store.clone()), quiet);
         assert_eq!(again.config().warn_at, 85.0);
-        assert!(again.saves_config());
+        assert!(again.config().pill);
+
+        assert_eq!(again.issue(), None);
         let _ = std::fs::remove_dir_all(store.dir());
+    }
+
+    #[test]
+    fn settings_apply_at_once_and_bad_values_change_nothing() {
+        let store = scratch("apply");
+        let seen = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&seen);
+        let hub = Hub::new(None, Some(store.clone()), move |s, _, _| {
+            if s.is_none() {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let change = hub
+            .patch(&patch(json!({"layout": "dual2Line", "pinned": false})))
+            .unwrap();
+        assert!(change.before.pinned && !change.after.pinned);
+        assert_eq!(seen.load(Ordering::SeqCst), 1);
+        let saved = load_config(&store, 0).config;
+        assert_eq!(saved.layout, aiusage_core::config::Layout::Dual2Line);
+        assert!(!saved.pinned);
+
+        let errors = hub
+            .patch(&patch(
+                json!({"warnAt": 99, "display": "remaining", "positions": {}}),
+            ))
+            .unwrap_err();
+        assert_eq!(errors.len(), 2);
+        assert_eq!(hub.config(), saved);
+        assert_eq!(load_config(&store, 0).config, saved);
+        assert_eq!(seen.load(Ordering::SeqCst), 1);
+
+        std::fs::remove_dir_all(store.dir()).unwrap();
+        std::fs::write(store.dir(), b"not a folder").unwrap();
+        hub.patch(&patch(json!({"highContrast": true}))).unwrap();
+        assert!(hub.config().high_contrast);
+        assert!(matches!(hub.issue(), Some(SaveIssue::Failed { .. })));
+        std::fs::remove_file(store.dir()).unwrap();
+        hub.patch(&patch(json!({"highContrast": false}))).unwrap();
+        assert_eq!(hub.issue(), None);
+        let _ = std::fs::remove_dir_all(store.dir());
+    }
+
+    #[test]
+    fn polling_resumes_only_when_every_cause_clears() {
+        let mut causes = Causes::default();
+        assert_eq!(causes.set(Cause::Lock, true), Some(true));
+        assert_eq!(causes.set(Cause::Sleep, true), None);
+        assert_eq!(causes.set(Cause::Lock, false), None);
+        assert_eq!(causes.set(Cause::Lock, false), None);
+        assert_eq!(causes.set(Cause::Display, true), None);
+        assert_eq!(causes.set(Cause::Sleep, false), None);
+        assert_eq!(causes.set(Cause::Display, false), Some(false));
+        assert_eq!(causes.set(Cause::Sleep, false), None);
+        assert_eq!(causes, Causes::default());
+
+        let hub = Hub::new(None, None, quiet);
+        hub.set_cause(Cause::Sleep, true);
+        hub.set_cause(Cause::Lock, true);
+        hub.set_cause(Cause::Sleep, false);
+        assert_eq!(hub.lock().causes.set(Cause::Lock, true), None);
+        hub.set_cause(Cause::Lock, false);
+        assert_eq!(hub.lock().causes, Causes::default());
     }
 
     #[test]
@@ -600,9 +739,11 @@ mod tests {
         let text = r#"{"version": 9, "warnAt": 60}"#;
         store.write(CONFIG_FILE, text.as_bytes()).unwrap();
         let hub = Hub::new(None, Some(store.clone()), quiet);
-        assert!(!hub.saves_config());
+
+        assert_eq!(hub.issue(), Some(SaveIssue::Newer { version: 9 }));
         assert_eq!(hub.config().warn_at, 60.0);
-        assert!(hub.update_config(HudConfig::default()).is_err());
+        hub.patch(&patch(json!({"warnAt": 70}))).unwrap();
+        hub.remember(|c| c.last_monitor = Some("m".into()));
         assert_eq!(store.read(CONFIG_FILE).unwrap().as_deref(), Some(text));
         let _ = std::fs::remove_dir_all(store.dir());
     }
@@ -613,9 +754,8 @@ mod tests {
         let hub = Hub::new(Some(fixture()), Some(store.clone()), quiet);
         hub.refresh();
         assert_eq!(hub.snapshots().len(), 5);
-        let mut edit = hub.config();
-        edit.warn_at = 50.0;
-        assert!(hub.update_config(edit).is_err());
+        hub.patch(&patch(json!({"warnAt": 50}))).unwrap();
+        assert_eq!(hub.issue(), Some(SaveIssue::Session));
         hub.shutdown();
         assert!(!store.dir().exists());
     }

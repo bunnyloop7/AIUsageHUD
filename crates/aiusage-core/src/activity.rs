@@ -5,8 +5,8 @@ use std::fs;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-const FILE_CAP: usize = 256;
-const DIR_CAP: usize = 4;
+const FILE_CAP: usize = 4096;
+const DIR_CAP: usize = 16;
 
 #[derive(Clone, Copy)]
 enum Files {
@@ -32,7 +32,7 @@ pub fn latest_in(provider: ProviderId, home: &Path) -> Option<i64> {
             .take(DIR_CAP)
             .filter_map(|e| newest(&e.path().join("conversations"), 1, Files::Any))
             .max(),
-        ProviderId::Kiro => newest(&home.join(".kiro").join("sessions"), 1, Files::Any),
+        ProviderId::Kiro => newest(&home.join(".kiro").join("sessions"), 2, Files::Any),
         ProviderId::Opencode => None,
     }
 }
@@ -148,7 +148,32 @@ mod tests {
         );
         touch(home.join(".kiro").join("sessions").join("s2.json"), 2_000);
         assert_eq!(latest_in(ProviderId::Kiro, &home), Some(3_000));
+        touch(
+            home.join(".kiro")
+                .join("sessions")
+                .join("workspace")
+                .join("sess_1")
+                .join("messages.jsonl"),
+            8_000,
+        );
+        assert_eq!(latest_in(ProviderId::Kiro, &home), Some(8_000));
         assert_eq!(latest_in(ProviderId::Opencode, &home), None);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_newest_file_is_found_among_many() {
+        let home = std::env::temp_dir().join(format!(
+            "aiusage-activity-many-{}-{}",
+            std::process::id(),
+            jiff::Timestamp::now().as_nanosecond()
+        ));
+        let cli = home.join(".kiro").join("sessions").join("cli");
+        for i in 0..300u64 {
+            touch(cli.join(format!("a{i:03}.json")), 1_000 + i);
+        }
+        touch(cli.join("zzz.json"), 50_000);
+        assert_eq!(latest_in(ProviderId::Kiro, &home), Some(50_000));
         let _ = fs::remove_dir_all(&home);
     }
 }

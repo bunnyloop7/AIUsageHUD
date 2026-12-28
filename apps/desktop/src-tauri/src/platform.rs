@@ -1,57 +1,117 @@
 use crate::placement::Rect;
+use tauri::{Monitor, WebviewWindow};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Material {
     Frosted,
+    #[cfg(target_os = "macos")]
     Native,
 }
 
 impl Material {
+    #[cfg(target_os = "macos")]
     pub fn requested() -> Material {
         match std::env::var("AIUSAGEHUD_MATERIAL") {
-            Ok(v) if v.trim().eq_ignore_ascii_case("native") && native_supported() => {
-                Material::Native
-            }
+            Ok(v) if v.trim().eq_ignore_ascii_case("native") => Material::Native,
             _ => Material::Frosted,
         }
     }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn requested() -> Material {
+        Material::Frosted
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Signal {
+    Display,
+    Sleep(bool),
+    Lock(bool),
+    ScreenSleep(bool),
+}
+
+pub type OnSignal = std::sync::Arc<dyn Fn(Signal) + Send + Sync>;
+
+pub fn monitor_rect(m: &Monitor) -> Rect {
+    let r = m.work_area();
+    let unit = screen_scale(m);
+    let s = m.scale_factor() / unit;
+    Rect {
+        x: (f64::from(r.position.x) / s).round() as i32,
+        y: (f64::from(r.position.y) / s).round() as i32,
+        w: (f64::from(r.size.width) / s).round() as u32,
+        h: (f64::from(r.size.height) / s).round() as u32,
+    }
+}
+
+pub fn window_rect(window: &WebviewWindow) -> Option<Rect> {
+    let pos = window.outer_position().ok()?;
+    let size = window.outer_size().ok()?;
+    let s = window.scale_factor().ok().filter(|s| *s > 0.0)? / unit(window);
+    Some(Rect {
+        x: (f64::from(pos.x) / s).round() as i32,
+        y: (f64::from(pos.y) / s).round() as i32,
+        w: (f64::from(size.width) / s).round() as u32,
+        h: (f64::from(size.height) / s).round() as u32,
+    })
+}
+
+#[cfg(any(windows, test))]
+pub fn tool_style(ex: u32) -> u32 {
+    const APPWINDOW: u32 = 0x0004_0000;
+    const TOOLWINDOW: u32 = 0x0000_0080;
+    const NOACTIVATE: u32 = 0x0800_0000;
+    (ex & !APPWINDOW) | TOOLWINDOW | NOACTIVATE
 }
 
 #[cfg(windows)]
 pub use self::windows::*;
 
-#[cfg(not(windows))]
-pub use self::other::*;
+#[cfg(target_os = "macos")]
+pub use self::mac::*;
 
 #[cfg(windows)]
 mod windows {
-    use super::{Material, Rect};
+    use super::{Material, OnSignal, Rect, Signal, tool_style};
     use std::sync::OnceLock;
-    use tauri::WebviewWindow;
-    use tauri::window::{Effect, EffectsBuilder};
+    use tauri::{AppHandle, Monitor, WebviewWindow};
     use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
+    use windows_sys::Win32::Devices::Display::{
+        DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+        DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME,
+        DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS,
+        QueryDisplayConfig,
+    };
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
     use windows_sys::Win32::Graphics::Dwm::{
-        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND, DwmSetWindowAttribute,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
+    };
+    use windows_sys::Win32::System::Power::{
+        POWERBROADCAST_SETTING, RegisterPowerSettingNotification,
+    };
+    use windows_sys::Win32::System::RemoteDesktop::{
+        NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification,
     };
     use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+    use windows_sys::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsWindowVisible,
-        MA_NOACTIVATE, SPI_SETWORKAREA, SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW,
-        SetWindowPos, ShowWindow, WM_DISPLAYCHANGE, WM_MOUSEACTIVATE, WM_SETTINGCHANGE,
-        WS_EX_NOACTIVATE,
+        DEVICE_NOTIFY_WINDOW_HANDLE, GWL_EXSTYLE, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOP,
+        HWND_TOPMOST, IsWindowVisible, MA_NOACTIVATE, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
+        PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE, SPI_SETWORKAREA, STYLESTRUCT, SW_HIDE,
+        SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_DISPLAYCHANGE,
+        WM_MOUSEACTIVATE, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_STYLECHANGING,
+        WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
     };
 
-    const NATIVE_BUILD: u32 = 22621;
     const CAPTURE_EXCLUSION_BUILD: u32 = 19041;
     const LANG_KOREAN: u16 = 0x12;
     const SUBCLASS_ID: usize = 0x4855_4400;
-
-    type Notify = Box<dyn Fn() + Send + Sync>;
 
     fn build() -> u32 {
         static BUILD: OnceLock<u32> = OnceLock::new();
@@ -66,10 +126,6 @@ mod windows {
                 0
             }
         })
-    }
-
-    pub fn native_supported() -> bool {
-        build() >= NATIVE_BUILD
     }
 
     pub fn content_protection_supported() -> bool {
@@ -90,6 +146,33 @@ mod windows {
         window.hwnd().ok().map(|h| h.0 as HWND)
     }
 
+    fn display_power(lparam: LPARAM) -> Option<Signal> {
+        if lparam == 0 {
+            return None;
+        }
+        let setting = unsafe { &*(lparam as *const POWERBROADCAST_SETTING) };
+        let g = setting.PowerSetting;
+        let want = GUID_CONSOLE_DISPLAY_STATE;
+        let same = (g.data1, g.data2, g.data3, g.data4)
+            == (want.data1, want.data2, want.data3, want.data4);
+        (same && setting.DataLength >= 1).then(|| Signal::ScreenSleep(setting.Data[0] == 0))
+    }
+
+    fn signal_of(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Signal> {
+        match (msg, wparam as u32) {
+            (WM_POWERBROADCAST, PBT_POWERSETTINGCHANGE) => display_power(lparam),
+            (WM_DISPLAYCHANGE, _) => Some(Signal::Display),
+            (WM_SETTINGCHANGE, SPI_SETWORKAREA) => Some(Signal::Display),
+            (WM_POWERBROADCAST, PBT_APMSUSPEND) => Some(Signal::Sleep(true)),
+            (WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND) => {
+                Some(Signal::Sleep(false))
+            }
+            (WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK) => Some(Signal::Lock(true)),
+            (WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK) => Some(Signal::Lock(false)),
+            _ => None,
+        }
+    }
+
     unsafe extern "system" fn subclass(
         hwnd: HWND,
         msg: u32,
@@ -101,28 +184,24 @@ mod windows {
         if msg == WM_MOUSEACTIVATE {
             return MA_NOACTIVATE as LRESULT;
         }
-        if (msg == WM_DISPLAYCHANGE
-            || (msg == WM_SETTINGCHANGE && wparam == SPI_SETWORKAREA as usize))
+        if msg == WM_STYLECHANGING && wparam as i32 == GWL_EXSTYLE && lparam != 0 {
+            let style = unsafe { &mut *(lparam as *mut STYLESTRUCT) };
+            style.styleNew = tool_style(style.styleNew);
+        }
+        if let Some(signal) = signal_of(msg, wparam, lparam)
             && data != 0
         {
-            let notify = unsafe { &*(data as *const Notify) };
-            notify();
+            let on = unsafe { &*(data as *const OnSignal) };
+            on(signal);
         }
         unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
     }
 
-    pub fn prepare(
-        window: &WebviewWindow,
-        material: Material,
-        on_display_change: impl Fn() + Send + Sync + 'static,
-    ) {
-        let Some(hwnd) = handle(window) else {
-            return;
-        };
+    fn enforce_style(hwnd: HWND) {
         unsafe {
-            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            if ex & WS_EX_NOACTIVATE as isize == 0 {
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE as isize);
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            if tool_style(ex) != ex {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, tool_style(ex) as isize);
                 SetWindowPos(
                     hwnd,
                     std::ptr::null_mut(),
@@ -133,13 +212,23 @@ mod windows {
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
                 );
             }
-            let notify: Notify = Box::new(on_display_change);
-            let data = Box::into_raw(Box::new(notify)) as usize;
+        }
+    }
+
+    pub fn prepare(window: &WebviewWindow, _material: Material, on: OnSignal) {
+        let Some(hwnd) = handle(window) else {
+            return;
+        };
+        let data = Box::into_raw(Box::new(on)) as usize;
+        unsafe {
             SetWindowSubclass(hwnd, Some(subclass), SUBCLASS_ID, data);
-            let corner = match material {
-                Material::Frosted => DWMWCP_DONOTROUND,
-                Material::Native => DWMWCP_ROUND,
-            };
+            WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
+            RegisterPowerSettingNotification(
+                hwnd,
+                &GUID_CONSOLE_DISPLAY_STATE,
+                DEVICE_NOTIFY_WINDOW_HANDLE,
+            );
+            let corner = DWMWCP_DONOTROUND;
             DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_WINDOW_CORNER_PREFERENCE as u32,
@@ -147,15 +236,14 @@ mod windows {
                 size_of_val(&corner) as u32,
             );
         }
-        if material == Material::Native {
-            let _ = window.set_effects(EffectsBuilder::new().effect(Effect::Acrylic).build());
-        }
+        enforce_style(hwnd);
     }
 
     pub fn show(window: &WebviewWindow, pinned: bool) {
         let Some(hwnd) = handle(window) else {
             return;
         };
+        enforce_style(hwnd);
         unsafe {
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             SetWindowPos(
@@ -182,6 +270,7 @@ mod windows {
 
     pub fn set_pinned(window: &WebviewWindow, pinned: bool) {
         if let Some(hwnd) = handle(window) {
+            enforce_style(hwnd);
             unsafe {
                 SetWindowPos(
                     hwnd,
@@ -227,23 +316,152 @@ mod windows {
             }
         }
     }
+
+    pub fn unit(window: &WebviewWindow) -> f64 {
+        window
+            .scale_factor()
+            .ok()
+            .filter(|s| *s > 0.0)
+            .unwrap_or(1.0)
+    }
+
+    pub fn screen_scale(m: &Monitor) -> f64 {
+        m.scale_factor()
+    }
+
+    pub fn cursor(app: &AppHandle) -> Option<(f64, f64)> {
+        app.cursor_position().ok().map(|p| (p.x, p.y))
+    }
+
+    pub fn match_key(m: &Monitor) -> Option<String> {
+        m.name().cloned()
+    }
+
+    fn wide(text: &[u16]) -> String {
+        let end = text.iter().position(|&c| c == 0).unwrap_or(text.len());
+        String::from_utf16_lossy(&text[..end])
+    }
+
+    fn device_info<T>(
+        info: &mut T,
+        kind: i32,
+        adapter: windows_sys::Win32::Foundation::LUID,
+        id: u32,
+    ) -> bool {
+        let header = info as *mut T as *mut DISPLAYCONFIG_DEVICE_INFO_HEADER;
+        unsafe {
+            (*header).r#type = kind;
+            (*header).size = size_of::<T>() as u32;
+            (*header).adapterId = adapter;
+            (*header).id = id;
+            DisplayConfigGetDeviceInfo(header) == 0
+        }
+    }
+
+    pub fn monitor_ids() -> Vec<(String, String)> {
+        let (mut paths_len, mut modes_len) = (0u32, 0u32);
+        if unsafe {
+            GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut paths_len, &mut modes_len)
+        } != 0
+        {
+            return Vec::new();
+        }
+        let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> =
+            vec![unsafe { std::mem::zeroed() }; paths_len as usize];
+        let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> =
+            vec![unsafe { std::mem::zeroed() }; modes_len as usize];
+        if unsafe {
+            QueryDisplayConfig(
+                QDC_ONLY_ACTIVE_PATHS,
+                &mut paths_len,
+                paths.as_mut_ptr(),
+                &mut modes_len,
+                modes.as_mut_ptr(),
+                std::ptr::null_mut(),
+            )
+        } != 0
+        {
+            return Vec::new();
+        }
+        paths.truncate(paths_len as usize);
+        paths
+            .iter()
+            .filter_map(|p| {
+                let mut source: DISPLAYCONFIG_SOURCE_DEVICE_NAME = unsafe { std::mem::zeroed() };
+                let mut target: DISPLAYCONFIG_TARGET_DEVICE_NAME = unsafe { std::mem::zeroed() };
+                let ok = device_info(
+                    &mut source,
+                    DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                    p.sourceInfo.adapterId,
+                    p.sourceInfo.id,
+                ) && device_info(
+                    &mut target,
+                    DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+                    p.targetInfo.adapterId,
+                    p.targetInfo.id,
+                );
+                let id = wide(&target.monitorDevicePath);
+                (ok && !id.is_empty()).then(|| (wide(&source.viewGdiDeviceName), id))
+            })
+            .collect()
+    }
+
+    pub fn activate(_app: &AppHandle) {}
 }
 
-#[cfg(not(windows))]
-mod other {
-    use super::{Material, Rect};
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::{Material, OnSignal, Rect, Signal};
+    use block2::RcBlock;
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{
+        NSApplication, NSApplicationDidChangeScreenParametersNotification, NSScreen, NSWindow,
+        NSWorkspace, NSWorkspaceDidWakeNotification, NSWorkspaceScreensDidSleepNotification,
+        NSWorkspaceScreensDidWakeNotification, NSWorkspaceWillSleepNotification,
+    };
+    use objc2_foundation::{
+        NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSNotificationName,
+        NSPoint, NSRect, NSSize, NSString,
+    };
+    use std::ffi::{c_char, c_void};
+    use std::ptr::NonNull;
     use tauri::window::{Effect, EffectState, EffectsBuilder};
-    use tauri::{PhysicalPosition, PhysicalSize, WebviewWindow};
+    use tauri::{AppHandle, LogicalPosition, Monitor, WebviewWindow};
 
-    pub fn native_supported() -> bool {
-        cfg!(target_os = "macos")
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CgRect {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
     }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGGetActiveDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
+        fn CGDisplayBounds(display: u32) -> CgRect;
+    }
+
+    #[link(name = "ApplicationServices", kind = "framework")]
+    unsafe extern "C" {
+        fn CGDisplayCreateUUIDFromDisplayID(display: u32) -> *const c_void;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFUUIDCreateString(alloc: *const c_void, uuid: *const c_void) -> *const c_void;
+        fn CFStringGetCString(s: *const c_void, buf: *mut c_char, size: isize, enc: u32) -> u8;
+        fn CFRelease(cf: *const c_void);
+    }
+
+    const UTF8: u32 = 0x0800_0100;
+    const MAX_DISPLAYS: usize = 32;
 
     pub fn content_protection_supported() -> bool {
         true
     }
 
-    #[cfg(target_os = "macos")]
     pub fn locale() -> String {
         objc2_foundation::NSLocale::preferredLanguages()
             .firstObject()
@@ -251,16 +469,21 @@ mod other {
             .unwrap_or_default()
     }
 
-    #[cfg(not(target_os = "macos"))]
-    pub fn locale() -> String {
-        std::env::var("LANG").unwrap_or_default()
+    fn observe(
+        center: &NSNotificationCenter,
+        name: &NSNotificationName,
+        on: &OnSignal,
+        signal: Signal,
+    ) {
+        let on = on.clone();
+        let block = RcBlock::new(move |_: NonNull<NSNotification>| on(signal));
+        let token = unsafe {
+            center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
+        };
+        std::mem::forget(token);
     }
 
-    pub fn prepare(
-        window: &WebviewWindow,
-        material: Material,
-        _on_display_change: impl Fn() + Send + Sync + 'static,
-    ) {
+    pub fn prepare(window: &WebviewWindow, material: Material, on: OnSignal) {
         if material == Material::Native {
             let _ = window.set_effects(
                 EffectsBuilder::new()
@@ -270,26 +493,68 @@ mod other {
                     .build(),
             );
         }
+        let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
+        let distributed = NSDistributedNotificationCenter::defaultCenter();
+        let local = NSNotificationCenter::defaultCenter();
+        unsafe {
+            observe(
+                &workspace,
+                NSWorkspaceWillSleepNotification,
+                &on,
+                Signal::Sleep(true),
+            );
+            observe(
+                &workspace,
+                NSWorkspaceDidWakeNotification,
+                &on,
+                Signal::Sleep(false),
+            );
+            observe(
+                &workspace,
+                NSWorkspaceScreensDidSleepNotification,
+                &on,
+                Signal::ScreenSleep(true),
+            );
+            observe(
+                &workspace,
+                NSWorkspaceScreensDidWakeNotification,
+                &on,
+                Signal::ScreenSleep(false),
+            );
+            observe(
+                &local,
+                NSApplicationDidChangeScreenParametersNotification,
+                &on,
+                Signal::Display,
+            );
+        }
+        observe(
+            &distributed,
+            &NSString::from_str("com.apple.screenIsLocked"),
+            &on,
+            Signal::Lock(true),
+        );
+        observe(
+            &distributed,
+            &NSString::from_str("com.apple.screenIsUnlocked"),
+            &on,
+            Signal::Lock(false),
+        );
     }
 
-    #[cfg(target_os = "macos")]
+    fn ns_window(window: &WebviewWindow) -> Option<&NSWindow> {
+        let ptr = window.ns_window().ok()?;
+        (!ptr.is_null()).then(|| unsafe { &*ptr.cast::<NSWindow>() })
+    }
+
     pub fn show(window: &WebviewWindow, pinned: bool) {
         let _ = window.set_always_on_top(pinned);
         let target = window.clone();
         let _ = window.run_on_main_thread(move || {
-            if let Ok(ptr) = target.ns_window()
-                && !ptr.is_null()
-            {
-                let ns_window = unsafe { &*ptr.cast::<objc2_app_kit::NSWindow>() };
-                ns_window.orderFrontRegardless();
+            if let Some(ns) = ns_window(&target) {
+                ns.orderFrontRegardless();
             }
         });
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    pub fn show(window: &WebviewWindow, pinned: bool) {
-        let _ = window.set_always_on_top(pinned);
-        let _ = window.show();
     }
 
     pub fn hide(window: &WebviewWindow) {
@@ -305,11 +570,110 @@ mod other {
     }
 
     pub fn set_rect(window: &WebviewWindow, r: Rect) {
-        let _ = window.set_size(PhysicalSize::new(r.w, r.h));
-        let _ = window.set_position(PhysicalPosition::new(r.x, r.y));
+        let target = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            let Some(mtm) = MainThreadMarker::new() else {
+                return;
+            };
+            let Some(height) = NSScreen::screens(mtm)
+                .firstObject()
+                .map(|s| s.frame().size.height)
+            else {
+                return;
+            };
+            if let Some(ns) = ns_window(&target) {
+                let frame = NSRect::new(
+                    NSPoint::new(f64::from(r.x), height - f64::from(r.y) - f64::from(r.h)),
+                    NSSize::new(f64::from(r.w), f64::from(r.h)),
+                );
+                ns.setFrame_display(frame, true);
+            }
+        });
     }
 
     pub fn move_to(window: &WebviewWindow, x: i32, y: i32) {
-        let _ = window.set_position(PhysicalPosition::new(x, y));
+        let _ = window.set_position(LogicalPosition::new(x, y));
+    }
+
+    pub fn unit(_window: &WebviewWindow) -> f64 {
+        1.0
+    }
+
+    pub fn screen_scale(_m: &Monitor) -> f64 {
+        1.0
+    }
+
+    pub fn cursor(app: &AppHandle) -> Option<(f64, f64)> {
+        let p = app.cursor_position().ok()?;
+        let s = app.primary_monitor().ok().flatten()?.scale_factor();
+        (s > 0.0).then(|| (p.x / s, p.y / s))
+    }
+
+    fn origin_key(x: f64, y: f64) -> String {
+        format!("{},{}", x.round(), y.round())
+    }
+
+    pub fn match_key(m: &Monitor) -> Option<String> {
+        let s = m.scale_factor();
+        let p = m.position();
+        (s > 0.0).then(|| origin_key(f64::from(p.x) / s, f64::from(p.y) / s))
+    }
+
+    fn uuid(display: u32) -> Option<String> {
+        unsafe {
+            let id = CGDisplayCreateUUIDFromDisplayID(display);
+            if id.is_null() {
+                return None;
+            }
+            let text = CFUUIDCreateString(std::ptr::null(), id);
+            CFRelease(id);
+            if text.is_null() {
+                return None;
+            }
+            let mut buf = [0 as c_char; 64];
+            let ok = CFStringGetCString(text, buf.as_mut_ptr(), buf.len() as isize, UTF8) != 0;
+            CFRelease(text);
+            ok.then(|| {
+                std::ffi::CStr::from_ptr(buf.as_ptr())
+                    .to_string_lossy()
+                    .into_owned()
+            })
+        }
+    }
+
+    pub fn monitor_ids() -> Vec<(String, String)> {
+        let mut ids = [0u32; MAX_DISPLAYS];
+        let mut count = 0u32;
+        if unsafe { CGGetActiveDisplayList(MAX_DISPLAYS as u32, ids.as_mut_ptr(), &mut count) } != 0
+        {
+            return Vec::new();
+        }
+        ids[..(count as usize).min(MAX_DISPLAYS)]
+            .iter()
+            .filter_map(|&d| {
+                let b = unsafe { CGDisplayBounds(d) };
+                uuid(d).map(|u| (origin_key(b.x, b.y), u))
+            })
+            .collect()
+    }
+
+    pub fn activate(app: &AppHandle) {
+        let _ = app.run_on_main_thread(|| {
+            if let Some(mtm) = MainThreadMarker::new() {
+                NSApplication::sharedApplication(mtm).activate();
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hud_style_hides_from_alt_tab_and_never_activates() {
+        assert_eq!(tool_style(0x0004_0000), 0x0800_0080);
+        assert_eq!(tool_style(0x0800_0080), 0x0800_0080);
+        assert_eq!(tool_style(0x0004_0108), 0x0800_0188);
     }
 }

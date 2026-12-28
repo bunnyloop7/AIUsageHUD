@@ -1,3 +1,4 @@
+use crate::discover;
 use crate::headline::Thresholds;
 use crate::model::{ProviderId, is_false};
 use crate::store::Store;
@@ -43,6 +44,23 @@ const KNOWN: [&str; 18] = [
     "positions",
     "lastMonitor",
 ];
+const READ_ONLY: [&str; 4] = ["version", "pill", "positions", "lastMonitor"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Invalid {
+    Unknown,
+    ReadOnly,
+    Type,
+    Range,
+    Order,
+    Relative,
+    Missing,
+    NotProgram,
+    Shortcut,
+}
+
+pub type Rejected = BTreeMap<String, Invalid>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -270,8 +288,46 @@ impl HudConfig {
         }
     }
 
-    pub fn validated(&self) -> HudConfig {
-        HudConfig::from_value(&serde_json::to_value(self).unwrap_or(Value::Null))
+    pub fn patched(&self, patch: &Map<String, Value>) -> Result<HudConfig, Rejected> {
+        let mut next = self.clone();
+        let mut errors = Rejected::new();
+        for (key, value) in patch {
+            let applied = match key.as_str() {
+                "providers" => provider_patch(value, &self.providers).map(|p| next.providers = p),
+                "layout" => parse(value).map(|v| next.layout = v),
+                "display" => parse(value).map(|v| next.display = v),
+                "resetFormat" => parse(value).map(|v| next.reset_format = v),
+                "appearance" => parse(value).map(|v| next.appearance = v),
+                "language" => parse(value).map(|v| next.language = v),
+                "highContrast" => parse(value).map(|v| next.high_contrast = v),
+                "contentProtection" => parse(value).map(|v| next.content_protection = v),
+                "pinned" => parse(value).map(|v| next.pinned = v),
+                "warnAt" => ranged(value, |v| v > 0.0 && v < 100.0).map(|v| next.warn_at = v),
+                "critAt" => ranged(value, |v| v > 0.0 && v <= 100.0).map(|v| next.crit_at = v),
+                "topOffset" => ranged(value, |v| (0.0..=MAX_TOP_OFFSET).contains(&v))
+                    .map(|v| next.top_offset = v),
+                "shortcut" => shortcut_patch(value).map(|v| next.shortcut = v),
+                "cliPaths" => cli_patch(value, &mut next.cli_paths, &mut errors),
+                k if READ_ONLY.contains(&k) => Err(Invalid::ReadOnly),
+                _ => Err(Invalid::Unknown),
+            };
+            if let Err(e) = applied {
+                errors.insert(key.clone(), e);
+            }
+        }
+        if next.warn_at >= next.crit_at {
+            for key in ["warnAt", "critAt"]
+                .into_iter()
+                .filter(|k| patch.contains_key(*k))
+            {
+                errors.entry(key.to_string()).or_insert(Invalid::Order);
+            }
+        }
+        if errors.is_empty() {
+            Ok(next)
+        } else {
+            Err(errors)
+        }
     }
 
     pub fn to_json(&self) -> String {
@@ -320,20 +376,108 @@ impl HudConfig {
         }
         changed
     }
+}
 
-    pub fn adopt_edit(&mut self, previous: &HudConfig) {
-        for p in &mut self.providers {
-            if previous
-                .providers
-                .iter()
-                .any(|old| old.id == p.id && old.enabled != p.enabled)
-            {
-                p.auto_off = false;
+fn parse<T: DeserializeOwned>(value: &Value) -> Result<T, Invalid> {
+    T::deserialize(value).map_err(|_| Invalid::Type)
+}
+
+fn ranged(value: &Value, ok: impl Fn(f64) -> bool) -> Result<f64, Invalid> {
+    let v = value.as_f64().ok_or(Invalid::Type)?;
+    if v.is_finite() && ok(v) {
+        Ok(v)
+    } else {
+        Err(Invalid::Range)
+    }
+}
+
+fn provider_patch(
+    value: &Value,
+    previous: &[ProviderEntry],
+) -> Result<Vec<ProviderEntry>, Invalid> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Entry {
+        id: ProviderId,
+        enabled: bool,
+    }
+    let list: Vec<Entry> = parse(value)?;
+    let mut out: Vec<ProviderEntry> = Vec::new();
+    for e in list {
+        if out.iter().any(|p| p.id == e.id) {
+            return Err(Invalid::Type);
+        }
+        let kept = previous
+            .iter()
+            .any(|p| p.id == e.id && p.auto_off && p.enabled == e.enabled);
+        out.push(ProviderEntry {
+            id: e.id,
+            enabled: e.enabled,
+            auto_off: kept && !e.enabled,
+        });
+    }
+    for p in previous {
+        if !out.iter().any(|o| o.id == p.id) {
+            out.push(*p);
+        }
+    }
+    Ok(out)
+}
+
+fn shortcut_patch(value: &Value) -> Result<Option<String>, Invalid> {
+    match value {
+        Value::Null => Ok(None),
+        Value::String(s) if !s.trim().is_empty() && s.trim().len() <= MAX_SHORTCUT => {
+            Ok(Some(s.trim().to_string()))
+        }
+        Value::String(_) => Err(Invalid::Range),
+        _ => Err(Invalid::Type),
+    }
+}
+
+fn cli_patch(
+    value: &Value,
+    paths: &mut BTreeMap<ProviderId, PathBuf>,
+    errors: &mut Rejected,
+) -> Result<(), Invalid> {
+    let obj = value.as_object().ok_or(Invalid::Type)?;
+    for (k, v) in obj {
+        let checked = ProviderId::deserialize(&Value::String(k.clone()))
+            .map_err(|_| Invalid::Unknown)
+            .and_then(|id| match v {
+                Value::Null => Ok((id, None)),
+                Value::String(s) => check_program(s).map(|p| (id, p)),
+                _ => Err(Invalid::Type),
+            });
+        match checked {
+            Ok((id, Some(path))) => {
+                paths.insert(id, path);
+            }
+            Ok((id, None)) => {
+                paths.remove(&id);
+            }
+            Err(e) => {
+                errors.insert(format!("cliPaths.{k}"), e);
             }
         }
-        for (k, v) in &previous.extra {
-            self.extra.entry(k.clone()).or_insert_with(|| v.clone());
-        }
+    }
+    Ok(())
+}
+
+pub fn check_program(path: &str) -> Result<Option<PathBuf>, Invalid> {
+    let path = path.trim();
+    if path.is_empty() {
+        return Ok(None);
+    }
+    let path = PathBuf::from(path);
+    if !path.is_absolute() {
+        Err(Invalid::Relative)
+    } else if !path.exists() {
+        Err(Invalid::Missing)
+    } else if !discover::is_program(&path) {
+        Err(Invalid::NotProgram)
+    } else {
+        Ok(Some(path))
     }
 }
 
@@ -503,23 +647,26 @@ mod tests {
         assert_eq!(c.enabled(), [ProviderId::Codex, ProviderId::Kiro]);
         assert!(!c.reconcile(&[ProviderId::Codex, ProviderId::Kiro]));
 
-        let before = c.clone();
-        let mut edit = c.clone();
-        edit.providers
-            .iter_mut()
-            .find(|p| p.id == ProviderId::Kiro)
-            .unwrap()
-            .enabled = false;
-        edit.providers
-            .iter_mut()
-            .find(|p| p.id == ProviderId::Claude)
-            .unwrap()
-            .enabled = false;
-        edit.extra.clear();
-        let mut kept = before.clone();
-        kept.extra.insert("x".into(), json!(1));
-        edit.adopt_edit(&kept);
+        let mut before = c.clone();
+        before.extra.insert("x".into(), json!(1));
+        let patch = json!({"providers": [
+            {"id": "kiro", "enabled": false},
+            {"id": "claude", "enabled": false},
+            {"id": "codex", "enabled": true}
+        ]});
+        let edit = before.patched(patch.as_object().unwrap()).unwrap();
         assert_eq!(edit.extra.get("x"), Some(&json!(1)));
+        assert_eq!(
+            edit.providers.iter().map(|p| p.id).collect::<Vec<_>>(),
+            [
+                ProviderId::Kiro,
+                ProviderId::Claude,
+                ProviderId::Codex,
+                ProviderId::Antigravity,
+                ProviderId::Opencode
+            ]
+        );
+        let mut edit = edit;
         assert_eq!(
             edit.awaiting_install(),
             [
@@ -538,6 +685,130 @@ mod tests {
                 ProviderId::Opencode
             ]
         );
+    }
+
+    #[test]
+    fn patches_change_only_their_fields_and_report_each_reason() {
+        let mut base = HudConfig::default();
+        base.positions.insert(
+            "m1".into(),
+            Offset {
+                right: 20.0,
+                top: 30.0,
+            },
+        );
+        base.last_monitor = Some("m1".into());
+        base.pill = true;
+        let patch = |v: Value| v.as_object().cloned().unwrap();
+
+        let next = base
+            .patched(&patch(json!({
+                "layout": "dual2Line",
+                "display": "remaining",
+                "resetFormat": "datetime",
+                "warnAt": 60,
+                "topOffset": 40,
+                "shortcut": " Ctrl+Shift+K ",
+                "pinned": false
+            })))
+            .unwrap();
+        assert_eq!(next.layout, Layout::Dual2Line);
+        assert_eq!(next.display, Display::Remaining);
+        assert_eq!(next.reset_format, ResetFormat::Datetime);
+        assert_eq!((next.warn_at, next.top_offset), (60.0, 40.0));
+        assert_eq!(next.shortcut.as_deref(), Some("Ctrl+Shift+K"));
+        assert!(!next.pinned && next.pill);
+        assert_eq!(next.positions, base.positions);
+        assert_eq!(next.last_monitor.as_deref(), Some("m1"));
+        let off = base.patched(&patch(json!({"shortcut": null}))).unwrap();
+        assert_eq!(off.shortcut, None);
+
+        let errors = base
+            .patched(&patch(json!({
+                "layout": "triple",
+                "warnAt": 95,
+                "critAt": 120,
+                "topOffset": "x",
+                "highContrast": 1,
+                "positions": {},
+                "lastMonitor": "m2",
+                "pill": false,
+                "brandNew": true,
+                "shortcut": "  ",
+                "providers": [{"id": "kiro", "enabled": true}, {"id": "kiro", "enabled": false}]
+            })))
+            .unwrap_err();
+        assert_eq!(
+            errors,
+            Rejected::from([
+                ("brandNew".into(), Invalid::Unknown),
+                ("critAt".into(), Invalid::Range),
+                ("highContrast".into(), Invalid::Type),
+                ("lastMonitor".into(), Invalid::ReadOnly),
+                ("layout".into(), Invalid::Type),
+                ("pill".into(), Invalid::ReadOnly),
+                ("positions".into(), Invalid::ReadOnly),
+                ("providers".into(), Invalid::Type),
+                ("shortcut".into(), Invalid::Range),
+                ("topOffset".into(), Invalid::Type),
+                ("warnAt".into(), Invalid::Order),
+            ])
+        );
+        let crossed = base.patched(&patch(json!({"critAt": 70}))).unwrap_err();
+        assert_eq!(crossed, Rejected::from([("critAt".into(), Invalid::Order)]));
+        let both = base
+            .patched(&patch(json!({"warnAt": 50, "critAt": 70})))
+            .unwrap();
+        assert_eq!((both.warn_at, both.crit_at), (50.0, 70.0));
+    }
+
+    #[test]
+    fn cli_paths_are_checked_without_running_them() {
+        let store = scratch("cli");
+        fs::create_dir_all(store.dir()).unwrap();
+        let name = if cfg!(windows) { "tool.exe" } else { "tool" };
+        let program = store.path(name);
+        fs::write(&program, b"x").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let plain = store.path("notes.txt");
+        fs::write(&plain, b"x").unwrap();
+        let text = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        let base = HudConfig::default();
+        let patch = |v: Value| v.as_object().cloned().unwrap();
+
+        let set = base
+            .patched(&patch(json!({"cliPaths": {"kiro": text(&program)}})))
+            .unwrap();
+        assert_eq!(set.cli_paths.get(&ProviderId::Kiro), Some(&program));
+        let cleared = set
+            .patched(&patch(json!({"cliPaths": {"kiro": ""}})))
+            .unwrap();
+        assert!(cleared.cli_paths.is_empty());
+        let errors = base
+            .patched(&patch(json!({"cliPaths": {
+                "kiro": "relative/kiro-cli",
+                "codex": text(&store.path("missing.exe")),
+                "claude": text(&plain),
+                "nope": text(&program),
+                "opencode": 5
+            }})))
+            .unwrap_err();
+        assert_eq!(
+            errors,
+            Rejected::from([
+                ("cliPaths.claude".into(), Invalid::NotProgram),
+                ("cliPaths.codex".into(), Invalid::Missing),
+                ("cliPaths.kiro".into(), Invalid::Relative),
+                ("cliPaths.nope".into(), Invalid::Unknown),
+                ("cliPaths.opencode".into(), Invalid::Type),
+            ])
+        );
+        assert_eq!(check_program("  "), Ok(None));
+        remove(&store);
     }
 
     #[test]

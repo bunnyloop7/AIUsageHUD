@@ -7,10 +7,11 @@
   "scripts": {
     "dev": "tauri dev",
     "build": "tauri build",
+    "build:app": "tauri build --no-bundle",
     "ui:dev": "vite apps/desktop --port 1420 --strictPort",
     "ui:build": "vite build apps/desktop",
     "typecheck": "tsc -p apps/desktop",
-    "test": "node --test apps/desktop/src/view.test.ts"
+    "test": "node --test apps/desktop/src/view.test.ts apps/desktop/src/settings-model.test.ts"
   },
   "dependencies": {
     "@tauri-apps/api": "~2.11.1"

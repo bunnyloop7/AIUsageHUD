@@ -2,7 +2,7 @@ use crate::donut;
 use crate::hud;
 use crate::i18n::{self, Lang};
 use crate::platform;
-use aiusage_core::{Level, SnapshotDTO};
+use aiusage_core::{HudConfig, Level, SnapshotDTO};
 use std::sync::{Mutex, PoisonError};
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
@@ -15,8 +15,18 @@ pub struct Tray {
     icon: TrayIcon<Wry>,
     pin: CheckMenuItem<Wry>,
     protect: CheckMenuItem<Wry>,
+    items: Vec<(MenuItem<Wry>, &'static str)>,
+    lang: Mutex<Lang>,
     shown: Mutex<(Option<(u32, Level)>, String)>,
 }
+
+const ITEMS: [(&str, &str); 5] = [
+    ("toggle", "tray.toggle"),
+    ("settings", "tray.settings"),
+    ("refresh", "tray.refresh"),
+    ("reset", "tray.reset"),
+    ("quit", "tray.quit"),
+];
 
 type Top = Option<(f64, Level)>;
 
@@ -50,32 +60,35 @@ pub fn summary(lang: Lang, snaps: &[SnapshotDTO]) -> (Top, String) {
     }
     (top, lines.join("\n"))
 }
-pub fn build(app: &AppHandle, lang: Lang, pinned: bool) -> tauri::Result<Tray> {
+
+pub fn build(app: &AppHandle, lang: Lang, config: &HudConfig) -> tauri::Result<Tray> {
     let t = |key: &str| i18n::text(lang, key);
-    let toggle = MenuItem::with_id(app, "toggle", t("tray.toggle"), true, None::<&str>)?;
-    let pin = CheckMenuItem::with_id(app, "pin", t("tray.pin"), true, pinned, None::<&str>)?;
+    let mut items = Vec::new();
+    for (id, key) in ITEMS {
+        items.push((MenuItem::with_id(app, id, t(key), true, None::<&str>)?, key));
+    }
+    let pin = CheckMenuItem::with_id(app, "pin", t("tray.pin"), true, config.pinned, None::<&str>)?;
     let protect = CheckMenuItem::with_id(
         app,
         "protect",
         t("tray.protect"),
         platform::content_protection_supported(),
-        false,
+        config.content_protection,
         None::<&str>,
     )?;
-    let refresh = MenuItem::with_id(app, "refresh", t("tray.refresh"), true, None::<&str>)?;
-    let reset = MenuItem::with_id(app, "reset", t("tray.reset"), true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", t("tray.quit"), true, None::<&str>)?;
+    let [toggle, settings, refresh, reset, quit] = [0, 1, 2, 3, 4].map(|i| &items[i].0);
     let menu = Menu::with_items(
         app,
         &[
-            &toggle,
+            toggle,
+            settings,
             &pin,
             &protect,
             &PredefinedMenuItem::separator(app)?,
-            &refresh,
-            &reset,
+            refresh,
+            reset,
             &PredefinedMenuItem::separator(app)?,
-            &quit,
+            quit,
         ],
     )?;
     let (top, tip) = summary(lang, &[]);
@@ -101,6 +114,8 @@ pub fn build(app: &AppHandle, lang: Lang, pinned: bool) -> tauri::Result<Tray> {
         icon,
         pin,
         protect,
+        items,
+        lang: Mutex::new(lang),
         shown: Mutex::new((None, tip)),
     })
 }
@@ -127,8 +142,18 @@ impl Tray {
         self.pin.is_checked().unwrap_or(true)
     }
 
-    pub fn set_pinned(&self, on: bool) {
-        let _ = self.pin.set_checked(on);
+    pub fn sync(&self, lang: Lang, config: &HudConfig) {
+        let _ = self.pin.set_checked(config.pinned);
+        let _ = self.protect.set_checked(config.content_protection);
+        let mut current = self.lang.lock().unwrap_or_else(PoisonError::into_inner);
+        if *current != lang {
+            *current = lang;
+            for (item, key) in &self.items {
+                let _ = item.set_text(i18n::text(lang, key));
+            }
+            let _ = self.pin.set_text(i18n::text(lang, "tray.pin"));
+            let _ = self.protect.set_text(i18n::text(lang, "tray.protect"));
+        }
     }
 
     pub fn protected(&self) -> bool {

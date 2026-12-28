@@ -1,0 +1,80 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import strings from "./strings.json" with { type: "json" };
+import { invalidText, issueText, moved, shortcutFrom, statusOf, toggled, type KeyPress } from "./settings-model.ts";
+import type { Headline, ProviderEntry, Snapshot } from "./view.ts";
+
+const list: ProviderEntry[] = [
+  { id: "claude", enabled: true },
+  { id: "codex", enabled: false },
+  { id: "kiro", enabled: true },
+];
+const press = (code: string, mods: Partial<KeyPress> = {}): KeyPress => ({
+  code,
+  ctrlKey: false,
+  altKey: false,
+  shiftKey: false,
+  metaKey: false,
+  ...mods,
+});
+
+test("order buttons swap neighbours and stop at the ends", () => {
+  assert.deepEqual(moved(list, 1, -1)?.map((p) => p.id), ["codex", "claude", "kiro"]);
+  assert.deepEqual(moved(list, 1, 1)?.map((p) => p.id), ["claude", "kiro", "codex"]);
+  assert.equal(moved(list, 0, -1), null);
+  assert.equal(moved(list, 2, 1), null);
+  assert.equal(moved(list, -1, 1), null);
+  assert.deepEqual(list.map((p) => p.id), ["claude", "codex", "kiro"]);
+});
+
+test("toggling one tool keeps the others and the order", () => {
+  const next = toggled(list, "codex", true);
+  assert.deepEqual(next.map((p) => [p.id, p.enabled]), [
+    ["claude", true],
+    ["codex", true],
+    ["kiro", true],
+  ]);
+  assert.equal(list[1].enabled, false);
+});
+
+test("captured keys become shortcut strings per platform", () => {
+  assert.equal(shortcutFrom(press("KeyH", { ctrlKey: true, shiftKey: true }), "windows"), "Ctrl+Shift+H");
+  assert.equal(shortcutFrom(press("Digit1", { altKey: true }), "windows"), "Alt+1");
+  assert.equal(shortcutFrom(press("KeyU", { metaKey: true, altKey: true }), "macos"), "Option+Cmd+U");
+  assert.equal(shortcutFrom(press("F5", { metaKey: true }), "windows"), "Super+F5");
+  assert.equal(shortcutFrom(press("KeyH"), "windows"), null);
+  assert.equal(shortcutFrom(press("ShiftLeft", { shiftKey: true }), "windows"), null);
+  assert.equal(shortcutFrom(press("ControlRight", { ctrlKey: true }), "macos"), null);
+});
+
+test("every rejection code has its own message in both languages", () => {
+  const codes = ["unknown", "read-only", "type", "range", "order", "relative", "missing", "not-program", "shortcut"];
+  for (const lang of ["ko", "en"] as const) {
+    const seen = new Set(codes.map((c) => invalidText(lang, c)));
+    assert.equal(seen.size, codes.length);
+    for (const c of codes) assert.equal(invalidText(lang, c), strings[lang][`invalid.${c}` as keyof typeof strings.en]);
+    assert.equal(invalidText(lang, "nonsense"), strings[lang]["invalid.type"]);
+  }
+});
+
+test("save problems turn into a banner and no problem shows nothing", () => {
+  assert.equal(issueText("en", null), "");
+  assert.match(issueText("en", { kind: "newer", version: 9 }), /version 9/);
+  assert.match(issueText("en", { kind: "failed", message: "disk full" }), /disk full/);
+  for (const kind of ["unreadable", "session"] as const) assert.notEqual(issueText("ko", { kind }), "");
+});
+
+test("tool status shows age, trouble and when retry makes sense", () => {
+  const now = 10 * 60_000;
+  const headline: Headline = { name: "Claude", short: "Cl", kind: "fiveHour", label: "5h", percent: 10, level: "normal" };
+  const ok: Snapshot = { provider: "claude", status: "ok", installed: true, stale: false, headline, observedAt: now - 120_000 };
+  assert.deepEqual(statusOf("en", false, ok, now), { line: "Turned off", hint: "", retry: false });
+  assert.deepEqual(statusOf("en", true, null, now), { line: "Not checked yet", hint: "", retry: true });
+  assert.deepEqual(statusOf("en", true, ok, now), { line: "Checked 2m ago", hint: "", retry: true });
+  const locked = statusOf("ko", true, { ...ok, locked: true, trouble: "blocked" }, now);
+  assert.equal(locked.hint, "모델 응답으로 처리될 수 있어 자동 조회를 멈췄습니다");
+  assert.ok(locked.retry);
+  const auth = statusOf("en", true, { ...ok, headline: undefined, troubleSeverity: "auth", trouble: "expired" }, now);
+  assert.equal(auth.line, "Sign-in needed: expired");
+  assert.equal(auth.hint, "Sign-in needed. Run in a terminal: claude auth login");
+});

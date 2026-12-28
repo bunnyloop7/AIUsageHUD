@@ -2,15 +2,20 @@ fn main() {
     let manifest = tauri_build::AppManifest::new().commands(&[
         "hud_state",
         "refresh",
-        "retry_provider",
-        "update_config",
-        "set_power",
         "set_pinned",
+        "set_pill",
         "hide_hud",
+        "open_settings",
         "resize_hud",
+        "hover_hud",
         "drag_start",
         "drag_move",
         "drag_end",
+        "settings_state",
+        "patch_config",
+        "retry_provider",
+        "set_autostart",
+        "open_data_dir",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
         .expect("failed to prepare the Tauri build");

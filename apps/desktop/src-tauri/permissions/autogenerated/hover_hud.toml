@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-hover-hud"
+description = "Enables the hover_hud command without any pre-configured scope."
+commands.allow = ["hover_hud"]
+
+[[permission]]
+identifier = "deny-hover-hud"
+description = "Denies the hover_hud command without any pre-configured scope."
+commands.deny = ["hover_hud"]

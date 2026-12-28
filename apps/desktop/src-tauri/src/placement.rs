@@ -1,3 +1,7 @@
+use aiusage_core::config::Offset;
+use serde::Serialize;
+use std::collections::BTreeMap;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {
     pub x: i32,
@@ -7,11 +11,28 @@ pub struct Rect {
 }
 
 pub const EDGE_MARGIN: f64 = 14.0;
-pub const TOP_OFFSET: f64 = if cfg!(target_os = "macos") {
-    88.0
-} else {
-    92.0
-};
+pub const BAND: f64 = 24.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    Below,
+    Above,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Anchor {
+    pub right: i32,
+    pub top: i32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Screen {
+    pub key: String,
+    pub work: Rect,
+    pub unit: f64,
+    pub primary: bool,
+}
 
 impl Rect {
     fn right(self) -> i64 {
@@ -27,44 +48,155 @@ impl Rect {
         let h = self.bottom().min(other.bottom()) - i64::from(self.y.max(other.y));
         if w > 0 && h > 0 { w * h } else { 0 }
     }
+
+    pub fn contains(self, x: f64, y: f64) -> bool {
+        x >= f64::from(self.x)
+            && y >= f64::from(self.y)
+            && x < self.right() as f64
+            && y < self.bottom() as f64
+    }
 }
 
-fn physical(logical: f64, scale: f64) -> i64 {
-    (logical * scale).round() as i64
+fn px(logical: f64, unit: f64) -> i64 {
+    (logical * unit).round() as i64
 }
 
-fn length(logical: f64, scale: f64) -> u32 {
-    physical(logical, scale).clamp(1, i64::from(u32::MAX)) as u32
+fn length(logical: f64, unit: f64) -> u32 {
+    px(logical, unit).clamp(1, i64::from(u32::MAX)) as u32
 }
 
 fn coord(value: i64) -> i32 {
     value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
 }
 
-pub fn default_rect(work: Rect, scale: f64, width: f64, height: f64, top_offset: f64) -> Rect {
-    let w = length(width, scale);
-    let h = length(height, scale);
-    let x = work.right() - physical(EDGE_MARGIN, scale) - i64::from(w);
-    let y = i64::from(work.y) + physical(top_offset, scale);
-    clamp_into(
-        Rect {
-            x: coord(x),
-            y: coord(y),
-            w,
-            h,
+pub fn size_px(width: f64, height: f64, unit: f64) -> (u32, u32) {
+    (length(width, unit), length(height, unit))
+}
+
+pub fn band_px(unit: f64) -> u32 {
+    length(BAND, unit)
+}
+
+pub fn panel_rect(anchor: Anchor, (w, h): (u32, u32)) -> Rect {
+    Rect {
+        x: coord(i64::from(anchor.right) - i64::from(w)),
+        y: anchor.top,
+        w,
+        h,
+    }
+}
+
+pub fn anchor_of(panel: Rect) -> Anchor {
+    Anchor {
+        right: coord(panel.right()),
+        top: panel.y,
+    }
+}
+
+pub fn window_rect(panel: Rect, band: Option<(Side, u32)>) -> Rect {
+    match band {
+        None => panel,
+        Some((Side::Below, b)) => Rect {
+            h: panel.h.saturating_add(b),
+            ..panel
         },
-        work,
+        Some((Side::Above, b)) => Rect {
+            y: coord(i64::from(panel.y) - i64::from(b)),
+            h: panel.h.saturating_add(b),
+            ..panel
+        },
+    }
+}
+
+pub fn panel_of(window: Rect, band: Option<(Side, u32)>) -> Rect {
+    let Some((side, b)) = band else {
+        return window;
+    };
+    let h = window.h.saturating_sub(b).max(1);
+    match side {
+        Side::Below => Rect { h, ..window },
+        Side::Above => Rect {
+            y: coord(i64::from(window.y) + i64::from(b)),
+            h,
+            ..window
+        },
+    }
+}
+
+pub fn hover_side(panel: Rect, band: u32, work: Rect) -> Side {
+    if panel.bottom() + i64::from(band) <= work.bottom() {
+        Side::Below
+    } else {
+        Side::Above
+    }
+}
+
+pub fn drag_origin(cursor: (f64, f64), grab: (f64, f64), unit: f64) -> (i32, i32) {
+    (
+        coord((cursor.0 - grab.0 * unit).round() as i64),
+        coord((cursor.1 - grab.1 * unit).round() as i64),
     )
 }
 
-pub fn anchor_resize(current: Rect, width: f64, height: f64, scale: f64) -> Rect {
-    let w = length(width, scale);
-    Rect {
-        x: coord(current.right() - i64::from(w)),
-        y: current.y,
-        w,
-        h: length(height, scale),
+fn tidy(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+pub fn offset_of(panel: Rect, screen: &Screen) -> Offset {
+    Offset {
+        right: tidy((screen.work.right() - panel.right()) as f64 / screen.unit),
+        top: tidy((i64::from(panel.y) - i64::from(screen.work.y)) as f64 / screen.unit),
     }
+}
+
+pub fn anchor_on(
+    screen: &Screen,
+    offset: Option<Offset>,
+    size: (u32, u32),
+    top_offset: f64,
+) -> Anchor {
+    let (right, top) = offset.map_or((EDGE_MARGIN, top_offset), |o| (o.right, o.top));
+    let wanted = Anchor {
+        right: coord(screen.work.right() - px(right, screen.unit)),
+        top: coord(i64::from(screen.work.y) + px(top, screen.unit)),
+    };
+    anchor_of(clamp_into(panel_rect(wanted, size), screen.work))
+}
+
+pub fn restore(
+    screens: &[Screen],
+    positions: &BTreeMap<String, Offset>,
+    last: Option<&str>,
+) -> Option<(usize, Option<Offset>)> {
+    let i = last
+        .and_then(|k| screens.iter().position(|s| s.key == k))
+        .or_else(|| screens.iter().position(|s| s.primary))
+        .or((!screens.is_empty()).then_some(0))?;
+    Some((i, positions.get(&screens[i].key).copied()))
+}
+
+pub fn fallback_key(name: &str, logical: (f64, f64), origin: (i32, i32)) -> String {
+    format!(
+        "{name}|{}x{}|{},{}",
+        logical.0.round(),
+        logical.1.round(),
+        origin.0,
+        origin.1
+    )
+}
+
+pub fn monitor_keys(raw: &[(Option<String>, String)]) -> Vec<String> {
+    raw.iter()
+        .map(|(id, fallback)| match id {
+            Some(id)
+                if !id.is_empty()
+                    && raw.iter().filter(|(o, _)| o.as_ref() == Some(id)).count() == 1 =>
+            {
+                id.clone()
+            }
+            _ => fallback.clone(),
+        })
+        .collect()
 }
 
 pub fn clamp_into(rect: Rect, work: Rect) -> Rect {
@@ -100,41 +232,35 @@ mod tests {
         h: 1032,
     };
 
+    fn screen(key: &str, work: Rect, unit: f64, primary: bool) -> Screen {
+        Screen {
+            key: key.into(),
+            work,
+            unit,
+            primary,
+        }
+    }
+
     #[test]
-    fn default_position_is_right_top_with_offsets() {
+    fn default_position_is_right_top_with_the_configured_offset() {
+        let main = screen("a", WORK, 1.0, true);
+        let a = anchor_on(&main, None, (224, 140), 120.0);
         assert_eq!(
-            default_rect(WORK, 1.0, 224.0, 140.0, 92.0),
+            panel_rect(a, (224, 140)),
             Rect {
                 x: 1920 - 14 - 224,
-                y: 92,
+                y: 120,
                 w: 224,
                 h: 140
             }
         );
-        let r = default_rect(WORK, 1.5, 224.0, 140.0, 92.0);
-        assert_eq!(
-            r,
-            Rect {
-                x: 1920 - 21 - 336,
-                y: 138,
-                w: 336,
-                h: 210
-            }
-        );
-        let mac = default_rect(
-            Rect {
-                x: 0,
-                y: 74,
-                w: 3024,
-                h: 1890,
-            },
-            2.0,
-            224.0,
-            140.0,
-            88.0,
-        );
-        assert_eq!((mac.x, mac.y), (3024 - 28 - 448, 74 + 176));
-        let second = default_rect(
+        let hi = screen("b", WORK, 1.5, true);
+        let size = size_px(224.0, 140.0, 1.5);
+        assert_eq!(size, (336, 210));
+        let r = panel_rect(anchor_on(&hi, None, size, 120.0), size);
+        assert_eq!((r.x, r.y), (1920 - 21 - 336, 180));
+        let left = screen(
+            "c",
             Rect {
                 x: -2560,
                 y: -200,
@@ -142,23 +268,179 @@ mod tests {
                 h: 1400,
             },
             1.25,
-            224.0,
-            140.0,
-            92.0,
+            false,
         );
-        assert_eq!((second.x, second.y), (-18 - 280, -200 + 115));
+        let size = size_px(224.0, 140.0, 1.25);
+        let r = panel_rect(anchor_on(&left, None, size, 92.0), size);
+        assert_eq!((r.x, r.y), (-18 - 280, -200 + 115));
     }
 
     #[test]
-    fn resize_keeps_right_top_corner() {
-        for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
-            let hud = default_rect(WORK, scale, 224.0, 151.0, 92.0);
-            let pill = anchor_resize(hud, 142.0, 26.0, scale);
-            assert_eq!(pill.x + pill.w as i32, hud.x + hud.w as i32);
-            assert_eq!(pill.y, hud.y);
-            let back = anchor_resize(pill, 224.0, 151.0, scale);
-            assert_eq!(back, hud);
+    fn hover_grows_down_or_up_without_moving_the_panel() {
+        for unit in [1.0, 1.25, 1.5, 2.0] {
+            let band = band_px(unit);
+            let size = size_px(224.0, 151.0, unit);
+            let top = panel_rect(
+                Anchor {
+                    right: 1906,
+                    top: 92,
+                },
+                size,
+            );
+            assert_eq!(hover_side(top, band, WORK), Side::Below);
+            let grown = window_rect(top, Some((Side::Below, band)));
+            assert_eq!((grown.x, grown.y, grown.w), (top.x, top.y, top.w));
+            assert_eq!(grown.h, top.h + band);
+            assert_eq!(panel_of(grown, Some((Side::Below, band))), top);
+
+            let low = panel_rect(
+                Anchor {
+                    right: 1906,
+                    top: 1032 - size.1 as i32 - band as i32 + 1,
+                },
+                size,
+            );
+            assert_eq!(hover_side(low, band, WORK), Side::Above);
+            let grown = window_rect(low, Some((Side::Above, band)));
+            assert_eq!(grown.y, low.y - band as i32);
+            assert_eq!(grown.h, low.h + band);
+            assert_eq!(panel_of(grown, Some((Side::Above, band))), low);
+            assert_eq!(window_rect(low, None), low);
+            assert_eq!(anchor_of(low).right, 1906);
         }
+        let fits = panel_rect(Anchor { right: 500, top: 0 }, (224, 1008));
+        assert_eq!(hover_side(fits, 24, WORK), Side::Below);
+    }
+
+    #[test]
+    fn drag_keeps_the_pressed_point_under_the_cursor_across_dpi() {
+        let grab = (100.0, 10.0);
+        assert_eq!(drag_origin((3000.0, 500.0), grab, 1.5), (2850, 485));
+        assert_eq!(drag_origin((1500.0, 500.0), grab, 1.0), (1400, 490));
+        assert_eq!(drag_origin((-300.0, 40.0), grab, 1.25), (-425, 28));
+        for (cursor, unit) in [((812.4, 333.6), 1.75), ((-1.0, -1.0), 2.0)] {
+            let (x, y) = drag_origin(cursor, grab, unit);
+            assert!((f64::from(x) + grab.0 * unit - cursor.0).abs() <= 0.5);
+            assert!((f64::from(y) + grab.1 * unit - cursor.1).abs() <= 0.5);
+        }
+    }
+
+    #[test]
+    fn offsets_round_trip_per_monitor_and_clamp_on_change() {
+        let wide = screen(
+            "wide",
+            Rect {
+                x: 1920,
+                y: 0,
+                w: 3840,
+                h: 2100,
+            },
+            2.0,
+            false,
+        );
+        let size = size_px(224.0, 140.0, 2.0);
+        let panel = Rect {
+            x: 4000,
+            y: 300,
+            w: size.0,
+            h: size.1,
+        };
+        let saved = offset_of(panel, &wide);
+        assert_eq!((saved.right, saved.top), (656.0, 150.0));
+        assert_eq!(anchor_on(&wide, Some(saved), size, 120.0), anchor_of(panel));
+
+        let shrunk = Screen {
+            work: Rect {
+                w: 1600,
+                ..wide.work
+            },
+            ..wide.clone()
+        };
+        let moved = panel_rect(anchor_on(&shrunk, Some(saved), size, 120.0), size);
+        assert_eq!(clamp_into(moved, shrunk.work), moved);
+        assert_eq!(moved.x, 1920);
+        let rescaled = Screen {
+            unit: 1.0,
+            work: Rect {
+                w: 1920,
+                h: 1050,
+                ..wide.work
+            },
+            ..wide
+        };
+        let small = size_px(224.0, 140.0, 1.0);
+        let back = panel_rect(anchor_on(&rescaled, Some(saved), small, 120.0), small);
+        assert_eq!((back.x, back.y), (1920 + 1920 - 656 - 224, 150));
+    }
+
+    #[test]
+    fn restore_prefers_the_last_monitor_then_the_primary() {
+        let a = screen("A", WORK, 1.0, true);
+        let b = screen(
+            "B",
+            Rect {
+                x: 1920,
+                y: 0,
+                w: 2560,
+                h: 1400,
+            },
+            1.0,
+            false,
+        );
+        let at = |right, top| Offset { right, top };
+        let positions = BTreeMap::from([("B".to_string(), at(40.0, 60.0))]);
+        let both = [a.clone(), b.clone()];
+        assert_eq!(
+            restore(&both, &positions, Some("B")),
+            Some((1, Some(at(40.0, 60.0))))
+        );
+        let unplugged = [a.clone()];
+        assert_eq!(restore(&unplugged, &positions, Some("B")), Some((0, None)));
+        assert_eq!(positions.len(), 1);
+        let replugged = [b.clone(), a.clone()];
+        assert_eq!(
+            restore(&replugged, &positions, Some("B")),
+            Some((0, Some(at(40.0, 60.0))))
+        );
+        let mut more = positions.clone();
+        more.insert("A".into(), at(10.0, 20.0));
+        assert_eq!(
+            restore(&both, &more, Some("gone")),
+            Some((0, Some(at(10.0, 20.0))))
+        );
+        assert_eq!(restore(&both, &BTreeMap::new(), None), Some((0, None)));
+        let no_primary = [Screen {
+            primary: false,
+            ..b
+        }];
+        assert_eq!(
+            restore(&no_primary, &positions, None),
+            Some((0, Some(at(40.0, 60.0))))
+        );
+        assert_eq!(restore(&[], &positions, Some("B")), None);
+    }
+
+    #[test]
+    fn monitor_keys_fall_back_when_missing_or_duplicated() {
+        let fb = |n: &str| fallback_key(n, (1512.0, 982.4), (0, 25));
+        assert_eq!(fb("Monitor #1"), "Monitor #1|1512x982|0,25");
+        let raw = vec![
+            (Some("path-1".to_string()), fb("one")),
+            (Some("dup".to_string()), fb("two")),
+            (Some("dup".to_string()), fb("three")),
+            (None, fb("four")),
+            (Some(String::new()), fb("five")),
+        ];
+        assert_eq!(
+            monitor_keys(&raw),
+            [
+                "path-1".to_string(),
+                fb("two"),
+                fb("three"),
+                fb("four"),
+                fb("five")
+            ]
+        );
     }
 
     #[test]
@@ -192,6 +474,7 @@ mod tests {
             h: 140,
         };
         assert_eq!(clamp_into(inside, WORK), inside);
+        assert!(inside.contains(100.0, 239.5) && !inside.contains(324.0, 120.0));
     }
 
     #[test]

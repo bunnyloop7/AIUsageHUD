@@ -18,19 +18,42 @@ aiusage-core = { path = "../../../crates/aiusage-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2.11", features = ["tray-icon", "macos-private-api"] }
+tauri-plugin-autostart = "2.5"
+tauri-plugin-global-shortcut = "2.3"
 tauri-plugin-single-instance = "2.4"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = [
     "Wdk_System_SystemServices",
+    "Win32_Devices_Display",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Dwm",
+    "Win32_System_Power",
+    "Win32_System_RemoteDesktop",
     "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "0.3", features = ["NSResponder", "NSWindow"] }
-objc2-foundation = { version = "0.3", features = ["NSArray", "NSLocale", "NSString"] }
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = [
+    "NSApplication",
+    "NSResponder",
+    "NSScreen",
+    "NSWindow",
+    "NSWorkspace",
+] }
+objc2-foundation = { version = "0.3", features = [
+    "NSArray",
+    "NSDistributedNotificationCenter",
+    "NSGeometry",
+    "NSLocale",
+    "NSNotification",
+    "NSOperation",
+    "NSString",
+    "block2",
+] }

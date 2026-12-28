@@ -1,16 +1,17 @@
-use crate::hub::Hub;
+use crate::hub::{Cause, Change, Hub};
 use crate::i18n::Lang;
-use crate::placement::{self, Rect, TOP_OFFSET};
-use crate::platform::{self, Material};
+use crate::placement::{self, Anchor, Rect, Screen, Side};
+use crate::platform::{self, Material, Signal};
+use crate::settings;
 use crate::tray::Tray;
+use aiusage_core::config::{Invalid, Language, Rejected};
 use aiusage_core::{HudConfig, ProviderId, SnapshotDTO};
 use serde::Serialize;
+use serde_json::{Map, Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
-use tauri::{
-    AppHandle, Emitter, Manager, Monitor, PhysicalPosition, State, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder,
-};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
 pub const LABEL: &str = "hud";
 const WIDTH: f64 = 224.0;
@@ -18,32 +19,67 @@ const START_HEIGHT: f64 = 140.0;
 const MIN_SIDE: f64 = 20.0;
 const MAX_SIDE: f64 = 640.0;
 
-struct Drag {
-    cursor: PhysicalPosition<f64>,
-    origin: PhysicalPosition<i32>,
+#[derive(Clone, Copy)]
+struct Frame {
+    size: (f64, f64),
+    anchor: Option<Anchor>,
+    side: Option<Side>,
+    grab: Option<(f64, f64)>,
 }
 
 pub struct Shell {
-    pub lang: Lang,
+    os_lang: Lang,
     pub material: Material,
-    pinned: AtomicBool,
+    frame: Mutex<Frame>,
     shown: AtomicBool,
-    drag: Mutex<Option<Drag>>,
+    shortcut_error: Mutex<Option<String>>,
 }
 
 impl Shell {
-    pub fn new(lang: Lang, material: Material) -> Shell {
+    pub fn new(os_lang: Lang, material: Material) -> Shell {
         Shell {
-            lang,
+            os_lang,
             material,
-            pinned: AtomicBool::new(true),
+            frame: Mutex::new(Frame {
+                size: (WIDTH, START_HEIGHT),
+                anchor: None,
+                side: None,
+                grab: None,
+            }),
             shown: AtomicBool::new(false),
-            drag: Mutex::new(None),
+            shortcut_error: Mutex::new(None),
         }
     }
 
-    fn pinned(&self) -> bool {
-        self.pinned.load(Ordering::SeqCst)
+    fn frame(&self) -> MutexGuard<'_, Frame> {
+        self.frame.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn shortcut_error(&self) -> Option<String> {
+        self.shortcut_error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn lang(&self, config: &HudConfig) -> Lang {
+        lang_for(self.os_lang, config.language)
+    }
+}
+
+pub fn lang_for(os: Lang, chosen: Language) -> Lang {
+    match chosen {
+        Language::Ko => Lang::Ko,
+        Language::En => Lang::En,
+        Language::Auto => os,
+    }
+}
+
+pub fn platform_name() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "windows"
     }
 }
 
@@ -53,11 +89,9 @@ pub struct HudState {
     lang: Lang,
     material: Material,
     platform: &'static str,
-    pinned: bool,
     providers: Vec<ProviderId>,
     snapshots: Vec<SnapshotDTO>,
     config: HudConfig,
-    saves_config: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -66,45 +100,109 @@ struct Lineup<'a> {
     snapshots: &'a [SnapshotDTO],
 }
 
-fn area(m: &Monitor) -> Rect {
-    let r = m.work_area();
-    Rect {
-        x: r.position.x,
-        y: r.position.y,
-        w: r.size.width,
-        h: r.size.height,
-    }
-}
-
-fn current_rect(window: &WebviewWindow) -> Option<Rect> {
-    let pos = window.outer_position().ok()?;
-    let size = window.outer_size().ok()?;
-    Some(Rect {
-        x: pos.x,
-        y: pos.y,
-        w: size.width,
-        h: size.height,
-    })
-}
-
-fn default_rect(window: &WebviewWindow, cur: Rect, monitor: Option<Monitor>) -> Option<Rect> {
-    let monitor = monitor.or_else(|| window.primary_monitor().ok().flatten())?;
-    let scale = window.scale_factor().ok().filter(|s| *s > 0.0)?;
-    Some(placement::default_rect(
-        area(&monitor),
-        monitor.scale_factor(),
-        f64::from(cur.w) / scale,
-        f64::from(cur.h) / scale,
-        TOP_OFFSET,
-    ))
+#[derive(Clone, Serialize)]
+struct ConfigEvent<'a> {
+    lang: Lang,
+    config: &'a HudConfig,
 }
 
 fn window(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window(LABEL)
 }
 
+fn screens(app: &AppHandle) -> Vec<Screen> {
+    let monitors = app.available_monitors().unwrap_or_default();
+    let primary = app.primary_monitor().ok().flatten();
+    let ids = platform::monitor_ids();
+    let raw: Vec<(Option<String>, String)> = monitors
+        .iter()
+        .map(|m| {
+            let id = platform::match_key(m).and_then(|k| {
+                ids.iter()
+                    .find(|(mk, _)| *mk == k)
+                    .map(|(_, id)| id.clone())
+            });
+            let s = m.scale_factor().max(0.1);
+            let size = m.size();
+            let work = platform::monitor_rect(m);
+            let name = m.name().map_or("", String::as_str);
+            let logical = (f64::from(size.width) / s, f64::from(size.height) / s);
+            (id, placement::fallback_key(name, logical, (work.x, work.y)))
+        })
+        .collect();
+    monitors
+        .iter()
+        .zip(placement::monitor_keys(&raw))
+        .map(|(m, key)| Screen {
+            key,
+            work: platform::monitor_rect(m),
+            unit: platform::screen_scale(m),
+            primary: primary
+                .as_ref()
+                .is_some_and(|p| p.position() == m.position() && p.size() == m.size()),
+        })
+        .collect()
+}
+
+fn screen_of(screens: &[Screen], panel: Rect) -> Option<usize> {
+    let areas: Vec<Rect> = screens.iter().map(|s| s.work).collect();
+    placement::best_area(panel, &areas).or_else(|| screens.iter().position(|s| s.primary))
+}
+
+fn band(side: Option<Side>, unit: f64) -> Option<(Side, u32)> {
+    side.map(|s| (s, placement::band_px(unit)))
+}
+
+fn panel_now(f: &Frame, unit: f64) -> Option<Rect> {
+    Some(placement::panel_rect(
+        f.anchor?,
+        placement::size_px(f.size.0, f.size.1, unit),
+    ))
+}
+
+fn apply(hud: &WebviewWindow, f: Frame) {
+    let unit = platform::unit(hud);
+    let Some(panel) = panel_now(&f, unit) else {
+        return;
+    };
+    let next = placement::window_rect(panel, band(f.side, unit));
+    if platform::window_rect(hud) != Some(next) {
+        platform::set_rect(hud, next);
+    }
+}
+
+fn hub(app: &AppHandle) -> Option<Arc<Hub>> {
+    app.try_state::<Arc<Hub>>().map(|h| Arc::clone(&h))
+}
+
+pub fn place(app: &AppHandle) {
+    let (Some(hud), Some(shell), Some(hub)) = (window(app), app.try_state::<Shell>(), hub(app))
+    else {
+        return;
+    };
+    let config = hub.config();
+    let screens = screens(app);
+    let Some((i, offset)) =
+        placement::restore(&screens, &config.positions, config.last_monitor.as_deref())
+    else {
+        return;
+    };
+    let frame = {
+        let mut f = shell.frame();
+        if f.grab.is_some() {
+            return;
+        }
+        let s = &screens[i];
+        let size = placement::size_px(f.size.0, f.size.1, s.unit);
+        f.anchor = Some(placement::anchor_on(s, offset, size, config.top_offset));
+        *f
+    };
+    apply(&hud, frame);
+}
+
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let material = app.state::<Shell>().material;
+    let protect = hub(app).is_some_and(|h| h.config().content_protection);
     let hud = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::default())
         .title("AIUsageHUD")
         .inner_size(WIDTH, START_HEIGHT)
@@ -120,15 +218,29 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .focused(false)
         .visible(false)
         .build()?;
-    let handle = app.clone();
-    platform::prepare(&hud, material, move || {
-        let inner = handle.clone();
-        let _ = handle.run_on_main_thread(move || settle(&inner));
-    });
-    if let Some(r) = current_rect(&hud).and_then(|cur| default_rect(&hud, cur, None)) {
-        platform::set_rect(&hud, r);
+    if protect {
+        let _ = hud.set_content_protected(true);
     }
+    let handle = app.clone();
+    platform::prepare(&hud, material, Arc::new(move |s| signal(&handle, s)));
+    place(app);
     Ok(())
+}
+
+fn signal(app: &AppHandle, s: Signal) {
+    let cause = match s {
+        Signal::Display => {
+            let inner = app.clone();
+            let _ = app.run_on_main_thread(move || place(&inner));
+            return;
+        }
+        Signal::Sleep(on) => (Cause::Sleep, on),
+        Signal::Lock(on) => (Cause::Lock, on),
+        Signal::ScreenSleep(on) => (Cause::Display, on),
+    };
+    if let Some(hub) = hub(app) {
+        hub.set_cause(cause.0, cause.1);
+    }
 }
 
 pub fn publish(
@@ -138,9 +250,8 @@ pub fn publish(
     all: &[SnapshotDTO],
 ) {
     let _ = match snap {
-        Some(snap) => app.emit_to(LABEL, "snapshot", snap),
-        None => app.emit_to(
-            LABEL,
+        Some(snap) => app.emit("snapshot", snap),
+        None => app.emit(
             "lineup",
             Lineup {
                 providers,
@@ -148,50 +259,101 @@ pub fn publish(
             },
         ),
     };
-    if let (Some(tray), Some(shell)) = (app.try_state::<Tray>(), app.try_state::<Shell>()) {
-        tray.update(shell.lang, all);
+    if let (Some(tray), Some(shell), Some(hub)) =
+        (app.try_state::<Tray>(), app.try_state::<Shell>(), hub(app))
+    {
+        tray.update(shell.lang(&hub.config()), all);
     }
 }
 
-pub fn settle(app: &AppHandle) {
-    let Some(hud) = window(app) else {
+pub fn announce(app: &AppHandle, config: &HudConfig) {
+    let Some(shell) = app.try_state::<Shell>() else {
         return;
     };
-    let Some(cur) = current_rect(&hud) else {
-        return;
-    };
-    let areas: Vec<Rect> = hud
-        .available_monitors()
-        .unwrap_or_default()
-        .iter()
-        .map(area)
-        .collect();
-    let next = match placement::best_area(cur, &areas) {
-        Some(i) => Some(placement::clamp_into(cur, areas[i])),
-        None => default_rect(&hud, cur, None),
-    };
-    if let Some(next) = next.filter(|n| *n != cur) {
-        platform::set_rect(&hud, next);
+    let lang = shell.lang(config);
+    if let Some(tray) = app.try_state::<Tray>() {
+        tray.sync(lang, config);
     }
+    settings::retitle(app, lang);
+    let _ = app.emit("config", ConfigEvent { lang, config });
+}
+
+pub fn register_shortcut(app: &AppHandle, key: Option<&str>) {
+    let keys = app.global_shortcut();
+    let _ = keys.unregister_all();
+    let error = key.and_then(|k| keys.register(k).err().map(|e| e.to_string()));
+    if let Some(e) = &error {
+        eprintln!("the global shortcut could not be registered: {e}");
+    }
+    if let Some(shell) = app.try_state::<Shell>() {
+        *shell
+            .shortcut_error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = error;
+    }
+}
+
+pub fn check_shortcut(patch: &Map<String, Value>) -> Result<(), Rejected> {
+    match patch.get("shortcut").and_then(Value::as_str) {
+        Some(s) if !s.trim().is_empty() && s.trim().parse::<Shortcut>().is_err() => Err(
+            Rejected::from([("shortcut".to_string(), Invalid::Shortcut)]),
+        ),
+        _ => Ok(()),
+    }
+}
+
+pub fn change(app: &AppHandle, patch: &Map<String, Value>) -> Result<(), Rejected> {
+    check_shortcut(patch)?;
+    let Some(hub) = hub(app) else {
+        return Ok(());
+    };
+    let c = hub.patch(patch)?;
+    applied(app, &c);
+    Ok(())
+}
+
+fn applied(app: &AppHandle, c: &Change) {
+    let (before, after) = (&c.before, &c.after);
+    if let Some(hud) = window(app) {
+        if before.pinned != after.pinned {
+            platform::set_pinned(&hud, after.pinned);
+        }
+        if before.content_protection != after.content_protection {
+            let _ = hud.set_content_protected(after.content_protection);
+        }
+    }
+    if before.shortcut != after.shortcut {
+        register_shortcut(app, after.shortcut.as_deref());
+    }
+    if before.top_offset != after.top_offset {
+        place(app);
+    }
+    announce(app, after);
 }
 
 pub fn reset_position(app: &AppHandle) {
-    let Some(hud) = window(app) else {
+    let (Some(hud), Some(shell), Some(hub)) = (window(app), app.try_state::<Shell>(), hub(app))
+    else {
         return;
     };
-    let Some(cur) = current_rect(&hud) else {
+    let unit = platform::unit(&hud);
+    let frame = *shell.frame();
+    let screens = screens(app);
+    let Some(i) = panel_now(&frame, unit).and_then(|p| screen_of(&screens, p)) else {
         return;
     };
-    let monitor = hud.current_monitor().ok().flatten();
-    if let Some(next) = default_rect(&hud, cur, monitor) {
-        platform::set_rect(&hud, next);
-    }
+    let key = screens[i].key.clone();
+    hub.remember(|c| {
+        c.positions.remove(&key);
+        c.last_monitor = Some(key.clone());
+    });
+    place(app);
 }
 
 pub fn show(app: &AppHandle) {
-    if let (Some(hud), Some(shell)) = (window(app), app.try_state::<Shell>()) {
-        platform::show(&hud, shell.pinned());
-        settle(app);
+    if let (Some(hud), Some(hub)) = (window(app), hub(app)) {
+        platform::show(&hud, hub.config().pinned);
+        place(app);
     }
 }
 
@@ -203,34 +365,27 @@ pub fn toggle(app: &AppHandle) {
     }
 }
 
-fn pin(app: &AppHandle, on: bool) {
-    if let Some(shell) = app.try_state::<Shell>() {
-        shell.pinned.store(on, Ordering::SeqCst);
+fn tray_check(app: &AppHandle, key: &str, read: impl Fn(&Tray) -> bool) {
+    let Some(on) = app.try_state::<Tray>().map(|t| read(&t)) else {
+        return;
+    };
+    let mut patch = Map::new();
+    patch.insert(key.to_string(), json!(on));
+    if change(app, &patch).is_err()
+        && let Some(hub) = hub(app)
+    {
+        announce(app, &hub.config());
     }
-    if let Some(hud) = window(app) {
-        platform::set_pinned(&hud, on);
-    }
-    if let Some(tray) = app.try_state::<Tray>() {
-        tray.set_pinned(on);
-    }
-    let _ = app.emit_to(LABEL, "pinned", on);
 }
 
 pub fn menu_action(app: &AppHandle, id: &str) {
     match id {
         "toggle" => toggle(app),
-        "pin" => {
-            if let Some(tray) = app.try_state::<Tray>() {
-                pin(app, tray.pinned());
-            }
-        }
-        "protect" => {
-            if let (Some(tray), Some(hud)) = (app.try_state::<Tray>(), window(app)) {
-                let _ = hud.set_content_protected(tray.protected());
-            }
-        }
+        "settings" => settings::open(app),
+        "pin" => tray_check(app, "pinned", Tray::pinned),
+        "protect" => tray_check(app, "contentProtection", Tray::protected),
         "refresh" => {
-            if let Some(hub) = app.try_state::<Arc<Hub>>() {
+            if let Some(hub) = hub(app) {
                 hub.refresh();
             }
         }
@@ -242,19 +397,14 @@ pub fn menu_action(app: &AppHandle, id: &str) {
 
 #[tauri::command]
 pub fn hud_state(shell: State<'_, Shell>, hub: State<'_, Arc<Hub>>) -> HudState {
+    let config = hub.config();
     HudState {
-        lang: shell.lang,
+        lang: shell.lang(&config),
         material: shell.material,
-        platform: if cfg!(target_os = "macos") {
-            "macos"
-        } else {
-            "windows"
-        },
-        pinned: shell.pinned(),
+        platform: platform_name(),
         providers: hub.providers(),
         snapshots: hub.snapshots(),
-        config: hub.config(),
-        saves_config: hub.saves_config(),
+        config,
     }
 }
 
@@ -264,23 +414,19 @@ pub fn refresh(hub: State<'_, Arc<Hub>>) {
 }
 
 #[tauri::command]
-pub fn retry_provider(hub: State<'_, Arc<Hub>>, provider: ProviderId) {
-    hub.retry(provider);
+pub fn set_pinned(app: AppHandle, pinned: bool) -> Result<(), Rejected> {
+    let mut patch = Map::new();
+    patch.insert("pinned".into(), json!(pinned));
+    change(&app, &patch)
 }
 
 #[tauri::command]
-pub fn update_config(hub: State<'_, Arc<Hub>>, config: HudConfig) -> Result<(), String> {
-    hub.update_config(config)
-}
-
-#[tauri::command]
-pub fn set_power(hub: State<'_, Arc<Hub>>, suspended: bool) {
-    hub.set_suspended(suspended);
-}
-
-#[tauri::command]
-pub fn set_pinned(app: AppHandle, pinned: bool) {
-    pin(&app, pinned);
+pub fn set_pill(app: AppHandle, shell: State<'_, Shell>, hub: State<'_, Arc<Hub>>, pill: bool) {
+    if pill {
+        shell.frame().side = None;
+    }
+    hub.remember(|c| c.pill = pill);
+    announce(&app, &hub.config());
 }
 
 #[tauri::command]
@@ -289,52 +435,151 @@ pub fn hide_hud(window: WebviewWindow) {
 }
 
 #[tauri::command]
-pub fn resize_hud(window: WebviewWindow, shell: State<'_, Shell>, width: f64, height: f64) {
+pub async fn open_settings(app: AppHandle) {
+    settings::open(&app);
+}
+
+#[tauri::command]
+pub fn resize_hud(
+    window: WebviewWindow,
+    shell: State<'_, Shell>,
+    hub: State<'_, Arc<Hub>>,
+    width: f64,
+    height: f64,
+) {
     if !(width.is_finite() && height.is_finite()) {
         return;
     }
-    let (width, height) = (
-        width.clamp(MIN_SIDE, MAX_SIDE),
-        height.clamp(MIN_SIDE, MAX_SIDE),
-    );
-    let (Some(cur), Ok(scale)) = (current_rect(&window), window.scale_factor()) else {
-        return;
+    let frame = {
+        let mut f = shell.frame();
+        f.size = (
+            width.clamp(MIN_SIDE, MAX_SIDE),
+            height.clamp(MIN_SIDE, MAX_SIDE),
+        );
+        *f
     };
-    let next = placement::anchor_resize(cur, width, height, scale);
-    if next != cur {
-        platform::set_rect(&window, next);
+    if frame.grab.is_none() {
+        apply(&window, frame);
     }
     if !shell.shown.swap(true, Ordering::SeqCst) {
-        platform::show(&window, shell.pinned());
+        platform::show(&window, hub.config().pinned);
     }
 }
 
 #[tauri::command]
-pub fn drag_start(window: WebviewWindow, shell: State<'_, Shell>) {
-    if let (Ok(cursor), Ok(origin)) = (window.cursor_position(), window.outer_position()) {
-        *shell.drag.lock().unwrap_or_else(PoisonError::into_inner) = Some(Drag { cursor, origin });
+pub fn hover_hud(
+    app: AppHandle,
+    window: WebviewWindow,
+    shell: State<'_, Shell>,
+    hub: State<'_, Arc<Hub>>,
+    inside: bool,
+) -> Option<Side> {
+    let frame = *shell.frame();
+    if frame.grab.is_some() {
+        return frame.side;
+    }
+    let unit = platform::unit(&window);
+    let side = if !inside {
+        let still = platform::cursor(&app)
+            .zip(platform::window_rect(&window))
+            .is_some_and(|((x, y), r)| r.contains(x, y));
+        frame.side.filter(|_| still)
+    } else if hub.config().pill {
+        None
+    } else if frame.side.is_some() {
+        frame.side
+    } else {
+        panel_now(&frame, unit).map(|panel| {
+            let screens = screens(&app);
+            screen_of(&screens, panel).map_or(Side::Below, |i| {
+                placement::hover_side(panel, placement::band_px(unit), screens[i].work)
+            })
+        })
+    };
+    let mut f = shell.frame();
+    if f.grab.is_none() {
+        f.side = side;
+    }
+    f.side
+}
+
+#[tauri::command]
+pub fn drag_start(shell: State<'_, Shell>, x: f64, y: f64) {
+    if x.is_finite() && y.is_finite() {
+        shell.frame().grab = Some((x, y));
     }
 }
 
 #[tauri::command]
-pub fn drag_move(window: WebviewWindow, shell: State<'_, Shell>) {
-    let drag = shell.drag.lock().unwrap_or_else(PoisonError::into_inner);
-    if let (Some(d), Ok(now)) = (drag.as_ref(), window.cursor_position()) {
-        let x = f64::from(d.origin.x) + (now.x - d.cursor.x).round();
-        let y = f64::from(d.origin.y) + (now.y - d.cursor.y).round();
-        platform::move_to(&window, x as i32, y as i32);
+pub fn drag_move(app: AppHandle, window: WebviewWindow, shell: State<'_, Shell>) {
+    let Some(grab) = shell.frame().grab else {
+        return;
+    };
+    if let Some(cursor) = platform::cursor(&app) {
+        let (x, y) = placement::drag_origin(cursor, grab, platform::unit(&window));
+        platform::move_to(&window, x, y);
     }
 }
 
 #[tauri::command]
-pub fn drag_end(app: AppHandle, shell: State<'_, Shell>) {
-    if shell
-        .drag
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
-        .is_some()
-    {
-        settle(&app);
+pub fn drag_end(
+    app: AppHandle,
+    window: WebviewWindow,
+    shell: State<'_, Shell>,
+    hub: State<'_, Arc<Hub>>,
+) -> Option<Side> {
+    let frame = {
+        let mut f = shell.frame();
+        if f.grab.take().is_none() {
+            return f.side;
+        }
+        *f
+    };
+    let unit = platform::unit(&window);
+    let Some(win) = platform::window_rect(&window) else {
+        return frame.side;
+    };
+    let panel = placement::panel_of(win, band(frame.side, unit));
+    let screens = screens(&app);
+    let Some(i) = screen_of(&screens, panel) else {
+        return frame.side;
+    };
+    let s = &screens[i];
+    let settled = placement::clamp_into(panel, s.work);
+    let offset = placement::offset_of(settled, s);
+    hub.remember(|c| {
+        c.positions.insert(s.key.clone(), offset);
+        c.last_monitor = Some(s.key.clone());
+    });
+    let side = frame
+        .side
+        .map(|_| placement::hover_side(settled, placement::band_px(unit), s.work));
+    let mut f = shell.frame();
+    f.anchor = Some(placement::anchor_of(settled));
+    f.side = side;
+    side
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn language_setting_overrides_the_system() {
+        assert_eq!(lang_for(Lang::Ko, Language::Auto), Lang::Ko);
+        assert_eq!(lang_for(Lang::Ko, Language::En), Lang::En);
+        assert_eq!(lang_for(Lang::En, Language::Ko), Lang::Ko);
+    }
+
+    #[test]
+    fn bad_shortcuts_are_refused_before_saving() {
+        let patch = |v: Value| v.as_object().cloned().unwrap();
+        assert!(check_shortcut(&patch(json!({"shortcut": "Ctrl+Alt+U"}))).is_ok());
+        assert!(check_shortcut(&patch(json!({"shortcut": "CmdOrCtrl+Shift+F12"}))).is_ok());
+        assert!(check_shortcut(&patch(json!({"shortcut": null}))).is_ok());
+        assert_eq!(
+            check_shortcut(&patch(json!({"shortcut": "Ctrl+Nope"}))).unwrap_err(),
+            Rejected::from([("shortcut".to_string(), Invalid::Shortcut)])
+        );
     }
 }

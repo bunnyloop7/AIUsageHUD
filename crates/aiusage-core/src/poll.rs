@@ -9,6 +9,8 @@ const OPENCODE_INTERVAL: i64 = 10 * MINUTE;
 const ACTIVE_WINDOW: i64 = 10 * MINUTE;
 const SETTLE: i64 = 30 * SECOND;
 const RESET_DELAY: i64 = 5 * SECOND;
+const SELF_WRITE_GRACE: i64 = 5 * SECOND;
+const QUIET_KEPT: usize = 4;
 const WAKE_DELAY: i64 = 5 * SECOND;
 const MANUAL_COOLDOWN: i64 = 10 * SECOND;
 const BACKOFF_MINUTES: [i64; 5] = [1, 2, 4, 8, 15];
@@ -48,7 +50,7 @@ pub struct Plan {
     pub wake_at: Option<i64>,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Tool {
     enabled: bool,
     running: bool,
@@ -63,6 +65,17 @@ struct Tool {
     activity: Option<i64>,
     active_since: Option<i64>,
     reset_at: Option<i64>,
+    quiet: Vec<(i64, i64)>,
+}
+
+impl Tool {
+    fn own_write(&self, at: i64) -> bool {
+        (self.running && self.started.is_some_and(|s| at >= s))
+            || self
+                .quiet
+                .iter()
+                .any(|&(from, to)| (from..=to).contains(&at))
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -107,6 +120,9 @@ impl Poller {
 
     pub fn activity(&mut self, provider: ProviderId, at: i64) {
         let t = self.tool(provider);
+        if t.own_write(at) {
+            return;
+        }
         if t.started.is_none_or(|s| at > s) && t.active_since.is_none() {
             t.active_since = Some(at);
         }
@@ -126,6 +142,13 @@ impl Poller {
             t.soon = earliest(t.soon, Some(now));
         }
         true
+    }
+
+    pub fn nudge(&mut self, provider: ProviderId, now: i64) {
+        let t = self.tool(provider);
+        if t.enabled {
+            t.soon = earliest(t.soon, Some(now));
+        }
     }
 
     pub fn lock_lifted(&mut self, provider: ProviderId, now: i64) {
@@ -156,6 +179,12 @@ impl Poller {
         now: i64,
     ) {
         let t = self.tool(provider);
+        if let Some(started) = t.started.filter(|_| t.running) {
+            if t.quiet.len() == QUIET_KEPT {
+                t.quiet.remove(0);
+            }
+            t.quiet.push((started, now + SELF_WRITE_GRACE));
+        }
         t.running = false;
         t.outcome = Some(outcome);
         if outcome == Outcome::Transient {
@@ -316,6 +345,43 @@ mod tests {
         );
         p.activity(C, T0 + 8 * MINUTE + 5 * SECOND);
         assert_eq!(started(&p.poll(T0 + 8 * MINUTE + 10 * SECOND)), [C]);
+    }
+
+    #[test]
+    fn files_written_by_the_query_itself_are_not_activity() {
+        let k = ProviderId::Kiro;
+        let mut p = only(k);
+        assert_eq!(started(&p.poll(T0)), [k]);
+        p.activity(k, T0 + 2 * SECOND);
+        p.finished(k, Outcome::Ok, None, 0.0, T0 + 10 * SECOND);
+        p.activity(k, T0 + 15 * SECOND);
+        assert_eq!(p.poll(T0 + 30 * SECOND).wake_at, Some(T0 + 20 * MINUTE));
+        assert_eq!(p.poll(T0 + 4 * MINUTE).wake_at, Some(T0 + 20 * MINUTE));
+
+        p.activity(k, T0 + 16 * SECOND);
+        assert_eq!(p.poll(T0 + 30 * SECOND).wake_at, Some(T0 + 3 * MINUTE));
+        run_once(&mut p, k, T0 + 3 * MINUTE, Outcome::Ok);
+        p.activity(k, T0 + 3 * MINUTE + 4 * SECOND);
+        assert_eq!(
+            p.poll(T0 + 3 * MINUTE + 10 * SECOND).wake_at,
+            Some(T0 + 6 * MINUTE)
+        );
+        p.activity(k, T0 + 2 * SECOND);
+        assert_eq!(
+            p.poll(T0 + 3 * MINUTE + 10 * SECOND).wake_at,
+            Some(T0 + 6 * MINUTE)
+        );
+    }
+
+    #[test]
+    fn a_nudge_queries_an_enabled_tool_soon() {
+        let mut p = only(C);
+        run_once(&mut p, C, T0, Outcome::Problem);
+        p.nudge(C, T0 + MINUTE);
+        assert_eq!(started(&p.poll(T0 + MINUTE)), [C]);
+        p.set_enabled(C, false, T0 + 2 * MINUTE);
+        p.nudge(C, T0 + 2 * MINUTE);
+        assert_eq!(p.poll(T0 + 2 * MINUTE), Plan::default());
     }
 
     #[test]

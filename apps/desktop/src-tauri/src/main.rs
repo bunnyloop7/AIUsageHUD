@@ -6,6 +6,7 @@ mod hud;
 mod i18n;
 mod placement;
 mod platform;
+mod settings;
 mod tray;
 
 use aiusage_core::Store;
@@ -15,9 +16,11 @@ use platform::Material;
 use std::path::Path;
 use std::sync::Arc;
 use tauri::{Manager, RunEvent, WindowEvent};
+use tauri_plugin_autostart::MacosLauncher;
+use tauri_plugin_global_shortcut::ShortcutState;
 
 fn main() {
-    let lang = Lang::from_locale(&platform::locale());
+    let os_lang = Lang::from_locale(&platform::locale());
     let fixture = std::env::var_os("AIUSAGEHUD_FIXTURE").map(|p| hub::load_fixture(Path::new(&p)));
     let store = if fixture.is_none() {
         Store::open_default()
@@ -28,33 +31,56 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             hud::show(app);
         }))
-        .manage(hud::Shell::new(lang, Material::requested()))
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state == ShortcutState::Pressed {
+                        hud::toggle(app);
+                    }
+                })
+                .build(),
+        )
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            None,
+        ))
+        .manage(hud::Shell::new(os_lang, Material::requested()))
         .invoke_handler(tauri::generate_handler![
             hud::hud_state,
             hud::refresh,
-            hud::retry_provider,
-            hud::update_config,
-            hud::set_power,
             hud::set_pinned,
+            hud::set_pill,
             hud::hide_hud,
+            hud::open_settings,
             hud::resize_hud,
+            hud::hover_hud,
             hud::drag_start,
             hud::drag_move,
             hud::drag_end,
+            settings::settings_state,
+            settings::patch_config,
+            settings::retry_provider,
+            settings::set_autostart,
+            settings::open_data_dir,
         ])
-        .on_window_event(|window, event| match event {
-            WindowEvent::CloseRequested { api, .. } => {
-                api.prevent_close();
-                if let Some(hud) = window.app_handle().get_webview_window(hud::LABEL) {
-                    platform::hide(&hud);
+        .on_window_event(|window, event| {
+            if window.label() != hud::LABEL {
+                return;
+            }
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    if let Some(hud) = window.app_handle().get_webview_window(hud::LABEL) {
+                        platform::hide(&hud);
+                    }
                 }
+                WindowEvent::ScaleFactorChanged { .. } => {
+                    let app = window.app_handle().clone();
+                    let inner = app.clone();
+                    let _ = app.run_on_main_thread(move || hud::place(&inner));
+                }
+                _ => {}
             }
-            WindowEvent::ScaleFactorChanged { .. } => {
-                let app = window.app_handle().clone();
-                let inner = app.clone();
-                let _ = app.run_on_main_thread(move || hud::settle(&inner));
-            }
-            _ => {}
         })
         .setup(move |app| {
             #[cfg(target_os = "macos")]
@@ -64,9 +90,11 @@ fn main() {
                 hud::publish(&handle, snap, providers, all);
             }));
             app.manage(Arc::clone(&hub));
-            let tray = tray::build(app.handle(), lang, true)?;
-            app.manage(tray);
+            let config = hub.config();
+            let lang = app.state::<hud::Shell>().lang(&config);
+            app.manage(tray::build(app.handle(), lang, &config)?);
             hud::create(app.handle())?;
+            hud::register_shortcut(app.handle(), config.shortcut.as_deref());
             hub.start();
             Ok(())
         })
@@ -85,33 +113,87 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    const COMMANDS: &[&str] = &[
+    use serde_json::Value;
+
+    const HUD: &[&str] = &[
         "hud_state",
         "refresh",
-        "retry_provider",
-        "update_config",
-        "set_power",
         "set_pinned",
+        "set_pill",
         "hide_hud",
+        "open_settings",
         "resize_hud",
+        "hover_hud",
         "drag_start",
         "drag_move",
         "drag_end",
     ];
+    const SETTINGS: &[&str] = &[
+        "settings_state",
+        "refresh",
+        "patch_config",
+        "retry_provider",
+        "set_autostart",
+        "open_data_dir",
+    ];
+    const SETTINGS_ONLY: &[&str] = &[
+        "settings_state",
+        "patch_config",
+        "retry_provider",
+        "set_autostart",
+        "open_data_dir",
+    ];
 
-    #[test]
-    fn capability_allows_exactly_the_app_commands() {
-        let text = include_str!("../capabilities/hud.json");
-        let cap: serde_json::Value = serde_json::from_str(text).unwrap();
-        let allowed: Vec<String> = cap["permissions"]
+    fn allowed(text: &str, window: &str) -> Vec<String> {
+        let cap: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(cap["windows"], serde_json::json!([window]));
+        let perms: Vec<&str> = cap["permissions"]
             .as_array()
             .unwrap()
             .iter()
-            .filter_map(|p| p.as_str())
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(
+            perms
+                .iter()
+                .all(|p| p.starts_with("allow-") || p.starts_with("core:event:allow-")),
+            "{perms:?}"
+        );
+        perms
+            .iter()
             .filter_map(|p| p.strip_prefix("allow-"))
             .map(|p| p.replace('-', "_"))
-            .collect();
-        assert_eq!(allowed, COMMANDS);
-        assert_eq!(cap["windows"], serde_json::json!(["hud"]));
+            .collect()
+    }
+
+    #[test]
+    fn each_window_gets_only_its_own_commands() {
+        let hud = allowed(include_str!("../capabilities/hud.json"), "hud");
+        let settings = allowed(include_str!("../capabilities/settings.json"), "settings");
+        assert_eq!(hud, HUD);
+        assert_eq!(settings, SETTINGS);
+        for cmd in SETTINGS_ONLY {
+            assert!(!hud.iter().any(|c| c == cmd), "{cmd}");
+        }
+        for gone in ["update_config", "set_power"] {
+            assert!(!hud.iter().chain(&settings).any(|c| c == gone), "{gone}");
+        }
+    }
+
+    #[test]
+    fn the_build_manifest_lists_every_command_once() {
+        let build = include_str!("../build.rs");
+        let mut all: Vec<&str> = HUD.iter().chain(SETTINGS).copied().collect();
+        all.sort();
+        all.dedup();
+        for cmd in &all {
+            assert_eq!(build.matches(&format!("\"{cmd}\"")).count(), 1, "{cmd}");
+        }
+        assert_eq!(build.matches("\",").count(), all.len());
+        let conf: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(
+            conf["app"]["security"]["capabilities"],
+            serde_json::json!(["hud", "settings"])
+        );
     }
 }

@@ -1,18 +1,25 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { applyTheme } from "./theme.ts";
 import {
   buildRows,
   formatAge,
   formatCountdown,
+  formatFull,
   formatPercent,
+  formatReset,
+  hintText,
   pillRows,
+  shownPercent,
   text,
   untilNextMinute,
+  type Config,
   type DataRow,
   type Key,
   type Lang,
   type Level,
-  type Row,
+  type NoteRow,
+  type Side,
   type Snapshot,
 } from "./view.ts";
 
@@ -20,15 +27,16 @@ interface HudState {
   lang: Lang;
   material: "frosted" | "native";
   platform: "windows" | "macos";
-  pinned: boolean;
   providers: string[];
   snapshots: Snapshot[];
+  config: Config;
 }
 
 const HUD_WIDTH = 224;
 const PILL_WIDTH = 142;
 const PILL_HEIGHT = 26;
 const DRAG_THRESHOLD = 4;
+const LEAVE_DELAY = 150;
 
 const ICONS: Record<Level | "note" | "stale", string[]> = {
   normal: [],
@@ -55,9 +63,11 @@ const pinBtn = byId<HTMLButtonElement>("b-pin");
 const snaps = new Map<string, Snapshot>();
 let hud: HudState | null = null;
 let order: string[] | null = null;
-let pill = false;
+let band: Side | null = null;
 let sentSize = "";
 let minuteTimer: number | undefined;
+let leaveTimer: number | undefined;
+let inside = false;
 
 function lang(): Lang {
   return hud?.lang ?? "en";
@@ -65,6 +75,10 @@ function lang(): Lang {
 
 function t(key: Key, value = ""): string {
   return text(lang(), key, value);
+}
+
+function pill(): boolean {
+  return hud?.config.pill ?? false;
 }
 
 const iconCache = new Map<string, HTMLTemplateElement>();
@@ -92,51 +106,61 @@ function levelWord(level: Level): string {
 }
 
 function dataRow(row: DataRow, now: number): HTMLElement {
+  const config = hud?.config;
+  const display = config?.display ?? "used";
+  const format = config?.resetFormat ?? "countdown";
   const el = document.createElement("div");
-  el.className = `row level-${row.level}${row.stale ? " stale" : ""}`;
+  el.className = `row level-${row.level}${row.stale ? " stale" : ""}${row.cont ? " cont" : ""}`;
   el.setAttribute("role", "listitem");
   const mark = span("mark");
   if (row.level !== "normal") mark.append(icon(row.level));
-  else if (row.stale) mark.append(icon("stale"));
-  const remaining = row.resetsAt !== null && row.resetsAt > now ? row.resetsAt - now : null;
+  else if (row.stale && !row.cont) mark.append(icon("stale"));
+  const future = row.resetsAt !== null && row.resetsAt > now ? row.resetsAt : null;
   const age = row.observedAt !== null ? formatAge(now - row.observedAt) : "";
-  const time = row.stale
-    ? t("ui.ago", age)
-    : remaining !== null
-      ? formatCountdown(remaining)
-      : "—";
+  const time = row.stale && !row.cont ? t("ui.ago", age) : future !== null ? formatReset(lang(), future, now, format) : "—";
+  const shown = shownPercent(row.percent, display);
   const bar = span("bar");
   const fill = span("fill");
-  fill.style.setProperty("--fill", `${row.percent}%`);
+  fill.style.setProperty("--fill", `${shown}%`);
   bar.append(fill);
   el.append(
     mark,
-    span("name", row.name),
+    span("name", row.cont ? "" : row.name),
     span("label", row.label),
-    span("pct", formatPercent(row.percent)),
+    span("pct", formatPercent(shown)),
     span("time", time),
     bar,
   );
+  const amount = t(display === "remaining" ? "ui.left" : "ui.used", formatPercent(shown));
+  const reset =
+    future === null
+      ? ""
+      : format === "datetime"
+        ? t("ui.resetsAt", formatFull(lang(), future))
+        : t("ui.resets", formatCountdown(future - now));
   const parts = [
-    `${row.name} ${row.label} ${formatPercent(row.percent)}`,
+    `${row.name} ${row.label} ${amount}`,
     levelWord(row.level),
-    remaining !== null ? t("ui.resets", formatCountdown(remaining)) : "",
+    reset,
     row.stale ? t("ui.updated", age) : "",
     row.stale && row.trouble ? row.trouble : "",
+    row.stale ? hintText(lang(), row.hint) : "",
   ].filter(Boolean);
   el.title = parts.join(" · ");
   el.setAttribute("aria-label", el.title);
   return el;
 }
 
-function noteRow(name: string, reason: Key, trouble: string | null): HTMLElement {
+function noteRow(row: NoteRow): HTMLElement {
   const el = document.createElement("div");
   el.className = "row note";
   el.setAttribute("role", "listitem");
   const mark = span("mark");
   mark.append(icon("note"));
-  el.append(mark, span("name", name), span("reason", t(reason)));
-  el.title = [name, t(reason), trouble ?? ""].filter(Boolean).join(" · ");
+  el.append(mark, span("name", row.name), span("reason", t(row.reason)));
+  el.title = [row.name, t(row.reason), hintText(lang(), row.hint), row.trouble ?? ""]
+    .filter(Boolean)
+    .join(" · ");
   el.setAttribute("aria-label", el.title);
   return el;
 }
@@ -149,34 +173,33 @@ function hintRow(key: Key): HTMLElement {
   return el;
 }
 
-function currentRows(): Row[] {
-  return buildRows([...snaps.values()], order ?? []);
-}
-
 function render(): void {
   const now = Date.now();
-  const rows = currentRows();
-  root.classList.toggle("is-pill", pill);
-  panelEl.hidden = pill;
-  pillEl.hidden = !pill;
-  if (pill) {
-    const top = pillRows(rows);
+  const config = hud?.config;
+  const isPill = pill();
+  root.classList.toggle("is-pill", isPill);
+  panelEl.hidden = isPill;
+  pillEl.hidden = !isPill;
+  if (isPill) {
+    const top = pillRows(buildRows([...snaps.values()], order ?? []));
+    const display = config?.display ?? "used";
     pillEl.replaceChildren();
     if (top.length === 0) pillEl.append(span("pill-item", "—"));
     top.forEach((r, i) => {
       if (i > 0) pillEl.append(span("pill-sep", "·"));
       const item = span(`pill-item level-${r.level}${r.stale ? " stale" : ""}`);
       if (r.level !== "normal") item.append(icon(r.level));
-      item.append(document.createTextNode(`${r.short} ${formatPercent(r.percent)}`));
+      item.append(document.createTextNode(`${r.short} ${formatPercent(shownPercent(r.percent, display))}`));
       pillEl.append(item);
     });
-    const summary = top.map((r) => `${r.name} ${r.label} ${formatPercent(r.percent)}`).join(" · ");
+    const summary = top
+      .map((r) => `${r.name} ${r.label} ${formatPercent(shownPercent(r.percent, display))}`)
+      .join(" · ");
     pillEl.title = [t("ui.expand"), summary].filter(Boolean).join(" · ");
     pillEl.setAttribute("aria-label", pillEl.title);
   } else {
-    const children: HTMLElement[] = rows.map((r) =>
-      r.kind === "data" ? dataRow(r, now) : noteRow(r.name, r.reason, r.trouble),
-    );
+    const rows = buildRows([...snaps.values()], order ?? [], config?.layout);
+    const children: HTMLElement[] = rows.map((r) => (r.kind === "data" ? dataRow(r, now) : noteRow(r)));
     if (children.length === 0) {
       const reported = (order ?? []).every((p) => snaps.has(p));
       children.push(hintRow(reported ? "ui.none" : "ui.loading"));
@@ -188,13 +211,30 @@ function render(): void {
   syncSize();
 }
 
-function syncSize(): void {
-  const width = pill ? PILL_WIDTH : HUD_WIDTH;
-  const height = pill ? PILL_HEIGHT : Math.ceil(root.getBoundingClientRect().height);
-  const key = `${width}x${height}`;
-  if (key === sentSize || height <= 0) return;
+function syncSize(force = false): void {
+  const isPill = pill();
+  const width = isPill ? PILL_WIDTH : HUD_WIDTH;
+  const height = isPill ? PILL_HEIGHT : Math.ceil(panelEl.getBoundingClientRect().height);
+  const key = `${width}x${height}:${band ?? ""}`;
+  if ((!force && key === sentSize) || height <= 0) return;
   sentSize = key;
   void invoke("resize_hud", { width, height });
+}
+
+function setBand(side: Side | null): void {
+  band = side;
+  if (side) root.dataset.band = side;
+  root.classList.toggle("expanded", side !== null);
+  syncSize(true);
+}
+
+async function hover(now: boolean): Promise<void> {
+  const side = await invoke<Side | null>("hover_hud", { inside: now });
+  setBand(side);
+  if (!now && side !== null && !inside) {
+    window.clearTimeout(leaveTimer);
+    leaveTimer = window.setTimeout(() => void hover(false), LEAVE_DELAY);
+  }
 }
 
 function scheduleMinute(): void {
@@ -205,18 +245,13 @@ function scheduleMinute(): void {
   }, untilNextMinute(Date.now()) + 25);
 }
 
-function setPinned(on: boolean): void {
-  if (hud) hud.pinned = on;
-  pinBtn.setAttribute("aria-pressed", String(on));
-  pinBtn.classList.toggle("on", on);
-}
-
 function labelButtons(platform: HudState["platform"]): void {
   const labels: [string, Key][] = [
     ["b-pin", "ui.pin"],
     ["b-pill", "ui.pill"],
     ["b-hide", platform === "macos" ? "ui.hide.menubar" : "ui.hide.tray"],
     ["b-refresh", "ui.refresh"],
+    ["b-settings", "ui.settings"],
   ];
   for (const [id, key] of labels) {
     const btn = byId<HTMLButtonElement>(id);
@@ -225,14 +260,30 @@ function labelButtons(platform: HudState["platform"]): void {
   }
 }
 
-let press: { x: number; y: number; id: number } | null = null;
+function applyConfig(next: Config, nextLang: Lang): void {
+  if (!hud) return;
+  const wasPill = hud.config.pill;
+  hud.config = next;
+  hud.lang = nextLang;
+  applyTheme(next.appearance, next.highContrast, hud.platform, nextLang);
+  labelButtons(hud.platform);
+  pinBtn.setAttribute("aria-pressed", String(next.pinned));
+  pinBtn.classList.toggle("on", next.pinned);
+  if (next.pill !== wasPill && next.pill) {
+    band = null;
+    root.classList.remove("expanded");
+  }
+  render();
+}
+
+let press: { x: number; y: number; clientX: number; clientY: number; id: number } | null = null;
 let dragging = false;
 let frame = 0;
 let suppressClick = false;
 
 function onPointerDown(e: PointerEvent): void {
   if (e.button !== 0) return;
-  press = { x: e.screenX, y: e.screenY, id: e.pointerId };
+  press = { x: e.screenX, y: e.screenY, clientX: e.clientX, clientY: e.clientY, id: e.pointerId };
   dragging = false;
   suppressClick = false;
 }
@@ -244,7 +295,7 @@ function onPointerMove(e: PointerEvent): void {
     dragging = true;
     root.setPointerCapture(e.pointerId);
     root.classList.add("dragging");
-    void invoke("drag_start");
+    void invoke("drag_start", { x: press.clientX, y: press.clientY });
   }
   if (frame === 0) {
     frame = requestAnimationFrame(() => {
@@ -266,15 +317,26 @@ function onPointerUp(e: PointerEvent): void {
   }
   root.classList.remove("dragging");
   if (root.hasPointerCapture(e.pointerId)) root.releasePointerCapture(e.pointerId);
-  void invoke("drag_move").then(() => invoke("drag_end"));
+  void invoke("drag_move")
+    .then(() => invoke<Side | null>("drag_end"))
+    .then((side) => setBand(side));
 }
-
 
 function wire(): void {
   root.addEventListener("pointerdown", onPointerDown);
   root.addEventListener("pointermove", onPointerMove);
   root.addEventListener("pointerup", onPointerUp);
   root.addEventListener("pointercancel", onPointerUp);
+  document.documentElement.addEventListener("pointerenter", () => {
+    inside = true;
+    window.clearTimeout(leaveTimer);
+    if (band === null && !dragging && !pill()) void hover(true);
+  });
+  document.documentElement.addEventListener("pointerleave", () => {
+    inside = false;
+    window.clearTimeout(leaveTimer);
+    leaveTimer = window.setTimeout(() => void hover(false), LEAVE_DELAY);
+  });
   root.addEventListener(
     "click",
     (e) => {
@@ -286,19 +348,14 @@ function wire(): void {
     },
     true,
   );
-  pinBtn.addEventListener("click", () => void invoke("set_pinned", { pinned: !(hud?.pinned ?? true) }));
-  byId("b-pill").addEventListener("click", () => {
-    pill = true;
-    render();
-  });
+  pinBtn.addEventListener("click", () => void invoke("set_pinned", { pinned: !(hud?.config.pinned ?? true) }));
+  byId("b-pill").addEventListener("click", () => void invoke("set_pill", { pill: true }));
   byId("b-hide").addEventListener("click", () => void invoke("hide_hud"));
   byId("b-refresh").addEventListener("click", () => void invoke("refresh"));
-  pillEl.addEventListener("click", () => {
-    pill = false;
-    render();
-  });
+  byId("b-settings").addEventListener("click", () => void invoke("open_settings"));
+  pillEl.addEventListener("click", () => void invoke("set_pill", { pill: false }));
   document.addEventListener("contextmenu", (e) => e.preventDefault());
-  new ResizeObserver(() => syncSize()).observe(root);
+  new ResizeObserver(() => syncSize()).observe(panelEl);
 }
 
 async function start(): Promise<void> {
@@ -313,15 +370,12 @@ async function start(): Promise<void> {
     for (const s of e.payload.snapshots) snaps.set(s.provider, s);
     render();
   });
-  await listen<boolean>("pinned", (e) => setPinned(e.payload));
+  await listen<{ lang: Lang; config: Config }>("config", (e) => applyConfig(e.payload.config, e.payload.lang));
   hud = await invoke<HudState>("hud_state");
   order ??= hud.providers;
   for (const s of hud.snapshots) if (!snaps.has(s.provider)) snaps.set(s.provider, s);
-  document.documentElement.lang = hud.lang;
-  document.documentElement.classList.add(`material-${hud.material}`, `platform-${hud.platform}`);
-  labelButtons(hud.platform);
-  setPinned(hud.pinned);
-  render();
+  document.documentElement.classList.add(`material-${hud.material}`);
+  applyConfig(hud.config, hud.lang);
   scheduleMinute();
 }
 
