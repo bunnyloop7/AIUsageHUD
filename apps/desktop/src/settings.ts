@@ -30,6 +30,12 @@ const CHOICES: Record<string, Choice[]> = {
     ["compact1Line", "settings.layout.compact1Line"],
     ["dual2Line", "settings.layout.dual2Line"],
   ],
+  compactWindow: [
+    ["fiveHour", "settings.compactWindow.fiveHour"],
+    ["sevenDay", "settings.compactWindow.sevenDay"],
+    ["monthly", "settings.compactWindow.monthly"],
+    ["auto", "settings.compactWindow.auto"],
+  ],
   display: [
     ["used", "settings.display.used"],
     ["remaining", "settings.display.remaining"],
@@ -111,11 +117,11 @@ function check(key: string, label: Key, note?: string): HTMLElement {
   return box;
 }
 
-function select(key: string, label: Key): HTMLElement {
+function select(key: string, label: Key, note?: string): HTMLElement {
   const sel = el("select");
   for (const [value, name] of CHOICES[key]) sel.append(el("option", { value }, t(name)));
   sel.addEventListener("change", () => void patch({ [key]: sel.value }));
-  return field(key, label, sel);
+  return field(key, label, sel, note);
 }
 
 function number(key: string, label: Key, min: number, max: number): HTMLElement {
@@ -206,6 +212,7 @@ function build(): void {
     section(
       "settings.display",
       select("layout", "settings.layout"),
+      select("compactWindow", "settings.compactWindow", t("settings.compactWindow.note")),
       select("display", "settings.displayMode"),
       select("resetFormat", "settings.resetFormat"),
       select("appearance", "settings.appearance"),
@@ -316,6 +323,9 @@ function update(): void {
   applyTheme(s.config.appearance, s.config.highContrast, s.platform, s.lang);
   const c = s.config;
   setValue("layout", c.layout);
+  setValue("compactWindow", c.compactWindow);
+  const compact = find<HTMLSelectElement>("f-compactWindow");
+  if (compact) compact.disabled = c.layout === "dual2Line";
   setValue("display", c.display);
   setValue("resetFormat", c.resetFormat);
   setValue("appearance", c.appearance);

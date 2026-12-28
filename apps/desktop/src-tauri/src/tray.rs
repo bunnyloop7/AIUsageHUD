@@ -164,7 +164,7 @@ impl Tray {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aiusage_core::{ProviderId, Slot, Thresholds, UsageWindow, decorate};
+    use aiusage_core::{Look, Pace, ProviderId, Slot, UsageWindow, decorate};
 
     #[test]
     fn summary_lists_the_tightest_limit_per_tool() {
@@ -188,7 +188,7 @@ mod tests {
         kiro.monthly = Some(UsageWindow::new(29.9, None));
         let mut snaps = [claude, ag, kiro];
         for s in &mut snaps {
-            decorate(s, Thresholds::default());
+            decorate(s, Look::default(), &Pace::default(), 0);
         }
         let (top, tip) = summary(Lang::En, &snaps);
         assert_eq!(top, Some((91.0, Level::Danger)));

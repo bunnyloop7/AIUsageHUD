@@ -10,9 +10,13 @@ import {
   formatFull,
   formatPercent,
   formatReset,
+  headerCells,
   hintOf,
   hintText,
+  liveOutlook,
   loginCommand,
+  outlookCell,
+  outlookNote,
   pillRows,
   shownPercent,
   text,
@@ -68,9 +72,71 @@ test("fixture rows cover every state", () => {
   const [claude, codex, ag, kiro, opencode] = rows;
   assert.ok(claude.kind === "data" && claude.label === "5h" && claude.level === "normal");
   assert.ok(codex.kind === "data" && codex.level === "warn" && codex.stale);
-  assert.ok(ag.kind === "data" && ag.level === "danger" && ag.percent === 90);
+  assert.ok(ag.kind === "data" && ag.level === "blocked" && ag.percent === 100 && ag.instead === "5h");
   assert.ok(kiro.kind === "note" && kiro.reason === "err.transient");
   assert.ok(opencode.kind === "note" && opencode.reason === "err.auth");
+  const outlooks = (mode: "compact1Line" | "dual2Line" | "headline") =>
+    buildRows(fixture, ORDER, mode).flatMap((r) => (r.kind === "data" ? [`${r.label}:${r.outlook}`] : []));
+  assert.deepEqual(outlooks("compact1Line"), ["5h:runsOut", "5h:runsOut", "7d:exhausted"]);
+  assert.deepEqual(outlooks("dual2Line"), [
+    "5h:runsOut",
+    "7d:safe",
+    "5h:runsOut",
+    "7d:unknown",
+    "5h:runsOut",
+    "7d:exhausted",
+  ]);
+  const [pillAg] = pillRows(buildRows(fixture, ORDER, "headline"));
+  assert.ok(pillAg.instead === null && pillAg.percent === 100);
+});
+
+test("the one-line view uses the chosen limit and the pill keeps the fullest", () => {
+  const snap: Snapshot = {
+    provider: "claude",
+    status: "ok",
+    installed: true,
+    stale: false,
+    headline: { ...head("Claude", "Cl", 80), kind: "sevenDay", label: "7d" },
+    compact: { ...head("Claude", "Cl", 30), outlook: "runsOut", runsOutAt: 5 },
+  };
+  const [one] = buildRows([snap], ORDER, "compact1Line");
+  assert.ok(one.kind === "data" && one.label === "5h" && one.outlook === "runsOut" && one.runsOutAt === 5);
+  assert.deepEqual(pillRows(buildRows([snap], ORDER, "headline")).map((r) => r.label), ["7d"]);
+  const [old] = buildRows([{ ...snap, compact: undefined }], ORDER);
+  assert.ok(old.kind === "data" && old.label === "7d" && old.outlook === "unknown" && old.runsOutAt === null);
+});
+
+test("the title row follows the language and the numbers shown", () => {
+  assert.deepEqual(headerCells("ko", "used"), ["이름", "주기", "사용량", "리셋", "예상 소진"]);
+  assert.deepEqual(headerCells("ko", "remaining"), ["이름", "주기", "남은량", "리셋", "예상 소진"]);
+  assert.deepEqual(headerCells("en", "used"), ["Tool", "Limit", "Used", "Reset", "Runs out"]);
+  assert.deepEqual(headerCells("en", "remaining"), ["Tool", "Limit", "Left", "Reset", "Runs out"]);
+});
+
+test("the runs-out column and its tooltip", () => {
+  const m = 60_000;
+  const now = Date.UTC(2025, 0, 2, 10, 0);
+  const at = now + 80 * m;
+  const reset = at + 40 * m;
+  assert.equal(outlookCell("ko", "runsOut", at, now), "1h20");
+  assert.equal(outlookCell("en", "runsOut", now + 11 * 1440 * m + 14 * 60 * m, now), "11d14h");
+  assert.equal(outlookCell("ko", "runsOut", now, now), "—");
+  assert.equal(outlookCell("en", "runsOut", null, now), "—");
+  assert.equal(liveOutlook("runsOut", now - 1, now), "unknown");
+  assert.equal(outlookCell("ko", "safe", null, now), "여유");
+  assert.equal(outlookCell("en", "safe", null, now), "OK");
+  assert.equal(outlookCell("ko", "exhausted", null, now), "소진");
+  assert.equal(outlookCell("en", "exhausted", null, now), "Out");
+  assert.equal(outlookCell("en", "unknown", null, now), "—");
+  const ko = outlookNote("ko", "runsOut", at, reset, now, "UTC");
+  assert.equal(ko, `지금 속도면 1h20 뒤(${formatFull("ko", at, "UTC")}) 소진, 리셋보다 40m 빠름`);
+  const en = outlookNote("en", "runsOut", at, reset, now, "UTC");
+  assert.equal(en, `At this pace it runs out in 1h20 (${formatFull("en", at, "UTC")}), 40m before the reset`);
+  assert.equal(outlookNote("en", "safe", null, reset, now), "At this pace it lasts until the reset");
+  assert.equal(outlookNote("ko", "runsOut", now - 1, reset, now), strings.ko["ui.outlook.unknown.note"]);
+  assert.equal(outlookNote("en", "exhausted", null, null, now), strings.en["ui.outlook.exhausted.note"]);
+  assert.equal(text("ko", "ui.instead", "5h", "7d"), "고른 5h 대신 소진된 7d 한도를 표시");
+  assert.equal(text("en", "ui.instead", "5h", "7d"), "Showing the used-up 7d limit instead of the chosen 5h");
 });
 
 test("locked tools explain the pause", () => {

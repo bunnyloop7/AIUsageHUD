@@ -157,6 +157,8 @@ pub struct SnapshotDTO {
     pub headline: Option<Headline>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rows: Vec<Headline>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact: Option<Headline>,
 }
 
 pub(crate) fn is_false(value: &bool) -> bool {
@@ -224,6 +226,7 @@ impl SnapshotDTO {
             name: String::new(),
             headline: None,
             rows: Vec::new(),
+            compact: None,
         }
     }
 
@@ -360,5 +363,6 @@ pub fn merge_snapshot(previous: Option<&SnapshotDTO>, fresh: SnapshotDTO, now: i
         name: fresh.name,
         headline: None,
         rows: Vec::new(),
+        compact: None,
     }
 }

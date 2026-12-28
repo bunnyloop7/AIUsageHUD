@@ -26,6 +26,7 @@ fn keepable(snap: &SnapshotDTO) -> Option<SnapshotDTO> {
         name: String::new(),
         headline: None,
         rows: Vec::new(),
+        compact: None,
         ..snap.clone()
     })
 }
@@ -135,8 +136,43 @@ mod tests {
         assert_eq!(r.five_hour, Some(UsageWindow::new(0.0, None)));
         assert_eq!(r.seven_day, Some(UsageWindow::new(10.0, Some(50_000))));
 
+        let mut shown = good(5_000, 50.0);
+        crate::headline::decorate(
+            &mut shown,
+            crate::headline::Look::default(),
+            &crate::pace::Pace::default(),
+            5_000,
+        );
+        assert!(shown.compact.is_some() && shown.headline.is_some());
+        assert!(cache.record(&shown));
+        let text = cache.to_json();
+        assert!(
+            !text.contains("compact") && !text.contains("headline") && !text.contains("outlook")
+        );
+
         store.write(CACHE_FILE, b"[1, 2").unwrap();
         assert_eq!(Cache::load(&store), Cache::default());
+        remove(&store);
+    }
+
+    #[test]
+    fn a_cache_from_the_previous_version_still_loads() {
+        let store = scratch("cache-previous");
+        let old = r#"{"version":1,"snapshots":[{"provider":"claude","status":"ok","installed":true,"fiveHour":{"usedPercent":42.0,"resetsAt":9000},"stale":false,"observedAt":1000,"headline":{"name":"Claude","short":"Cl","kind":"fiveHour","label":"5h","percent":42.0,"level":"normal"},"rows":[]}]}"#;
+        store.write(CACHE_FILE, old.as_bytes()).unwrap();
+        let restored = Cache::load(&store).restored(2_000);
+        assert_eq!(restored.len(), 1);
+        let r = &restored[0];
+        assert_eq!(r.five_hour, Some(UsageWindow::new(42.0, Some(9000))));
+        assert!(r.headline.is_none() && r.compact.is_none());
+        let head: crate::headline::Headline = serde_json::from_str(
+            r#"{"name":"Claude","short":"Cl","kind":"fiveHour","label":"5h","percent":42.0,"level":"normal"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            (head.outlook, head.runs_out_at, head.instead),
+            (crate::pace::Outlook::Unknown, None, None)
+        );
         remove(&store);
     }
 }

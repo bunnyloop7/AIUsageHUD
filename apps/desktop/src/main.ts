@@ -8,7 +8,11 @@ import {
   formatFull,
   formatPercent,
   formatReset,
+  headerCells,
   hintText,
+  liveOutlook,
+  outlookCell,
+  outlookNote,
   pillRows,
   shownPercent,
   text,
@@ -33,7 +37,7 @@ interface HudState {
   config: Config;
 }
 
-const HUD_WIDTH = 224;
+const HUD_WIDTH = 252;
 const PILL_WIDTH = 142;
 const PILL_HEIGHT = 26;
 const DRAG_THRESHOLD = 4;
@@ -75,8 +79,8 @@ function lang(): Lang {
   return hud?.lang ?? "en";
 }
 
-function t(key: Key, value = ""): string {
-  return text(lang(), key, value);
+function t(key: Key, ...values: string[]): string {
+  return text(lang(), key, ...values);
 }
 
 function pill(): boolean {
@@ -103,8 +107,27 @@ function span(cls: string, content = ""): HTMLSpanElement {
   return el;
 }
 
+function cell(cls: string, content = ""): HTMLSpanElement {
+  const el = span(cls, content);
+  el.setAttribute("role", "cell");
+  return el;
+}
+
 function levelWord(level: Level): string {
   return level === "normal" ? "" : t(`level.${level}` as Key);
+}
+
+function headRow(): HTMLElement {
+  const el = document.createElement("div");
+  el.className = "row head";
+  el.setAttribute("role", "row");
+  const display = hud?.config.display ?? "used";
+  const names = headerCells(lang(), display);
+  const cells = [span("mark"), ...["name", "label", "pct", "time", "out"].map((cls, i) => span(cls, names[i]))];
+  cells[0].setAttribute("aria-label", t("ui.col.status"));
+  for (const c of cells) c.setAttribute("role", "columnheader");
+  el.append(...cells);
+  return el;
 }
 
 function dataRow(row: DataRow, now: number): HTMLElement {
@@ -112,9 +135,10 @@ function dataRow(row: DataRow, now: number): HTMLElement {
   const display = config?.display ?? "used";
   const format = config?.resetFormat ?? "countdown";
   const el = document.createElement("div");
-  el.className = `row level-${row.level}${row.stale ? " stale" : ""}${row.cont ? " cont" : ""}`;
-  el.setAttribute("role", "listitem");
-  const mark = span("mark");
+  const outlook = liveOutlook(row.outlook, row.runsOutAt, now);
+  el.className = `row data level-${row.level}${row.stale ? " stale" : ""}${row.cont ? " cont" : ""} outlook-${outlook}`;
+  el.setAttribute("role", "row");
+  const mark = cell("mark");
   if (row.level !== "normal") mark.append(icon(row.level));
   else if (row.stale && !row.cont) mark.append(icon("stale"));
   const future = row.resetsAt !== null && row.resetsAt > now ? row.resetsAt : null;
@@ -122,15 +146,17 @@ function dataRow(row: DataRow, now: number): HTMLElement {
   const time = row.stale && !row.cont ? t("ui.ago", age) : future !== null ? formatReset(lang(), future, now, format) : "—";
   const shown = shownPercent(row.percent, display);
   const bar = span("bar");
+  bar.setAttribute("aria-hidden", "true");
   const fill = span("fill");
   fill.style.setProperty("--fill", `${shown}%`);
   bar.append(fill);
   el.append(
     mark,
-    span("name", row.cont ? "" : row.name),
-    span("label", row.label),
-    span("pct", formatPercent(shown)),
-    span("time", time),
+    cell("name", row.cont ? "" : row.name),
+    cell("label", row.label),
+    cell("pct", formatPercent(shown)),
+    cell("time", time),
+    cell("out", outlookCell(lang(), row.outlook, row.runsOutAt, now)),
     bar,
   );
   const amount = t(display === "remaining" ? "ui.left" : "ui.used", formatPercent(shown));
@@ -143,7 +169,9 @@ function dataRow(row: DataRow, now: number): HTMLElement {
   const parts = [
     `${row.name} ${row.label} ${amount}`,
     levelWord(row.level),
+    row.instead ? t("ui.instead", row.instead, row.label) : "",
     reset,
+    outlookNote(lang(), row.outlook, row.runsOutAt, row.resetsAt, now),
     row.stale ? t("ui.updated", age) : "",
     row.stale && row.trouble ? row.trouble : "",
     row.stale ? hintText(lang(), row.hint) : "",
@@ -156,10 +184,10 @@ function dataRow(row: DataRow, now: number): HTMLElement {
 function noteRow(row: NoteRow): HTMLElement {
   const el = document.createElement("div");
   el.className = "row note";
-  el.setAttribute("role", "listitem");
-  const mark = span("mark");
+  el.setAttribute("role", "row");
+  const mark = cell("mark");
   mark.append(icon("note"));
-  el.append(mark, span("name", row.name), span("reason", t(row.reason)));
+  el.append(mark, cell("name", row.name), cell("reason", t(row.reason)));
   el.title = [row.name, t(row.reason), hintText(lang(), row.hint), row.trouble ?? ""]
     .filter(Boolean)
     .join(" · ");
@@ -170,8 +198,8 @@ function noteRow(row: NoteRow): HTMLElement {
 function hintRow(key: Key): HTMLElement {
   const el = document.createElement("div");
   el.className = "row hint";
-  el.setAttribute("role", "listitem");
-  el.append(span("reason", t(key)));
+  el.setAttribute("role", "row");
+  el.append(cell("reason", t(key)));
   return el;
 }
 
@@ -183,7 +211,7 @@ function render(): void {
   panelEl.hidden = isPill;
   pillEl.hidden = !isPill;
   if (isPill) {
-    const top = pillRows(buildRows([...snaps.values()], order ?? []));
+    const top = pillRows(buildRows([...snaps.values()], order ?? [], "headline"));
     const display = config?.display ?? "used";
     pillEl.replaceChildren();
     if (top.length === 0) pillEl.append(span("pill-item", "—"));
@@ -202,6 +230,7 @@ function render(): void {
   } else {
     const rows = buildRows([...snaps.values()], order ?? [], config?.layout);
     const children: HTMLElement[] = rows.map((r) => (r.kind === "data" ? dataRow(r, now) : noteRow(r)));
+    if (rows.some((r) => r.kind === "data")) children.unshift(headRow());
     if (children.length === 0) {
       const reported = (order ?? []).every((p) => snaps.has(p));
       children.push(hintRow(reported ? "ui.none" : "ui.loading"));
@@ -260,6 +289,7 @@ function labelButtons(platform: HudState["platform"]): void {
     btn.title = t(key);
     btn.setAttribute("aria-label", t(key));
   }
+  rowsEl.setAttribute("aria-label", t("ui.table"));
 }
 
 function applyConfig(next: Config, nextLang: Lang): void {

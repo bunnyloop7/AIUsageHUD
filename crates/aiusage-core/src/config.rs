@@ -1,5 +1,5 @@
 use crate::discover;
-use crate::headline::Thresholds;
+use crate::headline::{Look, Thresholds};
 use crate::model::{ProviderId, is_false};
 use crate::store::Store;
 use serde::de::DeserializeOwned;
@@ -24,10 +24,11 @@ pub const DEFAULT_SHORTCUT: &str = if cfg!(target_os = "macos") {
 };
 const MAX_TOP_OFFSET: f64 = 1000.0;
 const MAX_SHORTCUT: usize = 64;
-const KNOWN: [&str; 18] = [
+const KNOWN: [&str; 19] = [
     "version",
     "providers",
     "layout",
+    "compactWindow",
     "display",
     "resetFormat",
     "appearance",
@@ -68,6 +69,16 @@ pub enum Layout {
     #[default]
     Compact1Line,
     Dual2Line,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CompactWindow {
+    #[default]
+    FiveHour,
+    SevenDay,
+    Monthly,
+    Auto,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +135,7 @@ pub struct Offset {
 pub struct HudConfig {
     pub providers: Vec<ProviderEntry>,
     pub layout: Layout,
+    pub compact_window: CompactWindow,
     pub display: Display,
     pub reset_format: ResetFormat,
     pub appearance: Appearance,
@@ -156,6 +168,7 @@ impl Default for HudConfig {
                 })
                 .collect(),
             layout: Layout::default(),
+            compact_window: CompactWindow::default(),
             display: Display::default(),
             reset_format: ResetFormat::default(),
             appearance: Appearance::default(),
@@ -242,6 +255,7 @@ impl HudConfig {
         HudConfig {
             providers,
             layout: field(obj, "layout", any).unwrap_or(d.layout),
+            compact_window: field(obj, "compactWindow", any).unwrap_or(d.compact_window),
             display: field(obj, "display", any).unwrap_or(d.display),
             reset_format: field(obj, "resetFormat", any).unwrap_or(d.reset_format),
             appearance: field(obj, "appearance", any).unwrap_or(d.appearance),
@@ -295,6 +309,7 @@ impl HudConfig {
             let applied = match key.as_str() {
                 "providers" => provider_patch(value, &self.providers).map(|p| next.providers = p),
                 "layout" => parse(value).map(|v| next.layout = v),
+                "compactWindow" => parse(value).map(|v| next.compact_window = v),
                 "display" => parse(value).map(|v| next.display = v),
                 "resetFormat" => parse(value).map(|v| next.reset_format = v),
                 "appearance" => parse(value).map(|v| next.appearance = v),
@@ -342,6 +357,13 @@ impl HudConfig {
         Thresholds {
             warn_at: self.warn_at,
             crit_at: self.crit_at,
+        }
+    }
+
+    pub fn look(&self) -> Look {
+        Look {
+            thresholds: self.thresholds(),
+            compact: self.compact_window,
         }
     }
 
@@ -574,6 +596,7 @@ mod tests {
         let v: Value = serde_json::from_str(&d.to_json()).unwrap();
         assert_eq!(v["version"], 1);
         assert_eq!(v["layout"], "compact1Line");
+        assert_eq!(v["compactWindow"], "fiveHour");
         assert_eq!(v["resetFormat"], "countdown");
         assert_eq!(
             v["providers"][0],
@@ -581,12 +604,22 @@ mod tests {
         );
         assert_eq!(HudConfig::from_value(&v), d);
         let dual: HudConfig = serde_json::from_value(
-            json!({"layout": "dual2Line", "display": "remaining", "language": "ko"}),
+            json!({"layout": "dual2Line", "display": "remaining", "language": "ko", "compactWindow": "monthly"}),
         )
         .unwrap();
         assert_eq!(
-            (dual.layout, dual.display, dual.language),
-            (Layout::Dual2Line, Display::Remaining, Language::Ko)
+            (
+                dual.layout,
+                dual.display,
+                dual.language,
+                dual.compact_window
+            ),
+            (
+                Layout::Dual2Line,
+                Display::Remaining,
+                Language::Ko,
+                CompactWindow::Monthly
+            )
         );
     }
 
@@ -596,6 +629,7 @@ mod tests {
             "version": 1,
             "providers": [{"id": "kiro", "enabled": true}, {"id": "nope", "enabled": true}, {"id": "kiro", "enabled": false}, 7],
             "layout": "triple",
+            "compactWindow": "weekly",
             "warnAt": 95,
             "critAt": 80,
             "topOffset": -5,
@@ -619,6 +653,7 @@ mod tests {
         assert_eq!(c.providers.len(), 5);
         assert_eq!(c.providers[1].id, ProviderId::Claude);
         assert_eq!(c.layout, Layout::Compact1Line);
+        assert_eq!(c.compact_window, CompactWindow::FiveHour);
         assert_eq!((c.warn_at, c.crit_at), (75.0, 90.0));
         assert_eq!(c.top_offset, DEFAULT_TOP_OFFSET);
         assert!(!c.high_contrast);
@@ -704,6 +739,7 @@ mod tests {
         let next = base
             .patched(&patch(json!({
                 "layout": "dual2Line",
+                "compactWindow": "auto",
                 "display": "remaining",
                 "resetFormat": "datetime",
                 "warnAt": 60,
@@ -713,6 +749,17 @@ mod tests {
             })))
             .unwrap();
         assert_eq!(next.layout, Layout::Dual2Line);
+        assert_eq!(next.compact_window, CompactWindow::Auto);
+        assert_eq!(
+            next.look(),
+            Look {
+                thresholds: Thresholds {
+                    warn_at: 60.0,
+                    crit_at: 90.0
+                },
+                compact: CompactWindow::Auto
+            }
+        );
         assert_eq!(next.display, Display::Remaining);
         assert_eq!(next.reset_format, ResetFormat::Datetime);
         assert_eq!((next.warn_at, next.top_offset), (60.0, 40.0));
@@ -726,6 +773,7 @@ mod tests {
         let errors = base
             .patched(&patch(json!({
                 "layout": "triple",
+                "compactWindow": "yearly",
                 "warnAt": 95,
                 "critAt": 120,
                 "topOffset": "x",
@@ -742,6 +790,7 @@ mod tests {
             errors,
             Rejected::from([
                 ("brandNew".into(), Invalid::Unknown),
+                ("compactWindow".into(), Invalid::Type),
                 ("critAt".into(), Invalid::Range),
                 ("highContrast".into(), Invalid::Type),
                 ("lastMonitor".into(), Invalid::ReadOnly),
@@ -808,6 +857,23 @@ mod tests {
             ])
         );
         assert_eq!(check_program("  "), Ok(None));
+        remove(&store);
+    }
+
+    #[test]
+    fn settings_from_the_previous_version_still_load() {
+        let store = scratch("previous");
+        let old = r#"{"version": 1, "providers": [{"id": "codex", "enabled": true}], "layout": "dual2Line", "display": "remaining", "resetFormat": "countdown", "appearance": "auto", "highContrast": false, "contentProtection": false, "warnAt": 70, "critAt": 85, "language": "en", "topOffset": 120, "cliPaths": {}, "pinned": true, "pill": false, "shortcut": "Ctrl+Alt+U", "positions": {}}"#;
+        store.write(CONFIG_FILE, old.as_bytes()).unwrap();
+        let loaded = load_config(&store, 0);
+        assert_eq!(loaded.state, ConfigState::Loaded);
+        let c = loaded.config;
+        assert_eq!(c.compact_window, CompactWindow::FiveHour);
+        assert_eq!(
+            (c.layout, c.warn_at, c.crit_at),
+            (Layout::Dual2Line, 70.0, 85.0)
+        );
+        assert!(c.extra.is_empty());
         remove(&store);
     }
 

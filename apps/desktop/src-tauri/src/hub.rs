@@ -1,9 +1,10 @@
 use aiusage_core::cache::CACHE_FILE;
 use aiusage_core::config::{ConfigState, Rejected};
 use aiusage_core::locks::LOCKS_FILE;
+use aiusage_core::pace::PACE_FILE;
 use aiusage_core::poll::SCAN_EVERY;
 use aiusage_core::{
-    Cache, HudConfig, Outcome, Poller, ProviderId, QueryOptions, SnapshotDTO, Start, Store,
+    Cache, HudConfig, Outcome, Pace, Poller, ProviderId, QueryOptions, SnapshotDTO, Start, Store,
     UsageWindow, activity, decorate, discover, load_config, merge_snapshot, persist_locks, query,
     save_config,
 };
@@ -78,6 +79,7 @@ struct Inner {
     poller: Poller,
     snapshots: BTreeMap<ProviderId, SnapshotDTO>,
     cache: Cache,
+    pace: Pace,
     next_scan: i64,
     dirty: bool,
     stopped: bool,
@@ -139,6 +141,16 @@ pub fn rebase_fixture(list: &[SnapshotDTO], now: i64) -> Vec<SnapshotDTO> {
         .map(|mut s| {
             s.observed_at = s.observed_at.map(|t| t + shift);
             s.windows_mut().for_each(move_window);
+            for h in s
+                .headline
+                .iter_mut()
+                .chain(&mut s.rows)
+                .chain(&mut s.compact)
+            {
+                for t in [&mut h.resets_at, &mut h.runs_out_at].into_iter().flatten() {
+                    *t += shift;
+                }
+            }
             s
         })
         .collect()
@@ -155,6 +167,7 @@ impl Hub {
         let mut config = HudConfig::default();
         let mut issue = Some(SaveIssue::Session);
         let mut cache = Cache::default();
+        let mut pace = Pace::default();
         if let Some(list) = &fixture {
             for p in &mut config.providers {
                 p.enabled = list.iter().any(|s| s.provider == p.id);
@@ -185,14 +198,15 @@ impl Hub {
             };
             config = loaded.config;
             cache = Cache::load(store);
+            pace = Pace::load(store, now);
             persist_locks(store.path(LOCKS_FILE));
         }
-        let th = config.thresholds();
+        let look = config.look();
         let snapshots = cache
             .restored(now)
             .into_iter()
             .map(|mut s| {
-                decorate(&mut s, th);
+                decorate(&mut s, look, &pace, now);
                 (s.provider, s)
             })
             .collect();
@@ -204,6 +218,7 @@ impl Hub {
                 poller: Poller::new(),
                 snapshots,
                 cache,
+                pace,
                 next_scan: now,
                 dirty: false,
                 stopped: false,
@@ -458,10 +473,13 @@ impl Hub {
                 inner.poller.nudge(p, now);
             }
         }
-        let th = next.thresholds();
+        let look = next.look();
         let before = std::mem::replace(&mut inner.config, next);
-        for snap in inner.snapshots.values_mut() {
-            decorate(snap, th);
+        let Inner {
+            snapshots, pace, ..
+        } = &mut *inner;
+        for snap in snapshots.values_mut() {
+            decorate(snap, look, pace, now);
         }
         self.save(&mut inner);
         let after = inner.config.clone();
@@ -494,12 +512,20 @@ impl Hub {
     fn store(&self, fresh: SnapshotDTO, merge: bool) {
         let (merged, providers, all) = {
             let mut inner = self.lock();
+            let now = now_ms();
             let mut merged = if merge {
-                merge_snapshot(inner.snapshots.get(&fresh.provider), fresh, now_ms())
+                merge_snapshot(inner.snapshots.get(&fresh.provider), fresh, now)
             } else {
                 fresh
             };
-            decorate(&mut merged, inner.config.thresholds());
+            if merge
+                && inner.pace.record(&merged, now)
+                && let Some(store) = &self.store
+                && let Err(e) = inner.pace.save(store)
+            {
+                eprintln!("the {PACE_FILE} file could not be written: {e}");
+            }
+            decorate(&mut merged, inner.config.look(), &inner.pace, now);
             if let Some(store) = &self.store
                 && inner.cache.record(&merged)
                 && let Err(e) = inner.cache.save(store)
@@ -517,7 +543,7 @@ impl Hub {
 mod tests {
     use super::*;
     use aiusage_core::config::CONFIG_FILE;
-    use aiusage_core::{Headline, Slot, Status, Thresholds};
+    use aiusage_core::{Headline, Level, Look, Outlook, Slot, Status};
     use serde_json::json;
 
     fn fixture() -> Vec<SnapshotDTO> {
@@ -547,18 +573,30 @@ mod tests {
         let mut providers: Vec<_> = list.iter().map(|s| s.provider).collect();
         providers.dedup();
         assert_eq!(providers, ProviderId::ALL);
-        let tight = |s: &SnapshotDTO| s.tightest().map(|(_, w)| w.used_percent);
+        let lines: Vec<&Headline> = list
+            .iter()
+            .flat_map(|s| s.rows.iter().chain(&s.compact).chain(&s.headline))
+            .collect();
+        for level in [Level::Normal, Level::Warn, Level::Danger, Level::Blocked] {
+            assert!(lines.iter().any(|h| h.level == level), "{level:?}");
+        }
+        for outlook in [
+            Outlook::Unknown,
+            Outlook::Safe,
+            Outlook::RunsOut,
+            Outlook::Exhausted,
+        ] {
+            assert!(
+                list.iter()
+                    .flat_map(|s| &s.rows)
+                    .any(|h| h.outlook == outlook),
+                "{outlook:?}"
+            );
+        }
         assert!(
             list.iter()
-                .any(|s| s.status == Status::Ok && !s.stale && tight(s) < Some(75.0))
-        );
-        assert!(
-            list.iter()
-                .any(|s| tight(s).is_some_and(|p| (75.0..90.0).contains(&p)))
-        );
-        assert!(
-            list.iter()
-                .any(|s| tight(s).is_some_and(|p| (90.0..100.0).contains(&p)))
+                .filter_map(|s| s.compact.as_ref())
+                .any(|c| c.instead.is_some())
         );
         assert!(list.iter().any(|s| s.stale && s.has_usage()));
         assert!(
@@ -570,9 +608,11 @@ mod tests {
 
     #[test]
     fn fixture_display_fields_match_the_core() {
-        for snap in fixture() {
+        let list = fixture();
+        let now = list.iter().filter_map(|s| s.observed_at).max().unwrap();
+        for snap in list {
             let mut fresh = snap.clone();
-            decorate(&mut fresh, Thresholds::default());
+            decorate(&mut fresh, Look::default(), &Pace::default(), now);
             assert_eq!(fresh, snap, "{:?}", snap.provider);
         }
     }
@@ -589,6 +629,13 @@ mod tests {
                 .and_then(|s| Some(s.five_hour.as_ref()?.resets_at? - s.observed_at?))
         };
         assert_eq!(gap(&list), gap(&moved));
+        let ahead = |l: &[SnapshotDTO]| {
+            l.iter()
+                .find(|s| s.provider == ProviderId::Claude)
+                .and_then(|s| Some(s.compact.as_ref()?.runs_out_at? - s.observed_at?))
+        };
+        assert!(ahead(&list).is_some());
+        assert_eq!(ahead(&list), ahead(&moved));
         let mut grouped = SnapshotDTO::ok(ProviderId::Antigravity, 10);
         grouped.slots = vec![Slot {
             group: "g".into(),
@@ -602,6 +649,32 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_one_line_limit_changes_without_a_query_and_history_is_saved() {
+        let store = scratch("pace");
+        let hub = Hub::new(None, Some(store.clone()), quiet);
+        let now = now_ms();
+        let mut good = SnapshotDTO::ok(ProviderId::Codex, now);
+        good.five_hour = Some(UsageWindow::new(50.0, Some(now + 3 * 3_600_000)));
+        good.seven_day = Some(UsageWindow::new(20.0, Some(now + 100 * 3_600_000)));
+        hub.store(good, true);
+        let shown = |hub: &Hub| {
+            let s = hub.snapshot(ProviderId::Codex).unwrap();
+            let c = s.compact.unwrap();
+            (c.label, c.outlook)
+        };
+        assert_eq!(shown(&hub), ("5h".to_string(), Outlook::RunsOut));
+        assert!(store.read(PACE_FILE).unwrap().is_some());
+        hub.patch(&patch(json!({"compactWindow": "sevenDay"})))
+            .unwrap();
+        assert_eq!(shown(&hub), ("7d".to_string(), Outlook::Safe));
+        assert!(!hub.lock().poller.is_running(ProviderId::Codex));
+
+        let again = Hub::new(None, Some(store.clone()), quiet);
+        assert_eq!(again.lock().pace, hub.lock().pace);
+        assert_ne!(again.lock().pace, Pace::default());
+        let _ = std::fs::remove_dir_all(store.dir());
+    }
     #[test]
     fn failures_keep_the_last_good_values() {
         let seen = Arc::new(Mutex::new(Vec::new()));

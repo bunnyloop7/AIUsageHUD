@@ -1,4 +1,6 @@
+use crate::config::CompactWindow;
 use crate::model::{ProviderId, SnapshotDTO, UsageWindow, WindowKind};
+use crate::pace::{self, Outlook, Pace, Reading};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -40,6 +42,12 @@ impl Thresholds {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Look {
+    pub thresholds: Thresholds,
+    pub compact: CompactWindow,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Headline {
@@ -51,6 +59,12 @@ pub struct Headline {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<i64>,
     pub level: Level,
+    #[serde(default)]
+    pub outlook: Outlook,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_out_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instead: Option<String>,
 }
 
 pub fn tool_name(provider: ProviderId) -> &'static str {
@@ -91,33 +105,17 @@ fn group_name(group: &str) -> &'static str {
 
 type Limit<'a> = (WindowKind, &'a UsageWindow);
 
+struct Group<'a> {
+    id: &'a str,
+    name: &'static str,
+    limits: Vec<Limit<'a>>,
+}
+
 fn fullest<'a>(limits: &[Limit<'a>]) -> Option<Limit<'a>> {
     limits.iter().copied().fold(None, |best, next| match best {
         Some(b) if next.1.used_percent <= b.1.used_percent => Some(b),
         _ => Some(next),
     })
-}
-
-fn present(limits: &[Limit], name: &str, short: &str, th: Thresholds) -> Vec<Headline> {
-    limits
-        .iter()
-        .map(|&(kind, w)| {
-            let percent = if w.used_percent.is_finite() {
-                w.used_percent.clamp(0.0, 100.0)
-            } else {
-                0.0
-            };
-            Headline {
-                name: name.to_string(),
-                short: short.to_string(),
-                kind,
-                label: kind_label(kind).to_string(),
-                percent,
-                resets_at: w.resets_at,
-                level: th.level(percent),
-            }
-        })
-        .collect()
 }
 
 fn pair<'a>(five: &'a Option<UsageWindow>, seven: &'a Option<UsageWindow>) -> Vec<Limit<'a>> {
@@ -127,56 +125,213 @@ fn pair<'a>(five: &'a Option<UsageWindow>, seven: &'a Option<UsageWindow>) -> Ve
         .collect()
 }
 
-pub fn headline(snap: &SnapshotDTO, th: Thresholds) -> (Option<Headline>, Vec<Headline>) {
-    let (name, limits) = if snap.provider == ProviderId::Antigravity && !snap.slots.is_empty() {
-        let mut best: Option<(&str, Vec<Limit>, f64)> = None;
-        for slot in &snap.slots {
-            let limits = pair(&slot.five_hour, &slot.seven_day);
-            if let Some((_, w)) = fullest(&limits)
-                && best.as_ref().is_none_or(|(_, _, p)| w.used_percent > *p)
-            {
-                best = Some((group_name(&slot.group), limits, w.used_percent));
-            }
-        }
-        match best {
-            Some((name, limits, _)) => (name, limits),
-            None => (tool_name(snap.provider), Vec::new()),
-        }
-    } else {
-        let mut limits = pair(&snap.five_hour, &snap.seven_day);
-        limits.extend(
-            [
-                (WindowKind::ModelWeekly, &snap.model_weekly),
-                (WindowKind::ExtraUsage, &snap.extra_usage),
-                (WindowKind::Monthly, &snap.monthly),
-            ]
-            .into_iter()
-            .filter_map(|(k, w)| w.as_ref().map(|w| (k, w))),
-        );
-        (tool_name(snap.provider), limits)
-    };
-    let short = short_name(snap.provider);
-    let top = fullest(&limits).map(|l| present(&[l], name, short, th).remove(0));
-    let rows = present(&limits[..limits.len().min(2)], name, short, th);
-    (top, rows)
+fn groups(snap: &SnapshotDTO) -> Vec<Group<'_>> {
+    if snap.provider == ProviderId::Antigravity && !snap.slots.is_empty() {
+        return snap
+            .slots
+            .iter()
+            .map(|s| Group {
+                id: &s.group,
+                name: group_name(&s.group),
+                limits: pair(&s.five_hour, &s.seven_day),
+            })
+            .collect();
+    }
+    let mut limits = pair(&snap.five_hour, &snap.seven_day);
+    limits.extend(
+        [
+            (WindowKind::ModelWeekly, &snap.model_weekly),
+            (WindowKind::ExtraUsage, &snap.extra_usage),
+            (WindowKind::Monthly, &snap.monthly),
+        ]
+        .into_iter()
+        .filter_map(|(k, w)| w.as_ref().map(|w| (k, w))),
+    );
+    vec![Group {
+        id: "",
+        name: tool_name(snap.provider),
+        limits,
+    }]
 }
 
-pub fn decorate(snap: &mut SnapshotDTO, th: Thresholds) {
+fn order(choice: CompactWindow) -> Option<[WindowKind; 3]> {
+    use WindowKind::{FiveHour, Monthly, SevenDay};
+    match choice {
+        CompactWindow::FiveHour => Some([FiveHour, SevenDay, Monthly]),
+        CompactWindow::SevenDay => Some([SevenDay, Monthly, FiveHour]),
+        CompactWindow::Monthly => Some([Monthly, SevenDay, FiveHour]),
+        CompactWindow::Auto => None,
+    }
+}
+
+fn blocks(kind: WindowKind) -> bool {
+    matches!(
+        kind,
+        WindowKind::FiveHour | WindowKind::SevenDay | WindowKind::Monthly
+    )
+}
+
+type Pick<'g, 'a> = (&'g Group<'a>, Limit<'a>);
+
+fn fuller<'g, 'a>(best: Option<Pick<'g, 'a>>, next: Pick<'g, 'a>) -> Option<Pick<'g, 'a>> {
+    match best {
+        Some((_, b)) if next.1.1.used_percent <= b.1.used_percent => best,
+        _ => Some(next),
+    }
+}
+
+fn until(limit: Limit) -> i64 {
+    limit.1.resets_at.unwrap_or(i64::MAX)
+}
+
+struct Ctx<'a> {
+    snap: &'a SnapshotDTO,
+    look: Look,
+    pace: &'a Pace,
+    now: i64,
+}
+
+impl Ctx<'_> {
+    fn present(&self, group: &Group, (kind, w): Limit, instead: Option<WindowKind>) -> Headline {
+        let percent = if w.used_percent.is_finite() {
+            w.used_percent.clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
+        let snap = self.snap;
+        let (mut outlook, mut runs_out_at) = pace::outlook(&Reading {
+            kind,
+            percent,
+            observed_at: snap.observed_at.unwrap_or(self.now),
+            resets_at: w.resets_at,
+            samples: self
+                .pace
+                .samples(snap.provider, group.id, kind, w.resets_at),
+            warn_at: self.look.thresholds.warn_at,
+        });
+        if snap.stale && runs_out_at.is_some_and(|at| at <= self.now) {
+            (outlook, runs_out_at) = (Outlook::Unknown, None);
+        }
+        Headline {
+            name: group.name.to_string(),
+            short: short_name(snap.provider).to_string(),
+            kind,
+            label: kind_label(kind).to_string(),
+            percent,
+            resets_at: w.resets_at,
+            level: self.look.thresholds.level(percent),
+            outlook,
+            runs_out_at,
+            instead: instead.map(|k| kind_label(k).to_string()),
+        }
+    }
+
+    fn compact(&self, groups: &[Group]) -> Option<Headline> {
+        let chosen = order(self.look.compact)?.into_iter().find_map(|kind| {
+            groups
+                .iter()
+                .filter_map(|g| g.limits.iter().find(|l| l.0 == kind).map(|&l| (g, l)))
+                .fold(None, fuller)
+        })?;
+        let (group, limit) = chosen;
+        let shown = group
+            .limits
+            .iter()
+            .copied()
+            .filter(|&(k, w)| k != limit.0 && blocks(k) && w.used_percent >= 100.0)
+            .fold(
+                (limit.1.used_percent >= 100.0).then_some(limit),
+                |best, next| match best {
+                    Some(b) if until(next) <= until(b) => Some(b),
+                    _ => Some(next),
+                },
+            )
+            .unwrap_or(limit);
+        let instead = (shown.0 != limit.0).then_some(limit.0);
+        Some(self.present(group, shown, instead))
+    }
+}
+
+pub struct Lines {
+    pub headline: Option<Headline>,
+    pub rows: Vec<Headline>,
+    pub compact: Option<Headline>,
+}
+
+pub fn headline(snap: &SnapshotDTO, look: Look, pace: &Pace, now: i64) -> Lines {
+    let ctx = Ctx {
+        snap,
+        look,
+        pace,
+        now,
+    };
+    let all = groups(snap);
+    let top = all
+        .iter()
+        .filter_map(|g| fullest(&g.limits).map(|l| (g, l)))
+        .fold(None, fuller);
+    let Some((group, limit)) = top else {
+        return Lines {
+            headline: None,
+            rows: Vec::new(),
+            compact: None,
+        };
+    };
+    let headline = ctx.present(group, limit, None);
+    let rows = group.limits[..group.limits.len().min(2)]
+        .iter()
+        .map(|&l| ctx.present(group, l, None))
+        .collect();
+    let compact = ctx.compact(&all).or_else(|| Some(headline.clone()));
+    Lines {
+        headline: Some(headline),
+        rows,
+        compact,
+    }
+}
+
+pub fn decorate(snap: &mut SnapshotDTO, look: Look, pace: &Pace, now: i64) {
     snap.name = tool_name(snap.provider).to_string();
-    (snap.headline, snap.rows) = headline(snap, th);
+    let lines = headline(snap, look, pace, now);
+    (snap.headline, snap.rows, snap.compact) = (lines.headline, lines.rows, lines.compact);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::Slot;
+    use crate::pace::Sample;
+
+    const NOW: i64 = 1_800_000_000_000;
+    const HOUR: i64 = 3_600_000;
 
     fn window(p: f64) -> Option<UsageWindow> {
         Some(UsageWindow::new(p, Some(1_000)))
     }
 
+    fn at(p: f64, reset: i64) -> Option<UsageWindow> {
+        Some(UsageWindow::new(p, Some(NOW + reset)))
+    }
+
     fn summary(h: &Headline) -> (String, &str, f64, Level) {
         (h.name.clone(), h.label.as_str(), h.percent, h.level)
+    }
+
+    fn lines(snap: &SnapshotDTO, choice: CompactWindow) -> Lines {
+        let look = Look {
+            compact: choice,
+            ..Look::default()
+        };
+        headline(snap, look, &Pace::default(), NOW)
+    }
+
+    fn pick(snap: &SnapshotDTO, choice: CompactWindow) -> (String, String, Option<String>) {
+        let c = lines(snap, choice).compact.unwrap();
+        (c.name, c.label, c.instead)
+    }
+
+    fn picked(name: &str, label: &str, instead: Option<&str>) -> (String, String, Option<String>) {
+        (name.into(), label.into(), instead.map(Into::into))
     }
 
     #[test]
@@ -197,12 +352,16 @@ mod tests {
 
     #[test]
     fn headline_is_the_fullest_limit_and_rows_prefer_five_hour_and_seven_day() {
-        let th = Thresholds::default();
+        let auto = CompactWindow::Auto;
         let mut claude = SnapshotDTO::ok(ProviderId::Claude, 0);
         claude.five_hour = window(10.0);
         claude.seven_day = window(20.0);
         claude.model_weekly = window(95.0);
-        let (top, rows) = headline(&claude, th);
+        let Lines {
+            headline: top,
+            rows,
+            ..
+        } = lines(&claude, auto);
         let top = top.unwrap();
         assert_eq!(summary(&top), ("Claude".into(), "7d", 95.0, Level::Danger));
         assert_eq!(
@@ -217,11 +376,16 @@ mod tests {
         let mut tie = SnapshotDTO::ok(ProviderId::Codex, 0);
         tie.five_hour = window(40.0);
         tie.seven_day = window(40.0);
-        assert_eq!(headline(&tie, th).0.unwrap().kind, WindowKind::FiveHour);
+        let tied = lines(&tie, auto);
+        assert_eq!(tied.headline.unwrap().kind, WindowKind::FiveHour);
 
         let mut kiro = SnapshotDTO::ok(ProviderId::Kiro, 0);
         kiro.monthly = window(130.0);
-        let (top, rows) = headline(&kiro, th);
+        let Lines {
+            headline: top,
+            rows,
+            ..
+        } = lines(&kiro, auto);
         assert_eq!(
             summary(&top.unwrap()),
             ("Kiro".into(), "Mo", 100.0, Level::Blocked)
@@ -232,11 +396,11 @@ mod tests {
         partial.seven_day = window(5.0);
         partial.extra_usage = window(7.0);
         partial.monthly = window(9.0);
-        let kinds: Vec<_> = headline(&partial, th).1.iter().map(|r| r.kind).collect();
+        let kinds: Vec<_> = lines(&partial, auto).rows.iter().map(|r| r.kind).collect();
         assert_eq!(kinds, [WindowKind::SevenDay, WindowKind::ExtraUsage]);
 
-        let empty = SnapshotDTO::ok(ProviderId::Opencode, 0);
-        assert_eq!(headline(&empty, th), (None, Vec::new()));
+        let empty = lines(&SnapshotDTO::ok(ProviderId::Opencode, 0), auto);
+        assert!(empty.headline.is_none() && empty.rows.is_empty() && empty.compact.is_none());
     }
 
     #[test]
@@ -254,15 +418,35 @@ mod tests {
                 seven_day: window(55.0),
             },
         ];
-        let (top, rows) = headline(&ag, Thresholds::default());
+        let Lines {
+            headline: top,
+            rows,
+            ..
+        } = lines(&ag, CompactWindow::Auto);
         let top = top.unwrap();
         assert_eq!(summary(&top), ("AG·3P".into(), "7d", 55.0, Level::Normal));
         assert_eq!(top.short, "AG");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "AG·3P");
+        assert_eq!(
+            pick(&ag, CompactWindow::FiveHour),
+            picked("AG·Gem", "5h", None)
+        );
+        assert_eq!(
+            pick(&ag, CompactWindow::SevenDay),
+            picked("AG·3P", "7d", None)
+        );
+        assert_eq!(
+            pick(&ag, CompactWindow::Monthly),
+            picked("AG·3P", "7d", None)
+        );
 
         ag.slots[0].five_hour = window(91.0);
-        let (top, rows) = headline(&ag, Thresholds::default());
+        let Lines {
+            headline: top,
+            rows,
+            ..
+        } = lines(&ag, CompactWindow::Auto);
         assert_eq!(
             summary(&top.unwrap()),
             ("AG·Gem".into(), "5h", 91.0, Level::Danger)
@@ -270,6 +454,166 @@ mod tests {
         assert_eq!(
             rows.iter().map(|r| r.percent).collect::<Vec<_>>(),
             [91.0, 20.0]
+        );
+        ag.slots[1].five_hour = window(100.0);
+        assert_eq!(
+            pick(&ag, CompactWindow::SevenDay),
+            picked("AG·3P", "5h", Some("7d"))
+        );
+        assert_eq!(
+            pick(&ag, CompactWindow::FiveHour),
+            picked("AG·3P", "5h", None)
+        );
+    }
+
+    #[test]
+    fn the_one_line_view_shows_the_chosen_limit_or_the_nearest_one() {
+        let mut claude = SnapshotDTO::ok(ProviderId::Claude, NOW);
+        claude.five_hour = at(20.0, HOUR);
+        claude.seven_day = at(60.0, 24 * HOUR);
+        claude.model_weekly = at(95.0, 24 * HOUR);
+        claude.extra_usage = at(100.0, 24 * HOUR);
+        assert_eq!(
+            pick(&claude, CompactWindow::FiveHour),
+            picked("Claude", "5h", None)
+        );
+        assert_eq!(
+            pick(&claude, CompactWindow::SevenDay),
+            picked("Claude", "7d", None)
+        );
+        assert_eq!(
+            pick(&claude, CompactWindow::Monthly),
+            picked("Claude", "7d", None)
+        );
+        let auto = lines(&claude, CompactWindow::Auto);
+        assert_eq!(auto.compact, auto.headline);
+        assert_eq!(auto.compact.unwrap().kind, WindowKind::ExtraUsage);
+
+        let mut kiro = SnapshotDTO::ok(ProviderId::Kiro, NOW);
+        kiro.monthly = at(30.0, 24 * HOUR);
+        for choice in [CompactWindow::FiveHour, CompactWindow::SevenDay] {
+            assert_eq!(pick(&kiro, choice), picked("Kiro", "Mo", None));
+        }
+        let mut codex = SnapshotDTO::ok(ProviderId::Codex, NOW);
+        codex.five_hour = at(30.0, HOUR);
+        assert_eq!(
+            pick(&codex, CompactWindow::Monthly),
+            picked("Codex", "5h", None)
+        );
+        let mut extra = SnapshotDTO::ok(ProviderId::Claude, NOW);
+        extra.model_weekly = at(40.0, HOUR);
+        extra.extra_usage = at(70.0, HOUR);
+        let only = lines(&extra, CompactWindow::FiveHour);
+        assert_eq!(only.compact, only.headline);
+    }
+
+    #[test]
+    fn an_exhausted_limit_replaces_the_chosen_one() {
+        let mut codex = SnapshotDTO::ok(ProviderId::Codex, NOW);
+        codex.five_hour = at(30.0, HOUR);
+        codex.seven_day = at(100.0, 48 * HOUR);
+        let c = lines(&codex, CompactWindow::FiveHour).compact.unwrap();
+        assert_eq!(
+            (c.label.as_str(), c.instead.as_deref(), c.level, c.outlook),
+            ("7d", Some("5h"), Level::Blocked, Outlook::Exhausted)
+        );
+        codex.five_hour = at(100.0, HOUR);
+        assert_eq!(
+            pick(&codex, CompactWindow::FiveHour),
+            picked("Codex", "7d", Some("5h"))
+        );
+        assert_eq!(
+            pick(&codex, CompactWindow::SevenDay),
+            picked("Codex", "7d", None)
+        );
+        codex.seven_day = at(100.0, HOUR);
+        assert_eq!(
+            pick(&codex, CompactWindow::FiveHour),
+            picked("Codex", "5h", None)
+        );
+        codex.seven_day = Some(UsageWindow::new(100.0, None));
+        assert_eq!(
+            pick(&codex, CompactWindow::FiveHour),
+            picked("Codex", "7d", Some("5h"))
+        );
+
+        let mut claude = SnapshotDTO::ok(ProviderId::Claude, NOW);
+        claude.five_hour = at(30.0, HOUR);
+        claude.model_weekly = at(100.0, 48 * HOUR);
+        claude.extra_usage = at(100.0, 48 * HOUR);
+        assert_eq!(
+            pick(&claude, CompactWindow::FiveHour),
+            picked("Claude", "5h", None)
+        );
+        claude.monthly = at(100.0, 10 * HOUR);
+        claude.seven_day = at(100.0, 5 * HOUR);
+        assert_eq!(
+            pick(&claude, CompactWindow::FiveHour),
+            picked("Claude", "Mo", Some("5h"))
+        );
+    }
+
+    #[test]
+    fn every_line_carries_its_outlook() {
+        let mut codex = SnapshotDTO::ok(ProviderId::Codex, NOW);
+        codex.five_hour = at(50.0, 3 * HOUR);
+        codex.seven_day = at(5.0, 24 * HOUR);
+        let pace = Pace::default();
+        let mut snap = codex.clone();
+        decorate(&mut snap, Look::default(), &pace, NOW);
+        let rows: Vec<_> = snap
+            .rows
+            .iter()
+            .map(|r| (r.outlook, r.runs_out_at))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (Outlook::RunsOut, Some(NOW + 2 * HOUR)),
+                (Outlook::Unknown, None)
+            ]
+        );
+        assert_eq!(
+            snap.compact.as_ref().unwrap().runs_out_at,
+            Some(NOW + 2 * HOUR)
+        );
+        assert_eq!(snap.headline.as_ref().unwrap().outlook, Outlook::RunsOut);
+
+        let mut stale = codex.clone();
+        stale.stale = true;
+        decorate(&mut stale, Look::default(), &pace, NOW + HOUR);
+        assert_eq!(stale.rows[0].outlook, Outlook::RunsOut);
+        decorate(&mut stale, Look::default(), &pace, NOW + 2 * HOUR);
+        assert_eq!(
+            (stale.rows[0].outlook, stale.rows[0].runs_out_at),
+            (Outlook::Unknown, None)
+        );
+
+        let mut fresh = codex.clone();
+        fresh.five_hour = at(50.0, 2 * HOUR);
+        decorate(&mut fresh, Look::default(), &pace, NOW);
+        assert_eq!(fresh.rows[0].outlook, Outlook::Safe);
+        let mut history = Pace::default();
+        let mut earlier = codex.clone();
+        earlier.observed_at = Some(NOW - HOUR);
+        earlier.five_hour = at(10.0, 2 * HOUR);
+        assert!(history.record(&earlier, NOW - HOUR));
+        assert_eq!(
+            history.samples(
+                ProviderId::Codex,
+                "",
+                WindowKind::FiveHour,
+                Some(NOW + 2 * HOUR)
+            ),
+            [Sample {
+                at: NOW - HOUR,
+                percent: 10.0
+            }]
+        );
+        decorate(&mut fresh, Look::default(), &history, NOW);
+        assert_eq!(
+            (fresh.rows[0].outlook, fresh.rows[0].runs_out_at),
+            (Outlook::RunsOut, Some(NOW + 5 * HOUR / 4))
         );
     }
 
@@ -280,8 +624,8 @@ mod tests {
             true,
             crate::model::Trouble::auth("signed out"),
         );
-        decorate(&mut snap, Thresholds::default());
+        decorate(&mut snap, Look::default(), &Pace::default(), NOW);
         assert_eq!(snap.name, "OpenCode");
-        assert!(snap.headline.is_none() && snap.rows.is_empty());
+        assert!(snap.headline.is_none() && snap.rows.is_empty() && snap.compact.is_none());
     }
 }

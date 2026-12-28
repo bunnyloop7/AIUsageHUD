@@ -8,28 +8,30 @@
     "stale": false,
     "observedAt": 1798454734000,
     "name": "Claude",
-    "headline": { "name": "Claude", "short": "Cl", "kind": "fiveHour", "label": "5h", "percent": 42.0, "resetsAt": 1798465834000, "level": "normal" },
+    "headline": { "name": "Claude", "short": "Cl", "kind": "fiveHour", "label": "5h", "percent": 42.0, "resetsAt": 1798465834000, "level": "normal", "outlook": "runsOut", "runsOutAt": 1798464262571 },
     "rows": [
-      { "name": "Claude", "short": "Cl", "kind": "fiveHour", "label": "5h", "percent": 42.0, "resetsAt": 1798465834000, "level": "normal" },
-      { "name": "Claude", "short": "Cl", "kind": "sevenDay", "label": "7d", "percent": 28.0, "resetsAt": 1798886734000, "level": "normal" }
-    ]
+      { "name": "Claude", "short": "Cl", "kind": "fiveHour", "label": "5h", "percent": 42.0, "resetsAt": 1798465834000, "level": "normal", "outlook": "runsOut", "runsOutAt": 1798464262571 },
+      { "name": "Claude", "short": "Cl", "kind": "sevenDay", "label": "7d", "percent": 28.0, "resetsAt": 1798886734000, "level": "normal", "outlook": "safe" }
+    ],
+    "compact": { "name": "Claude", "short": "Cl", "kind": "fiveHour", "label": "5h", "percent": 42.0, "resetsAt": 1798465834000, "level": "normal", "outlook": "runsOut", "runsOutAt": 1798464262571 }
   },
   {
     "provider": "codex",
     "status": "ok",
     "installed": true,
     "fiveHour": { "usedPercent": 75.0, "resetsAt": 1798460734000 },
-    "sevenDay": { "usedPercent": 41.0, "resetsAt": 1798973134000 },
+    "sevenDay": { "usedPercent": 8.0, "resetsAt": 1798973134000 },
     "stale": true,
     "observedAt": 1798454014000,
     "trouble": "codex app-server timed out",
     "troubleSeverity": "transient",
     "name": "Codex",
-    "headline": { "name": "Codex", "short": "Cx", "kind": "fiveHour", "label": "5h", "percent": 75.0, "resetsAt": 1798460734000, "level": "warn" },
+    "headline": { "name": "Codex", "short": "Cx", "kind": "fiveHour", "label": "5h", "percent": 75.0, "resetsAt": 1798460734000, "level": "warn", "outlook": "runsOut", "runsOutAt": 1798457774000 },
     "rows": [
-      { "name": "Codex", "short": "Cx", "kind": "fiveHour", "label": "5h", "percent": 75.0, "resetsAt": 1798460734000, "level": "warn" },
-      { "name": "Codex", "short": "Cx", "kind": "sevenDay", "label": "7d", "percent": 41.0, "resetsAt": 1798973134000, "level": "normal" }
-    ]
+      { "name": "Codex", "short": "Cx", "kind": "fiveHour", "label": "5h", "percent": 75.0, "resetsAt": 1798460734000, "level": "warn", "outlook": "runsOut", "runsOutAt": 1798457774000 },
+      { "name": "Codex", "short": "Cx", "kind": "sevenDay", "label": "7d", "percent": 8.0, "resetsAt": 1798973134000, "level": "normal", "outlook": "unknown" }
+    ],
+    "compact": { "name": "Codex", "short": "Cx", "kind": "fiveHour", "label": "5h", "percent": 75.0, "resetsAt": 1798460734000, "level": "warn", "outlook": "runsOut", "runsOutAt": 1798457774000 }
   },
   {
     "provider": "antigravity",
@@ -39,7 +41,7 @@
       {
         "group": "Gemini Models",
         "fiveHour": { "usedPercent": 90.0, "resetsAt": 1798469134000 },
-        "sevenDay": { "usedPercent": 42.0, "resetsAt": 1798886734000 }
+        "sevenDay": { "usedPercent": 100.0, "resetsAt": 1798886734000 }
       },
       {
         "group": "Claude and GPT models",
@@ -50,11 +52,12 @@
     "stale": false,
     "observedAt": 1798454734000,
     "name": "Antigravity",
-    "headline": { "name": "AG·Gem", "short": "AG", "kind": "fiveHour", "label": "5h", "percent": 90.0, "resetsAt": 1798469134000, "level": "danger" },
+    "headline": { "name": "AG·Gem", "short": "AG", "kind": "sevenDay", "label": "7d", "percent": 100.0, "resetsAt": 1798886734000, "level": "blocked", "outlook": "exhausted" },
     "rows": [
-      { "name": "AG·Gem", "short": "AG", "kind": "fiveHour", "label": "5h", "percent": 90.0, "resetsAt": 1798469134000, "level": "danger" },
-      { "name": "AG·Gem", "short": "AG", "kind": "sevenDay", "label": "7d", "percent": 42.0, "resetsAt": 1798886734000, "level": "normal" }
-    ]
+      { "name": "AG·Gem", "short": "AG", "kind": "fiveHour", "label": "5h", "percent": 90.0, "resetsAt": 1798469134000, "level": "danger", "outlook": "runsOut", "runsOutAt": 1798455134000 },
+      { "name": "AG·Gem", "short": "AG", "kind": "sevenDay", "label": "7d", "percent": 100.0, "resetsAt": 1798886734000, "level": "blocked", "outlook": "exhausted" }
+    ],
+    "compact": { "name": "AG·Gem", "short": "AG", "kind": "sevenDay", "label": "7d", "percent": 100.0, "resetsAt": 1798886734000, "level": "blocked", "outlook": "exhausted", "instead": "5h" }
   },
   {
     "provider": "kiro",

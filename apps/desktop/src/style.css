@@ -21,7 +21,7 @@ body {
 }
 
 #app {
-  width: 224px;
+  width: 252px;
   height: 100vh;
   display: flex;
   flex-direction: column;
@@ -144,8 +144,9 @@ body {
 }
 
 .row {
+  position: relative;
   display: grid;
-  grid-template-columns: 10px 54px 16px 30px 38px 1fr;
+  grid-template-columns: 10px 56px 24px 32px 42px 1fr;
   align-items: center;
   column-gap: 4px;
   min-height: 20px;
@@ -154,12 +155,31 @@ body {
   white-space: nowrap;
 }
 
-.row.cont {
-  min-height: 16px;
+.row.data {
+  min-height: 22px;
+  padding-bottom: 2px;
 }
 
-.row:hover {
+.row.data.cont {
+  min-height: 20px;
+}
+
+.row:not(.head):hover {
   background: var(--hover);
+}
+
+.row.head {
+  min-height: 16px;
+  font-size: 10px;
+  color: var(--text-2);
+}
+
+.row.head > span {
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .mark {
@@ -192,7 +212,8 @@ body {
 }
 
 .pct,
-.time {
+.time,
+.out {
   text-align: right;
 }
 
@@ -200,15 +221,24 @@ body {
   font-weight: 600;
 }
 
-.time {
+.time,
+.out {
   color: var(--text-2);
   font-size: 10px;
 }
 
+.outlook-runsOut .out {
+  color: var(--warn);
+  font-weight: 600;
+}
+
 .bar {
-  position: relative;
-  height: 4px;
-  border-radius: 2px;
+  position: absolute;
+  left: 18px;
+  right: 6px;
+  bottom: 1px;
+  height: 2px;
+  border-radius: 1px;
   background: var(--track);
   overflow: hidden;
 }
@@ -343,8 +373,8 @@ body {
   }
 
   .bar {
-    background: Canvas;
-    border: 1px solid CanvasText;
+    background: GrayText;
+    forced-color-adjust: none;
   }
 
   .fill {

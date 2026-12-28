@@ -4,6 +4,8 @@ export type Lang = "ko" | "en";
 export type Level = "normal" | "warn" | "danger" | "blocked";
 export type Key = keyof typeof strings.en;
 export type Layout = "compact1Line" | "dual2Line";
+export type CompactWindow = "fiveHour" | "sevenDay" | "monthly" | "auto";
+export type Outlook = "unknown" | "safe" | "runsOut" | "exhausted";
 export type DisplayMode = "used" | "remaining";
 export type ResetFormat = "countdown" | "datetime";
 export type Appearance = "auto" | "light" | "dark";
@@ -29,6 +31,9 @@ export interface Headline {
   percent: number;
   resetsAt?: number;
   level: Level;
+  outlook?: Outlook;
+  runsOutAt?: number;
+  instead?: string;
 }
 
 export interface Snapshot {
@@ -49,6 +54,7 @@ export interface Snapshot {
   name?: string;
   headline?: Headline;
   rows?: Headline[];
+  compact?: Headline;
 }
 
 export interface ProviderEntry {
@@ -59,6 +65,7 @@ export interface ProviderEntry {
 export interface Config {
   providers: ProviderEntry[];
   layout: Layout;
+  compactWindow: CompactWindow;
   display: DisplayMode;
   resetFormat: ResetFormat;
   appearance: Appearance;
@@ -83,6 +90,9 @@ export interface DataRow {
   percent: number;
   resetsAt: number | null;
   level: Level;
+  outlook: Outlook;
+  runsOutAt: number | null;
+  instead: string | null;
   stale: boolean;
   observedAt: number | null;
   trouble: string | null;
@@ -106,8 +116,9 @@ export interface Hint {
   value: string;
 }
 
-export function text(lang: Lang, key: Key, t = ""): string {
-  return (strings[lang][key] ?? strings.en[key] ?? key).replace("{t}", t);
+export function text(lang: Lang, key: Key, ...values: string[]): string {
+  const [t = "", u = "", v = ""] = values;
+  return (strings[lang][key] ?? strings.en[key] ?? key).replace("{t}", t).replace("{u}", u).replace("{v}", v);
 }
 
 export function reasonOf(s: Snapshot): Key {
@@ -147,7 +158,7 @@ export function hintText(lang: Lang, hint: Hint | null): string {
   return hint ? text(lang, hint.key, hint.value) : "";
 }
 
-export function buildRows(snaps: Snapshot[], order: string[], layout: Layout = "compact1Line"): Row[] {
+export function buildRows(snaps: Snapshot[], order: string[], mode: Layout | "headline" = "compact1Line"): Row[] {
   const rows: Row[] = [];
   for (const provider of order) {
     const s = snaps.find((x) => x.provider === provider);
@@ -155,7 +166,10 @@ export function buildRows(snaps: Snapshot[], order: string[], layout: Layout = "
     const h = s.headline;
     const hint = s.trouble || s.locked ? hintOf(s) : null;
     if (h) {
-      const heads = layout === "dual2Line" && s.rows && s.rows.length > 0 ? s.rows.slice(0, 2) : [h];
+      const heads =
+        mode === "dual2Line" && s.rows && s.rows.length > 0
+          ? s.rows.slice(0, 2)
+          : [mode === "compact1Line" ? (s.compact ?? h) : h];
       heads.forEach((head, i) =>
         rows.push({
           kind: "data",
@@ -166,6 +180,9 @@ export function buildRows(snaps: Snapshot[], order: string[], layout: Layout = "
           percent: head.percent,
           resetsAt: head.resetsAt ?? null,
           level: head.level,
+          outlook: head.outlook ?? "unknown",
+          runsOutAt: head.runsOutAt ?? null,
+          instead: head.instead ?? null,
           stale: s.stale,
           observedAt: s.observedAt ?? null,
           trouble: s.trouble ?? null,
@@ -248,6 +265,56 @@ export function formatFull(lang: Lang, at: number, timeZone?: string): string {
 
 export function formatReset(lang: Lang, at: number, now: number, format: ResetFormat, timeZone?: string): string {
   return format === "datetime" ? formatClock(lang, at, now, timeZone) : formatCountdown(at - now);
+}
+
+export function liveOutlook(outlook: Outlook, runsOutAt: number | null, now: number): Outlook {
+  return outlook === "runsOut" && (runsOutAt === null || runsOutAt <= now) ? "unknown" : outlook;
+}
+
+export function outlookCell(lang: Lang, outlook: Outlook, runsOutAt: number | null, now: number): string {
+  switch (liveOutlook(outlook, runsOutAt, now)) {
+    case "runsOut":
+      return formatCountdown((runsOutAt ?? now) - now);
+    case "safe":
+      return text(lang, "ui.outlook.safe");
+    case "exhausted":
+      return text(lang, "ui.outlook.exhausted");
+    default:
+      return "—";
+  }
+}
+
+export function outlookNote(
+  lang: Lang,
+  outlook: Outlook,
+  runsOutAt: number | null,
+  resetsAt: number | null,
+  now: number,
+  timeZone?: string,
+): string {
+  switch (liveOutlook(outlook, runsOutAt, now)) {
+    case "runsOut": {
+      const at = runsOutAt ?? now;
+      const early = resetsAt !== null && resetsAt > at ? formatCountdown(resetsAt - at) : "0m";
+      return text(lang, "ui.outlook.runsOut.note", formatCountdown(at - now), formatFull(lang, at, timeZone), early);
+    }
+    case "safe":
+      return text(lang, "ui.outlook.safe.note");
+    case "exhausted":
+      return text(lang, "ui.outlook.exhausted.note");
+    default:
+      return text(lang, "ui.outlook.unknown.note");
+  }
+}
+
+export function headerCells(lang: Lang, display: DisplayMode): string[] {
+  return [
+    text(lang, "ui.col.name"),
+    text(lang, "ui.col.limit"),
+    text(lang, display === "remaining" ? "ui.col.left" : "ui.col.used"),
+    text(lang, "ui.col.reset"),
+    text(lang, "ui.col.outlook"),
+  ];
 }
 
 export function formatAge(ms: number): string {

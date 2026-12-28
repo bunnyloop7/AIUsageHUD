@@ -14,7 +14,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, Webvi
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
 pub const LABEL: &str = "hud";
-const WIDTH: f64 = 224.0;
+const WIDTH: f64 = 252.0;
 const START_HEIGHT: f64 = 140.0;
 const MIN_SIDE: f64 = 20.0;
 const MAX_SIDE: f64 = 640.0;
@@ -626,7 +626,7 @@ mod tests {
         let dropped = Rect {
             x: 1200,
             y: 1032 - 116,
-            w: 224,
+            w: 252,
             h: 116,
         };
         let frame = Frame {
