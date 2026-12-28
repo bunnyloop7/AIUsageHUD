@@ -63,7 +63,7 @@
 ### 2.1 3가지 UI 밀도 상태 (화면 점유 최소화)
 
 ```text
-[1. 기본 초소형 HUD (264 × ~182 DIP, 우측 상단 앵커 고정)]
+[1. 기본 초소형 HUD (264 × ~194 DIP, 우측 상단 앵커 고정)]
 ┌────────────────────────────────────────┐  ← 제목 줄: 사용량은 남은량 표시일 때 "남은량"
 │    이름      주기 사용량   리셋 예상 소진 │
 ├────────────────────────────────────────┤
@@ -76,7 +76,7 @@
 
 [2. 알약 접기 / Compact Pill (내용 너비 × 28 DIP, 우측 상단 앵커 유지)]
 ┌──────────────────────────────────────────┐
-│ Cl 42% · ⚠ Cx 78% · ✓ AG 3% · Ki 41%     │  ← 켜진 도구 모두, 한 줄 보기와 같은 주기·색
+│ Cl 42% | ⚠ Cx 78% | ✓ AG 3% | Ki 41%     │  ← 켜진 도구 모두, 한 줄 보기와 같은 주기·색
 └──────────────────────────────────────────┘
 
 [3. 인라인 상세 확장 (도구 행 클릭 시 아래쪽으로만 확장, 우측 상단 앵커 고정)]
@@ -91,7 +91,7 @@
   - 시작 시 5개 CLI 설치 여부를 비파괴 경로 탐색으로 자동 감지해 **설치된 도구만 기본 활성화**합니다(미설치 도구는 빈 오류 행을 만들지 않고 설정에서 언제든 활성화·커스텀 경로 지정 가능; 5개 모두 미설치일 때만 1줄 온보딩 안내 표시).
   - 도구 행 드래그 순서 변경과 개별 숨김을 지원하며, 알약 모드는 **켜진 도구를 모두 표시 순서대로** 보여 주며, 작업 영역보다 넓어지면 뒤쪽을 `+n`으로 줄입니다. 트레이·메뉴바 아이콘은 경고 목적이므로 가장 높은 사용률을 씁니다.
 - **레이아웃 모드 2종**:
-  - **초압축 1줄/도구 (기본)**: 설정 `compactWindow`에서 고른 주기(`5h` 기본 / `7d` / 월간 / 자동 = 사용률이 가장 높은 주기)를 표시합니다. 고른 주기가 없는 도구는 가까운 주기로 대체하고, 다른 주기가 100%로 소진되면 도구를 실제로 막는 그 주기를 대신 표시합니다. 5개 도구 기준 높이 ~182 DIP.
+  - **초압축 1줄/도구 (기본)**: 설정 `compactWindows`에서 **도구마다 따로 고른 주기**(`5h` 기본 / `7d` / 월간 / 자동 = 사용률이 가장 높은 주기)를 표시합니다. 고른 주기가 없는 도구는 가까운 주기로 대체하고, 다른 주기가 100%로 소진되면 도구를 실제로 막는 그 주기를 대신 표시합니다. 도구 사이에는 헤어라인 구분선을 넣습니다(두 줄 보기에서는 같은 도구의 두 줄 사이에 넣지 않음). 5개 도구 기준 높이 ~194 DIP.
   - **2줄/도구 (옵션)**: 도구당 `5h + 7d` 두 줄을 동시 표시.
 - **표시 옵션**: 사용률(`used`) / 잔여율(`remaining`) 전환, 리셋 카운트다운(`3h05`) / 날짜시각(`12/28 21:00`) 전환, 경고 임계치(기본 75% 주의 / 90% 위험), 시스템 외관(Light / Dark / Auto), 배경 틴트 불투명도 조절(M2, 텍스트·아이콘 불투명도 비침해).
 
@@ -111,7 +111,7 @@
    - **플랫폼 네이티브 글꼴**: macOS `-apple-system, "SF Pro Text", "Apple SD Gothic Neo"`, Windows `"Segoe UI Variable", "Malgun Gothic"`.
    - **고정폭 숫자 강제**: 모든 `%`, 카운트다운, 크레딧 수치에 `font-variant-numeric: tabular-nums`를 적용해 수치 갱신 시 수평 지터 `0px`를 보장합니다.
    - **가독 크기와 위계**: 최소 `10 DIP` 하한을 지키고 주요 라벨·수치는 `11~12 DIP`, Regular·Medium·Semibold 위계만 사용합니다(Thin/UltraLight 금지).
-   - **감산 디자인 & 벡터 아이콘**: 장식용 그라데이션·네온·중첩 박스·불필요한 구분선·시스템 이모지를 전면 배제하고, 모든 컨트롤과 상태 표시는 **`1.5px` 단일 선 두께의 12~14 DIP 모노크롬 SVG 아이콘**으로 양 OS에서 동일하게 렌더링합니다.
+   - **감산 디자인 & 벡터 아이콘**: 장식용 그라데이션·네온·중첩 박스·도구 경계와 무관한 구분선·시스템 이모지를 전면 배제하고, 모든 컨트롤과 상태 표시는 **`1.5px` 단일 선 두께의 12~14 DIP 모노크롬 SVG 아이콘**으로 양 OS에서 동일하게 렌더링합니다.
 4. **시맨틱 4단 상태 색상 & 색각·고대비 접근성**:
    - `정상`(중립/차분한 단일 액센트) → `주의`(기본 75% 앰버) → `위험`(기본 90% 코랄 레드) → `차단/고갈`(적색 + 잠금/차단 형태 아이콘) 4단계로 구분하며, 색각 이상 사용자를 위해 **색상 단독 의존을 금지**(아이콘·기호·텍스트 병행)합니다.
    - OS **`대비 증가(Increase Contrast)`** 또는 앱 내 **고대비(High Contrast)** 프리셋 활성 시 배경 불투명화, 헤어라인 테두리 명도 강화, 본문·지표 텍스트 대비 **WCAG AA(4.5:1) 이상**을 강제합니다.
@@ -221,7 +221,7 @@ flowchart TD
 - 외부 노출 계약은 다음 3가지(+ 순수 포맷 헬퍼)로 고정하며, OS 클립보드 쓰기·창 속성(`set_content_protection`)·OS 알림 발송 같은 플랫폼 UI 액션은 코어가 아니라 얇은 UI 셸 어댑터가 소유합니다:
   1. `SnapshotDTO`: 도구별 상태(`ok`/`loading`/`setup`/`no-data`/`unsupported`/`error`), `installed`(최초 자동 감지 여부), 윈도우(`fiveHour`/`sevenDay`/`modelWeekly`/`extraUsage`/`monthly`/`slots`), `usedPercent`, `resetsAt`, `runsOutAt`, `paceExpectedPercent`, `paceDeltaPercent`(M2), `paceSeries`(M2 스파크라인 정규화 버킷), `blockedBy`, `stale`, `observedAt`, `alertKind`, `recommendedNext`, `trouble`, `troubleSeverity`(`transient`/`auth`/`setup`)
   2. `HudCommand`: `RefreshAll`, `RefreshProvider(id)`, `AcknowledgeAlert(id)`, `TriggerClaudeLogin`, `UpdateConfig(HudConfig)`, `SetPowerState(Active | Suspended)` *(요약 문자열 생성은 코어 순수 함수 `format_summary(&SnapshotDTO, lang) -> String`으로 제공하고 셸이 클립보드에 기록; 화면 공유 제외는 `UpdateConfig`로 `HudConfig.contentProtection`을 저장하고 셸이 창 속성에 즉시 반영)*
-  3. `HudConfig`: 활성 도구 목록 및 표시 순서(`enabledProviders`/`providerOrder`), 레이아웃(`compact1Line` / `dual2Line`), 한 줄 보기 주기(`compactWindow`), 표시 방식(`used` / `remaining`), 리셋 포맷(`countdown` / `datetime`), 외관(`auto` / `light` / `dark`), `highContrast`, `contentProtection`(기본 `false`), `edgeSnap`(M2), 임계치(`warnAt`/`critAt`), OS 알림 모드(`off` / `whenHidden` / `always`, M2) 및 `quietHours`(M2), Antigravity 모델 그룹, 커스텀 CLI 경로, 언어(`ko` / `en`), 배경 틴트 불투명도(M2), `topOffset`, 모니터별 위치 맵
+  3. `HudConfig`: 활성 도구 목록 및 표시 순서(`enabledProviders`/`providerOrder`), 레이아웃(`compact1Line` / `dual2Line`), 도구별 표시 주기(`compactWindows`, 옛 `compactWindow` 값은 모든 도구의 처음 값으로 이어받음), 표시 방식(`used` / `remaining`), 리셋 포맷(`countdown` / `datetime`), 외관(`auto` / `light` / `dark`), `highContrast`, `contentProtection`(기본 `false`), `edgeSnap`(M2), 임계치(`warnAt`/`critAt`), OS 알림 모드(`off` / `whenHidden` / `always`, M2) 및 `quietHours`(M2), Antigravity 모델 그룹, 커스텀 CLI 경로, 언어(`ko` / `en`), 배경 틴트 불투명도(M2), `topOffset`, 모니터별 위치 맵
 - Tauri `#[tauri::command]` 핸들러는 입력을 `HudCommand`로 전달하고 `SnapshotDTO`를 직렬화 반환하는 얇은 어댑터로 제한하며, 트레이·메뉴바 동적 아이콘은 스냅샷 수치가 실제 변경될 때만 재생성합니다.
 
 ### 4.2 도메인 로직 명세
@@ -298,7 +298,7 @@ AIUsageHUD/
 
 - `crates/aiusage-core`: 5개 프로바이더 파서·폴러·최초 설치 CLI 자동 감지·실패 시 마지막 정상값 유지("Never Blank") 및 3등급 오류 분류·골든 픽스처 `cargo test` 통과
 - 애플형 네이티브 UI 시스템(경량 프로스티드 기본선 + M0 통과 OS/빌드에서 macOS Liquid Glass/Vibrancy·Windows 11 Transient Acrylic 승격, 단일 클리핑 동심원 곡률, 헤어라인 보더, Light/Dark 자동 동기화, `tabular-nums`, 모노크롬 SVG 아이콘, 색각·고대비·투명도 줄이기·동작 줄이기 폴백, Idle Zero-Chrome 호버 툴바 및 스프링 전환)
-- 초소형 HUD(기본 1줄/도구 + 2줄/도구 전환, 도구 순서 변경·숨김), 핀 토글(기본 항상 위), 알약 접기(켜진 도구 모두), 한 줄 보기 주기 선택, 제목 줄, 상태·리셋 색상, 2단 최소화 및 동적 메뉴바/트레이 요약·빠른 메뉴, 화면 공유·캡처 제외 프라이버시 토글(best-effort, 기본 OFF), 자유 드래그·모니터별 위치 저장·기본 위치 복귀, 단일 인스턴스, 한/영(KO/EN) UI
+- 초소형 HUD(기본 1줄/도구 + 2줄/도구 전환, 도구 순서 변경·숨김), 핀 토글(기본 항상 위), 알약 접기(켜진 도구 모두), 도구별 표시 주기 선택, 제목 줄, 도구 구분선, 상태·리셋 색상, 2단 최소화 및 동적 메뉴바/트레이 요약·빠른 메뉴, 화면 공유·캡처 제외 프라이버시 토글(best-effort, 기본 OFF), 자유 드래그·모니터별 위치 저장·기본 위치 복귀, 단일 인스턴스, 한/영(KO/EN) UI
 - 양 OS 실빌드 실행 및 핵심 흐름 확인 (Windows 완료, macOS 실기 남음)
 - 실사용을 위해 앞당겨 구현: 설정 창, 전역 단축키 변경, 절전·잠금 폴링 일시중지, 커스텀 CLI 경로, 7일·월간 예상 소진(이상 M2), 자동 시작, 앱 아이콘, 크로스OS CI, 로컬 NSIS 설치 파일·포터블 zip·ad-hoc 서명 dmg(이상 M3)
 
@@ -323,3 +323,4 @@ AIUsageHUD/
 | 2026-12-28 | 애플형 네이티브 UI 디자인 시스템(OS 적응형 머티리얼·동심원 곡률·헤어라인 보더·네이티브 글꼴/`tabular-nums`·모노크롬 SVG·접근성 폴백·Zero-Chrome 호버 및 스프링 모션), 화면 공유·캡처 제외 프라이버시 토글, 실패 시 마지막 정상값 유지("Never Blank") 및 3등급 오류 분류, 최초 실행 CLI 자동 감지·알약 규칙·자석 스냅·동적 메뉴바/트레이 요약, M2 인라인 소진 속도 스파크라인·페이스 편차·옵트인 OS 알림·요약 복사·로컬 `snapshot.json` 계약 반영 및 M0 검증 기준 5축으로 보강 |
 | 2026-12-28 | M0 Windows 실측 결과와 M1 구현 상태 반영: Windows 프로스티드 확정, 기본 상단 여백 120/112, 호버 툴바를 패널 바깥 띠로 이동, 데이터 폴더를 번들 식별자 폴더로 분리, 안전 잠금·자기 조회 활동 제외 규칙, 유휴 CPU 기준 명시, 설정 창·자동 시작·설치본을 M1로 앞당김 |
 | 2026-12-29 | 한 줄 보기 주기 선택(기본 5시간), 제목 줄, 7일·월간 예상 소진, 방금 리셋·빠른 소진 색상, 알약에 켜진 도구 모두 표시, HUD 폭 264 DIP와 행 아래 막대로 디자인 변경 |
+| 2026-12-29 | 도구별 표시 주기(`compactWindows`), 도구 사이 구분선(패널·알약), macOS 실기 테스트 안내([MACOS_TEST.md](MACOS_TEST.md)) 추가 |
