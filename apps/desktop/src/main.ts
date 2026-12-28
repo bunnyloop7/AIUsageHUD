@@ -258,7 +258,12 @@ function pillItem(item: PillItem): HTMLElement {
 }
 
 function joined(items: HTMLElement[]): HTMLElement[] {
-  return items.flatMap((item, i) => (i > 0 ? [span("pill-sep", "·"), item] : [item]));
+  return items.flatMap((item, i) => {
+    if (i === 0) return [item];
+    const sep = span("pill-sep");
+    sep.setAttribute("aria-hidden", "true");
+    return [sep, item];
+  });
 }
 
 function renderPill(now: number): void {

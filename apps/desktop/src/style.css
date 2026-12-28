@@ -154,6 +154,20 @@ body {
   margin-top: var(--space-1);
 }
 
+.rows > .row:not(.head) + .row:not(.cont) {
+  margin-top: 7px;
+}
+
+.rows > .row:not(.head) + .row:not(.cont)::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -5px;
+  border-top: 1px solid var(--hairline);
+  pointer-events: none;
+}
+
 .row {
   position: relative;
   display: grid;
@@ -401,13 +415,15 @@ body {
 }
 
 .pill-item.none,
-.pill-item.more,
-.pill-sep {
+.pill-item.more {
   color: var(--text-2);
 }
 
 .pill-sep {
   flex: none;
+  width: 0;
+  height: 12px;
+  border-left: 1px solid var(--text-2);
 }
 
 #app.dragging,
@@ -432,6 +448,14 @@ body {
 
   .row.head {
     border-bottom-color: CanvasText;
+  }
+
+  .rows > .row:not(.head) + .row:not(.cont)::before {
+    border-top-color: CanvasText;
+  }
+
+  .pill-sep {
+    border-left-color: CanvasText;
   }
 
   .bar {
