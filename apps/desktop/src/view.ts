@@ -69,7 +69,7 @@ export interface ProviderEntry {
 export interface Config {
   providers: ProviderEntry[];
   layout: Layout;
-  compactWindow: CompactWindow;
+  compactWindows: Record<string, CompactWindow>;
   display: DisplayMode;
   resetFormat: ResetFormat;
   appearance: Appearance;

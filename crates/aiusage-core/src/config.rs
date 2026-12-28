@@ -24,10 +24,11 @@ pub const DEFAULT_SHORTCUT: &str = if cfg!(target_os = "macos") {
 };
 const MAX_TOP_OFFSET: f64 = 1000.0;
 const MAX_SHORTCUT: usize = 64;
-const KNOWN: [&str; 19] = [
+const KNOWN: [&str; 20] = [
     "version",
     "providers",
     "layout",
+    "compactWindows",
     "compactWindow",
     "display",
     "resetFormat",
@@ -135,7 +136,7 @@ pub struct Offset {
 pub struct HudConfig {
     pub providers: Vec<ProviderEntry>,
     pub layout: Layout,
-    pub compact_window: CompactWindow,
+    pub compact_windows: BTreeMap<ProviderId, CompactWindow>,
     pub display: Display,
     pub reset_format: ResetFormat,
     pub appearance: Appearance,
@@ -168,7 +169,10 @@ impl Default for HudConfig {
                 })
                 .collect(),
             layout: Layout::default(),
-            compact_window: CompactWindow::default(),
+            compact_windows: ProviderId::ALL
+                .into_iter()
+                .map(|id| (id, CompactWindow::default()))
+                .collect(),
             display: Display::default(),
             reset_format: ResetFormat::default(),
             appearance: Appearance::default(),
@@ -252,10 +256,20 @@ impl HudConfig {
         if warn_at >= crit_at {
             (warn_at, crit_at) = (d.warn_at, d.crit_at);
         }
+        let legacy: CompactWindow = field(obj, "compactWindow", any).unwrap_or_default();
         HudConfig {
             providers,
             layout: field(obj, "layout", any).unwrap_or(d.layout),
-            compact_window: field(obj, "compactWindow", any).unwrap_or(d.compact_window),
+            compact_windows: ProviderId::ALL
+                .into_iter()
+                .map(|id| {
+                    let chosen = obj
+                        .get("compactWindows")
+                        .and_then(|m| m.get(id.as_str()))
+                        .and_then(|v| CompactWindow::deserialize(v).ok());
+                    (id, chosen.unwrap_or(legacy))
+                })
+                .collect(),
             display: field(obj, "display", any).unwrap_or(d.display),
             reset_format: field(obj, "resetFormat", any).unwrap_or(d.reset_format),
             appearance: field(obj, "appearance", any).unwrap_or(d.appearance),
@@ -309,7 +323,7 @@ impl HudConfig {
             let applied = match key.as_str() {
                 "providers" => provider_patch(value, &self.providers).map(|p| next.providers = p),
                 "layout" => parse(value).map(|v| next.layout = v),
-                "compactWindow" => parse(value).map(|v| next.compact_window = v),
+                "compactWindows" => window_patch(value, &mut next.compact_windows, &mut errors),
                 "display" => parse(value).map(|v| next.display = v),
                 "resetFormat" => parse(value).map(|v| next.reset_format = v),
                 "appearance" => parse(value).map(|v| next.appearance = v),
@@ -360,10 +374,14 @@ impl HudConfig {
         }
     }
 
-    pub fn look(&self) -> Look {
+    pub fn look(&self, provider: ProviderId) -> Look {
         Look {
             thresholds: self.thresholds(),
-            compact: self.compact_window,
+            compact: self
+                .compact_windows
+                .get(&provider)
+                .copied()
+                .unwrap_or_default(),
         }
     }
 
@@ -486,6 +504,28 @@ fn cli_patch(
     Ok(())
 }
 
+fn window_patch(
+    value: &Value,
+    windows: &mut BTreeMap<ProviderId, CompactWindow>,
+    errors: &mut Rejected,
+) -> Result<(), Invalid> {
+    let obj = value.as_object().ok_or(Invalid::Type)?;
+    for (k, v) in obj {
+        let checked = ProviderId::deserialize(&Value::String(k.clone()))
+            .map_err(|_| Invalid::Unknown)
+            .and_then(|id| parse(v).map(|w| (id, w)));
+        match checked {
+            Ok((id, w)) => {
+                windows.insert(id, w);
+            }
+            Err(e) => {
+                errors.insert(format!("compactWindows.{k}"), e);
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn check_program(path: &str) -> Result<Option<PathBuf>, Invalid> {
     let path = path.trim();
     if path.is_empty() {
@@ -579,6 +619,10 @@ mod tests {
     use crate::store::tests::{remove, scratch};
     use serde_json::json;
 
+    fn every(w: CompactWindow) -> BTreeMap<ProviderId, CompactWindow> {
+        ProviderId::ALL.into_iter().map(|id| (id, w)).collect()
+    }
+
     #[test]
     fn defaults_and_round_trip() {
         let d = HudConfig::default();
@@ -596,7 +640,9 @@ mod tests {
         let v: Value = serde_json::from_str(&d.to_json()).unwrap();
         assert_eq!(v["version"], 1);
         assert_eq!(v["layout"], "compact1Line");
-        assert_eq!(v["compactWindow"], "fiveHour");
+        assert_eq!(v["compactWindows"]["opencode"], "fiveHour");
+        assert_eq!(v["compactWindows"].as_object().unwrap().len(), 5);
+        assert!(v.get("compactWindow").is_none());
         assert_eq!(v["resetFormat"], "countdown");
         assert_eq!(
             v["providers"][0],
@@ -612,7 +658,7 @@ mod tests {
                 dual.layout,
                 dual.display,
                 dual.language,
-                dual.compact_window
+                dual.compact_windows[&ProviderId::Kiro]
             ),
             (
                 Layout::Dual2Line,
@@ -653,7 +699,7 @@ mod tests {
         assert_eq!(c.providers.len(), 5);
         assert_eq!(c.providers[1].id, ProviderId::Claude);
         assert_eq!(c.layout, Layout::Compact1Line);
-        assert_eq!(c.compact_window, CompactWindow::FiveHour);
+        assert_eq!(c.compact_windows, every(CompactWindow::FiveHour));
         assert_eq!((c.warn_at, c.crit_at), (75.0, 90.0));
         assert_eq!(c.top_offset, DEFAULT_TOP_OFFSET);
         assert!(!c.high_contrast);
@@ -739,7 +785,7 @@ mod tests {
         let next = base
             .patched(&patch(json!({
                 "layout": "dual2Line",
-                "compactWindow": "auto",
+                "compactWindows": {"codex": "auto"},
                 "display": "remaining",
                 "resetFormat": "datetime",
                 "warnAt": 60,
@@ -749,9 +795,12 @@ mod tests {
             })))
             .unwrap();
         assert_eq!(next.layout, Layout::Dual2Line);
-        assert_eq!(next.compact_window, CompactWindow::Auto);
         assert_eq!(
-            next.look(),
+            next.look(ProviderId::Claude).compact,
+            CompactWindow::FiveHour
+        );
+        assert_eq!(
+            next.look(ProviderId::Codex),
             Look {
                 thresholds: Thresholds {
                     warn_at: 60.0,
@@ -773,7 +822,8 @@ mod tests {
         let errors = base
             .patched(&patch(json!({
                 "layout": "triple",
-                "compactWindow": "yearly",
+                "compactWindow": "monthly",
+                "compactWindows": {"kiro": "yearly", "nope": "auto", "codex": "monthly"},
                 "warnAt": 95,
                 "critAt": 120,
                 "topOffset": "x",
@@ -790,7 +840,9 @@ mod tests {
             errors,
             Rejected::from([
                 ("brandNew".into(), Invalid::Unknown),
-                ("compactWindow".into(), Invalid::Type),
+                ("compactWindow".into(), Invalid::Unknown),
+                ("compactWindows.kiro".into(), Invalid::Type),
+                ("compactWindows.nope".into(), Invalid::Unknown),
                 ("critAt".into(), Invalid::Range),
                 ("highContrast".into(), Invalid::Type),
                 ("lastMonitor".into(), Invalid::ReadOnly),
@@ -809,6 +861,86 @@ mod tests {
             .patched(&patch(json!({"warnAt": 50, "critAt": 70})))
             .unwrap();
         assert_eq!((both.warn_at, both.crit_at), (50.0, 70.0));
+    }
+
+    #[test]
+    fn each_tool_keeps_its_own_window() {
+        let store = scratch("windows");
+        store
+            .write(
+                CONFIG_FILE,
+                br#"{"version": 1, "compactWindow": "monthly"}"#,
+            )
+            .unwrap();
+        let old = load_config(&store, 0).config;
+        assert_eq!(old.compact_windows, every(CompactWindow::Monthly));
+        assert!(old.extra.is_empty());
+        save_config(&store, &old).unwrap();
+        let saved: Value =
+            serde_json::from_str(&store.read(CONFIG_FILE).unwrap().unwrap()).unwrap();
+        assert!(saved.get("compactWindow").is_none());
+        assert_eq!(saved["version"], 1);
+        assert_eq!(
+            saved["compactWindows"],
+            json!({
+                "claude": "monthly", "codex": "monthly", "antigravity": "monthly", "kiro": "monthly", "opencode": "monthly"
+            })
+        );
+        remove(&store);
+
+        let mixed = HudConfig::from_value(&json!({
+            "compactWindow": "sevenDay",
+            "compactWindows": {"kiro": "monthly", "codex": "yearly", "claude": 5, "bogus": "auto"}
+        }));
+        let mut want = every(CompactWindow::SevenDay);
+        want.insert(ProviderId::Kiro, CompactWindow::Monthly);
+        assert_eq!(mixed.compact_windows, want);
+        assert!(mixed.extra.is_empty());
+
+        for shape in [Value::Null, json!(["monthly"]), json!(7), json!("monthly")] {
+            let c =
+                HudConfig::from_value(&json!({"compactWindows": shape, "compactWindow": "yearly"}));
+            assert_eq!(c.compact_windows, every(CompactWindow::FiveHour));
+            assert!(c.extra.is_empty());
+            let back: Value = serde_json::from_str(&c.to_json()).unwrap();
+            assert!(back.get("compactWindow").is_none());
+        }
+
+        let patch = |v: Value| v.as_object().cloned().unwrap();
+        let one = mixed
+            .patched(&patch(json!({"compactWindows": {"codex": "auto"}})))
+            .unwrap();
+        want.insert(ProviderId::Codex, CompactWindow::Auto);
+        assert_eq!(one.compact_windows, want);
+        assert_eq!(
+            one.patched(&patch(
+                json!({"compactWindows": {"claude": "auto", "codex": "yearly", "nope": "auto"}})
+            )),
+            Err(Rejected::from([
+                ("compactWindows.codex".into(), Invalid::Type),
+                ("compactWindows.nope".into(), Invalid::Unknown),
+            ]))
+        );
+        assert_eq!(
+            one.patched(&patch(json!({"compactWindows": "monthly"}))),
+            Err(Rejected::from([("compactWindows".into(), Invalid::Type)]))
+        );
+        assert_eq!(
+            one.patched(&patch(json!({"compactWindow": "monthly"}))),
+            Err(Rejected::from([("compactWindow".into(), Invalid::Unknown)]))
+        );
+        let reordered = one
+            .patched(&patch(json!({"providers": [
+                {"id": "kiro", "enabled": true},
+                {"id": "codex", "enabled": false}
+            ]})))
+            .unwrap();
+        assert_eq!(reordered.providers[0].id, ProviderId::Kiro);
+        assert_eq!(reordered.compact_windows, want);
+        assert_eq!(
+            reordered.look(ProviderId::Kiro).compact,
+            CompactWindow::Monthly
+        );
     }
 
     #[test]
@@ -868,7 +1000,7 @@ mod tests {
         let loaded = load_config(&store, 0);
         assert_eq!(loaded.state, ConfigState::Loaded);
         let c = loaded.config;
-        assert_eq!(c.compact_window, CompactWindow::FiveHour);
+        assert_eq!(c.compact_windows, every(CompactWindow::FiveHour));
         assert_eq!(
             (c.layout, c.warn_at, c.crit_at),
             (Layout::Dual2Line, 70.0, 85.0)

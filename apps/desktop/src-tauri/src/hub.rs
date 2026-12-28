@@ -214,11 +214,11 @@ impl Hub {
             pace = Pace::load(store, now);
             persist_locks(store.path(LOCKS_FILE));
         }
-        let look = config.look();
         let snapshots = cache
             .restored(now)
             .into_iter()
             .map(|mut s| {
+                let look = config.look(s.provider);
                 decorate(&mut s, look, &pace, now);
                 (s.provider, s)
             })
@@ -486,13 +486,15 @@ impl Hub {
                 inner.poller.nudge(p, now);
             }
         }
-        let look = next.look();
         let before = std::mem::replace(&mut inner.config, next);
         let Inner {
-            snapshots, pace, ..
+            snapshots,
+            pace,
+            config,
+            ..
         } = &mut *inner;
         for snap in snapshots.values_mut() {
-            decorate(snap, look, pace, now);
+            decorate(snap, config.look(snap.provider), pace, now);
         }
         self.save(&mut inner);
         let after = inner.config.clone();
@@ -541,7 +543,8 @@ impl Hub {
             {
                 eprintln!("the {PACE_FILE} file could not be written: {e}");
             }
-            decorate(&mut merged, inner.config.look(), &inner.pace, now);
+            let look = inner.config.look(merged.provider);
+            decorate(&mut merged, look, &inner.pace, now);
             if inner.cache.record(&merged)
                 && let Some(store) = &self.store
                 && let Err(e) = inner.cache.save(store)
@@ -690,16 +693,63 @@ mod tests {
         };
         assert_eq!(shown(&hub), ("5h".to_string(), Outlook::Unknown));
         assert!(store.read(PACE_FILE).unwrap().is_some());
-        hub.patch(&patch(json!({"compactWindow": "sevenDay"})))
+        hub.patch(&patch(json!({"compactWindows": {"codex": "sevenDay"}})))
             .unwrap();
         assert_eq!(shown(&hub), ("7d".to_string(), Outlook::Safe));
         assert!(!hub.lock().poller.is_running(ProviderId::Codex));
+        assert_eq!(
+            hub.config().compact_windows[&ProviderId::Claude],
+            aiusage_core::config::CompactWindow::FiveHour
+        );
 
         let again = Hub::new(None, Some(store.clone()), quiet);
         assert_eq!(again.lock().pace, hub.lock().pace);
         assert_ne!(again.lock().pace, Pace::default());
         let _ = std::fs::remove_dir_all(store.dir());
     }
+    #[test]
+    fn each_tool_shows_its_own_window_and_two_line_rows_stay() {
+        let hub = Hub::new(None, None, quiet);
+        let (now, hour) = (now_ms(), 3_600_000);
+        for (p, five, seven) in [
+            (ProviderId::Codex, 50.0, 20.0),
+            (ProviderId::Claude, 10.0, 60.0),
+        ] {
+            let mut s = SnapshotDTO::ok(p, now);
+            s.five_hour = Some(UsageWindow::new(five, Some(now + 3 * hour)));
+            s.seven_day = Some(UsageWindow::new(seven, Some(now + 100 * hour)));
+            hub.store(s, true);
+        }
+        let shown = |p: ProviderId| {
+            let s = hub.snapshot(p).unwrap();
+            let c = s.compact.unwrap();
+            (c.label, c.percent, s.rows)
+        };
+        let rows = |p: ProviderId| shown(p).2;
+        let (codex_rows, claude_rows) = (rows(ProviderId::Codex), rows(ProviderId::Claude));
+        assert_eq!(codex_rows.len(), 2);
+        hub.patch(&patch(json!({
+            "layout": "dual2Line",
+            "compactWindows": {"codex": "sevenDay", "claude": "fiveHour"}
+        })))
+        .unwrap();
+        let (label, percent, after) = shown(ProviderId::Codex);
+        assert_eq!((label.as_str(), percent, &after), ("7d", 20.0, &codex_rows));
+        let (label, percent, after) = shown(ProviderId::Claude);
+        assert_eq!(
+            (label.as_str(), percent, &after),
+            ("5h", 10.0, &claude_rows)
+        );
+        hub.patch(&patch(json!({"compactWindows": {"claude": "auto"}})))
+            .unwrap();
+        let (label, percent, after) = shown(ProviderId::Claude);
+        assert_eq!(
+            (label.as_str(), percent, &after),
+            ("7d", 60.0, &claude_rows)
+        );
+        assert_eq!(shown(ProviderId::Codex).0, "7d");
+    }
+
     #[test]
     fn a_reset_stays_green_for_fifteen_minutes_across_a_restart() {
         let store = scratch("reset");

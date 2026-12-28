@@ -5,6 +5,7 @@ import {
   hintText,
   reasonOf,
   text,
+  type CompactWindow,
   type Key,
   type Lang,
   type ProviderEntry,
@@ -29,6 +30,17 @@ export interface Status {
   line: string;
   hint: string;
   retry: boolean;
+}
+
+type Windows = Pick<Snapshot, "fiveHour" | "sevenDay" | "monthly">;
+
+export function missingWindows(snap: Snapshot | null): CompactWindow[] {
+  if (!snap) return [];
+  const slots = snap.slots ?? [];
+  const used = [snap.fiveHour, snap.sevenDay, snap.modelWeekly, snap.extraUsage, snap.monthly, ...slots.flatMap((s) => [s.fiveHour, s.sevenDay])];
+  if (!used.some((w) => w !== undefined)) return [];
+  const groups: Windows[] = snap.provider === "antigravity" && slots.length > 0 ? slots : [snap];
+  return (["fiveHour", "sevenDay", "monthly"] as const).filter((k) => !groups.some((g) => g[k] !== undefined));
 }
 
 export function moved(list: ProviderEntry[], index: number, by: -1 | 1): ProviderEntry[] | null {

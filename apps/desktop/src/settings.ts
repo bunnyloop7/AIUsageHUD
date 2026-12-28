@@ -1,8 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { issueText, invalidText, moved, shortcutFrom, statusOf, toggled, type Issue } from "./settings-model.ts";
+import { issueText, invalidText, missingWindows, moved, shortcutFrom, statusOf, toggled, type Issue } from "./settings-model.ts";
 import { applyTheme } from "./theme.ts";
-import { text, untilNextMinute, type Config, type Key, type Lang, type Snapshot } from "./view.ts";
+import { text, untilNextMinute, type CompactWindow, type Config, type Key, type Lang, type Snapshot } from "./view.ts";
 
 interface Tool {
   id: string;
@@ -30,12 +30,6 @@ const CHOICES: Record<string, Choice[]> = {
     ["compact1Line", "settings.layout.compact1Line"],
     ["dual2Line", "settings.layout.dual2Line"],
   ],
-  compactWindow: [
-    ["fiveHour", "settings.compactWindow.fiveHour"],
-    ["sevenDay", "settings.compactWindow.sevenDay"],
-    ["monthly", "settings.compactWindow.monthly"],
-    ["auto", "settings.compactWindow.auto"],
-  ],
   display: [
     ["used", "settings.display.used"],
     ["remaining", "settings.display.remaining"],
@@ -55,6 +49,13 @@ const CHOICES: Record<string, Choice[]> = {
     ["en", "settings.language.en"],
   ],
 };
+
+const WINDOWS: [CompactWindow, Key][] = [
+  ["fiveHour", "settings.tool.window.fiveHour"],
+  ["sevenDay", "settings.tool.window.sevenDay"],
+  ["monthly", "settings.tool.window.monthly"],
+  ["auto", "settings.tool.window.auto"],
+];
 
 const main = document.getElementById("settings") as HTMLElement;
 let state: SettingsState | null = null;
@@ -165,6 +166,13 @@ function toolItem(tool: Tool): HTMLElement {
     "aria-describedby": `err-cliPaths.${id}`,
   });
   path.addEventListener("change", () => void patch({ cliPaths: { [id]: path.value.trim() } }));
+  const win = el("select", {
+    id: `window-${id}`,
+    "aria-label": t("settings.tool.window.label", tool.name),
+    "aria-describedby": `note-tools err-compactWindows.${id}`,
+  });
+  for (const [value, name] of WINDOWS) win.append(el("option", { value }, t(name)));
+  win.addEventListener("change", () => void patch({ compactWindows: { [id]: win.value } }));
   return el(
     "li",
     { class: "tool", id: `tool-${id}` },
@@ -183,6 +191,9 @@ function toolItem(tool: Tool): HTMLElement {
       button(`retry-${id}`, t("settings.tool.retry"), () => void invoke("retry_provider", { provider: id })),
     ),
     el("p", { class: "hint", id: `hint-${id}` }),
+    el("label", { for: win.id, class: "sub" }, t("settings.tool.window")),
+    win,
+    errorSlot(`compactWindows.${id}`),
     el("label", { for: path.id, class: "sub" }, t("settings.tool.path")),
     path,
     errorSlot(`cliPaths.${id}`),
@@ -208,11 +219,15 @@ function build(): void {
   main.replaceChildren(
     el("div", { id: "banner", class: "banner", role: "status", hidden: "" }),
     el("h1", {}, t("settings.title")),
-    section("settings.tools", el("ul", { id: "tools", class: "tools" }, ...s.tools.map(toolItem)), errorSlot("providers")),
+    section(
+      "settings.tools",
+      el("p", { class: "note", id: "note-tools" }, t("settings.tools.note")),
+      el("ul", { id: "tools", class: "tools" }, ...s.tools.map(toolItem)),
+      errorSlot("providers"),
+    ),
     section(
       "settings.display",
       select("layout", "settings.layout"),
-      select("compactWindow", "settings.compactWindow", t("settings.compactWindow.note")),
       select("display", "settings.displayMode"),
       select("resetFormat", "settings.resetFormat"),
       select("appearance", "settings.appearance"),
@@ -296,6 +311,17 @@ function updateTools(): void {
     if (up) up.disabled = i === 0;
     const down = find<HTMLButtonElement>(`down-${p.id}`);
     if (down) down.disabled = i === s.config.providers.length - 1;
+    const win = find<HTMLSelectElement>(`window-${p.id}`);
+    if (win) {
+      const missing = missingWindows(tool?.snapshot ?? null);
+      WINDOWS.forEach(([value, name], j) => {
+        const label = missing.includes(value) ? `${t(name)} ${t("settings.tool.window.missing")}` : t(name);
+        const option = win.options[j];
+        if (option && option.textContent !== label) option.textContent = label;
+      });
+      const chosen = s.config.compactWindows[p.id] ?? "fiveHour";
+      if (win.value !== chosen) win.value = chosen;
+    }
     const path = find<HTMLInputElement>(`path-${p.id}`);
     if (path && document.activeElement !== path && !errors.has(`cliPaths.${p.id}`)) {
       path.value = s.config.cliPaths[p.id] ?? "";
@@ -310,7 +336,11 @@ function paintErrors(): void {
     const message = errors.get(key) ?? notes.get(key) ?? "";
     slot.textContent = message;
     slot.hidden = message === "";
-    const control = key.startsWith("cliPaths.") ? find(`path-${key.slice(9)}`) : find(`f-${key}`);
+    const control = key.startsWith("cliPaths.")
+      ? find(`path-${key.slice(9)}`)
+      : key.startsWith("compactWindows.")
+        ? find(`window-${key.slice(15)}`)
+        : find(`f-${key}`);
     if (errors.has(key)) control?.setAttribute("aria-invalid", "true");
     else control?.removeAttribute("aria-invalid");
   }
@@ -323,9 +353,6 @@ function update(): void {
   applyTheme(s.config.appearance, s.config.highContrast, s.platform, s.lang);
   const c = s.config;
   setValue("layout", c.layout);
-  setValue("compactWindow", c.compactWindow);
-  const compact = find<HTMLSelectElement>("f-compactWindow");
-  if (compact) compact.disabled = c.layout === "dual2Line";
   setValue("display", c.display);
   setValue("resetFormat", c.resetFormat);
   setValue("appearance", c.appearance);
@@ -373,7 +400,9 @@ async function patch(fields: Record<string, unknown>): Promise<void> {
     if (e && typeof e === "object") {
       for (const [k, code] of Object.entries(e as Record<string, unknown>)) errors.set(k, invalidText(lang, code));
     } else {
-      errors.set(Object.keys(fields)[0] ?? "providers", String(e));
+      const [key = "providers", value] = Object.entries(fields)[0] ?? [];
+      const sub = value && typeof value === "object" && !Array.isArray(value) ? Object.keys(value)[0] : undefined;
+      errors.set(sub ? `${key}.${sub}` : key, String(e));
     }
   }
   await reload();

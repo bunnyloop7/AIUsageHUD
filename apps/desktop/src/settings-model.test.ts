@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import strings from "./strings.json" with { type: "json" };
-import { invalidText, issueText, moved, shortcutFrom, statusOf, toggled, type KeyPress } from "./settings-model.ts";
+import { invalidText, issueText, missingWindows, moved, shortcutFrom, statusOf, toggled, type KeyPress } from "./settings-model.ts";
 import type { Headline, ProviderEntry, Snapshot } from "./view.ts";
 
 const list: ProviderEntry[] = [
@@ -77,4 +77,29 @@ test("tool status shows age, trouble and when retry makes sense", () => {
   const auth = statusOf("en", true, { ...ok, headline: undefined, troubleSeverity: "auth", trouble: "expired" }, now);
   assert.equal(auth.line, "Sign-in needed: expired");
   assert.equal(auth.hint, "Sign-in needed. Run in a terminal: claude auth login");
+});
+
+test("a limit is marked missing only when the tool reported usage without it", () => {
+  const base: Snapshot = { provider: "kiro", status: "ok", installed: true, stale: false };
+  assert.deepEqual(missingWindows(null), []);
+  assert.deepEqual(missingWindows(base), []);
+  assert.deepEqual(missingWindows({ ...base, monthly: { usedPercent: 40 } }), ["fiveHour", "sevenDay"]);
+  const ag: Snapshot = {
+    ...base,
+    provider: "antigravity",
+    slots: [
+      { group: "gemini", fiveHour: { usedPercent: 10 } },
+      { group: "other", sevenDay: { usedPercent: 5 } },
+    ],
+  };
+  assert.deepEqual(missingWindows(ag), ["monthly"]);
+  assert.deepEqual(missingWindows({ ...ag, slots: [{ group: "gemini", sevenDay: { usedPercent: 1 } }], fiveHour: { usedPercent: 3 } }), [
+    "fiveHour",
+    "monthly",
+  ]);
+  assert.deepEqual(missingWindows({ ...base, provider: "claude", extraUsage: { usedPercent: 3 } }), ["fiveHour", "sevenDay", "monthly"]);
+  assert.deepEqual(
+    missingWindows({ ...base, provider: "codex", fiveHour: { usedPercent: 1 }, sevenDay: { usedPercent: 2 } }),
+    ["monthly"],
+  );
 });
