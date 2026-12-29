@@ -100,6 +100,23 @@ final class FFIBridge {
         provider.withCString { aiusage_hub_retry(hub, $0) }
     }
 
+    func summary(provider: String, lang: Lang) -> String? {
+        guard let hub else { return nil }
+        return provider.withCString { name in
+            lang.rawValue.withCString { code in take(aiusage_hub_summary(hub, name, code)) }
+        }
+    }
+
+    func login(provider: String) -> (ok: Bool, error: String?) {
+        guard let hub else { return (false, "the usage hub is not running") }
+        let reply = provider.withCString { take(aiusage_hub_login(hub, $0)) }
+        guard let reply,
+              let object = try? JSONSerialization.jsonObject(with: Data(reply.utf8)) as? [String: Any]
+        else { return (false, "the usage hub did not answer") }
+        if object["ok"] as? Bool == true { return (true, nil) }
+        return (false, object["error"] as? String ?? "sign-in could not start")
+    }
+
     func setPower(_ cause: PowerCause, _ on: Bool) {
         guard let hub else { return }
         aiusage_hub_set_power(hub, cause.code, on)

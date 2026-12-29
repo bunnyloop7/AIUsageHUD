@@ -88,17 +88,41 @@ public enum Severity: String, Codable, Sendable {
     }
 }
 
+public struct Amount: Codable, Equatable, Sendable {
+    public var used: Double
+    public var total: Double
+
+    public init(used: Double, total: Double) {
+        self.used = used
+        self.total = total
+    }
+}
+
 public struct UsageWindow: Codable, Equatable, Sendable {
     public var usedPercent: Double
     public var resetsAt: Int64?
     public var label: String?
     public var resetSeenAt: Int64?
+    public var amount: Amount?
 
-    public init(usedPercent: Double, resetsAt: Int64? = nil, label: String? = nil, resetSeenAt: Int64? = nil) {
+    public init(usedPercent: Double, resetsAt: Int64? = nil, label: String? = nil, resetSeenAt: Int64? = nil, amount: Amount? = nil) {
         self.usedPercent = usedPercent
         self.resetsAt = resetsAt
         self.label = label
         self.resetSeenAt = resetSeenAt
+        self.amount = amount
+    }
+}
+
+public struct BlockedBy: Codable, Equatable, Sendable {
+    public var kind: WindowKind
+    public var label: String
+    public var resetsAt: Int64?
+
+    public init(kind: WindowKind, label: String, resetsAt: Int64? = nil) {
+        self.kind = kind
+        self.label = label
+        self.resetsAt = resetsAt
     }
 }
 
@@ -181,6 +205,9 @@ public struct Snapshot: Codable, Equatable, Sendable {
     public var rows: [Headline]?
     public var compact: Headline?
     public var recommendedNext: Bool?
+    public var blockedBy: BlockedBy?
+    public var activeGroup: String?
+    public var details: [Headline]?
 
     public init(
         provider: String,
@@ -202,7 +229,10 @@ public struct Snapshot: Codable, Equatable, Sendable {
         headline: Headline? = nil,
         rows: [Headline]? = nil,
         compact: Headline? = nil,
-        recommendedNext: Bool? = nil
+        recommendedNext: Bool? = nil,
+        blockedBy: BlockedBy? = nil,
+        activeGroup: String? = nil,
+        details: [Headline]? = nil
     ) {
         self.provider = provider
         self.status = status
@@ -224,6 +254,9 @@ public struct Snapshot: Codable, Equatable, Sendable {
         self.rows = rows
         self.compact = compact
         self.recommendedNext = recommendedNext
+        self.blockedBy = blockedBy
+        self.activeGroup = activeGroup
+        self.details = details
     }
 
     public var isLocked: Bool { locked ?? false }
@@ -272,11 +305,12 @@ public struct Config: Codable, Equatable, Sendable {
     public var positions: [String: Offset]
     public var lastMonitor: String?
     public var claudeStatusLine: Bool
+    public var antigravityGroup: String?
 
     private enum CodingKeys: String, CodingKey {
         case providers, layout, compactWindows, display, resetFormat, appearance, highContrast, contentProtection
         case warnAt, critAt, language, topOffset, cliPaths, pinned, pill, shortcut, positions, lastMonitor
-        case claudeStatusLine
+        case claudeStatusLine, antigravityGroup
     }
 
     public init(
@@ -298,7 +332,8 @@ public struct Config: Codable, Equatable, Sendable {
         shortcut: String? = nil,
         positions: [String: Offset] = [:],
         lastMonitor: String? = nil,
-        claudeStatusLine: Bool = false
+        claudeStatusLine: Bool = false,
+        antigravityGroup: String? = nil
     ) {
         self.providers = providers
         self.layout = layout
@@ -319,6 +354,7 @@ public struct Config: Codable, Equatable, Sendable {
         self.positions = positions
         self.lastMonitor = lastMonitor
         self.claudeStatusLine = claudeStatusLine
+        self.antigravityGroup = antigravityGroup
     }
 
     public init(from decoder: Decoder) throws {
@@ -342,6 +378,7 @@ public struct Config: Codable, Equatable, Sendable {
         positions = try c.decode([String: Offset].self, forKey: .positions)
         lastMonitor = try c.decodeIfPresent(String.self, forKey: .lastMonitor)
         claudeStatusLine = try c.decodeIfPresent(Bool.self, forKey: .claudeStatusLine) ?? false
+        antigravityGroup = try? c.decodeIfPresent(String.self, forKey: .antigravityGroup)
     }
 }
 

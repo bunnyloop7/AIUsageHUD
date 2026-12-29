@@ -15,6 +15,11 @@
     "allow-hover-hud",
     "allow-drag-start",
     "allow-drag-move",
-    "allow-drag-end"
+    "allow-drag-end",
+    "allow-copy-summary",
+    "allow-copy-login-command",
+    "allow-trigger-login",
+    "allow-set-antigravity-group",
+    "allow-retry-provider"
   ]
 }

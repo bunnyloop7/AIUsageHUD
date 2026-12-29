@@ -127,6 +127,15 @@ pub enum WindowKind {
     Monthly,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockedBy {
+    pub kind: WindowKind,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<i64>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SnapshotDTO {
@@ -166,6 +175,12 @@ pub struct SnapshotDTO {
     pub compact: Option<Headline>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub recommended_next: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_by: Option<BlockedBy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_group: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<Headline>,
 }
 
 pub(crate) fn is_false(value: &bool) -> bool {
@@ -236,6 +251,9 @@ impl SnapshotDTO {
             rows: Vec::new(),
             compact: None,
             recommended_next: false,
+            blocked_by: None,
+            active_group: None,
+            details: Vec::new(),
         }
     }
 
@@ -449,6 +467,9 @@ pub fn merge_snapshot(previous: Option<&SnapshotDTO>, fresh: SnapshotDTO, now: i
         rows: Vec::new(),
         compact: None,
         recommended_next: false,
+        blocked_by: None,
+        active_group: None,
+        details: Vec::new(),
     }
 }
 

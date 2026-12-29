@@ -154,11 +154,13 @@ body {
   margin-top: var(--space-1);
 }
 
-.rows > .row:not(.head) + .row:not(.cont) {
+.rows > .row:not(.head) + .row:not(.cont),
+.rows > .detail + .row {
   margin-top: 7px;
 }
 
-.rows > .row:not(.head) + .row:not(.cont)::before {
+.rows > .row:not(.head) + .row:not(.cont)::before,
+.rows > .detail + .row::before {
   content: "";
   position: absolute;
   left: 0;
@@ -432,6 +434,200 @@ body {
   grid-column: 1;
 }
 
+.row.data,
+.row.note {
+  cursor: pointer;
+}
+
+.row[aria-expanded="true"] {
+  background: var(--hover);
+}
+
+.detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-top: 2px;
+  padding: 6px;
+  border-radius: var(--radius-in);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  font-size: var(--font-sm);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.detail-blocked {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  color: var(--blocked);
+  font-weight: 500;
+}
+
+.detail-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 10px;
+  height: 14px;
+}
+
+.detail-icon svg {
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.detail-text {
+  min-width: 0;
+  line-height: 14px;
+}
+
+.detail-chips {
+  display: flex;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.chip,
+.detail-btn {
+  min-width: 0;
+  padding: 0 var(--space-2);
+  border: 0;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  color: var(--text);
+  font: inherit;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chip {
+  flex: 0 1 auto;
+  height: 18px;
+  border-radius: 9px;
+  font-size: var(--font-xs);
+  color: var(--text-2);
+}
+
+.chip.on {
+  background: var(--active);
+  box-shadow: inset 0 0 0 1px var(--text);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.detail-btn {
+  flex: none;
+  height: 20px;
+  border-radius: 10px;
+  font-size: var(--font-sm);
+}
+
+.chip:hover,
+.detail-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.chip:active,
+.detail-btn:active {
+  background: var(--active);
+}
+
+.detail-win {
+  display: flex;
+  flex-direction: column;
+}
+
+.detail-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 36px 40px 44px;
+  align-items: center;
+  column-gap: var(--space-1);
+  height: 16px;
+  white-space: nowrap;
+}
+
+.detail-line > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.detail-win .label {
+  color: var(--span);
+  font-weight: 600;
+}
+
+.detail .pct {
+  font-size: var(--font-md);
+}
+
+.detail-meter {
+  position: relative;
+  display: block;
+  height: 5px;
+}
+
+.detail-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 1px;
+  height: 3px;
+  border-radius: 1.5px;
+  background: var(--track);
+  overflow: hidden;
+}
+
+.detail-amount {
+  font-size: var(--font-xs);
+  line-height: 13px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.detail-trouble {
+  display: flex;
+  flex-direction: column;
+  color: var(--text-2);
+}
+
+.detail-reason {
+  color: var(--text);
+  font-weight: 600;
+  line-height: 14px;
+}
+
+.detail-raw {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.detail-msg {
+  line-height: 14px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.detail-msg.error {
+  color: var(--danger);
+}
+
 .pill {
   align-self: flex-start;
   width: max-content;
@@ -516,8 +712,45 @@ body {
     border-bottom-color: CanvasText;
   }
 
-  .rows > .row:not(.head) + .row:not(.cont)::before {
+  .rows > .row:not(.head) + .row:not(.cont)::before,
+  .rows > .detail + .row::before {
     border-top-color: CanvasText;
+  }
+
+  .detail {
+    border: 1px solid CanvasText;
+    box-shadow: none;
+  }
+
+  .row[aria-expanded="true"] {
+    background: Canvas;
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+
+  .chip,
+  .detail-btn {
+    border: 1px solid ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
+    box-shadow: none;
+  }
+
+  .chip.on {
+    background: Highlight;
+    border-color: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
+  }
+
+  .detail-bar {
+    background: GrayText;
+    forced-color-adjust: none;
+  }
+
+  .detail-blocked,
+  .detail-msg.error {
+    color: CanvasText;
   }
 
   .pill-sep {

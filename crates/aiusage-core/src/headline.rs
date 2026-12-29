@@ -1,5 +1,5 @@
 use crate::config::CompactWindow;
-use crate::model::{ProviderId, SnapshotDTO, UsageWindow, WindowKind, just_reset};
+use crate::model::{BlockedBy, ProviderId, SnapshotDTO, UsageWindow, WindowKind, just_reset};
 use crate::pace::{self, Outlook, Pace, Reading};
 use serde::{Deserialize, Serialize};
 
@@ -42,10 +42,11 @@ impl Thresholds {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Look {
     pub thresholds: Thresholds,
     pub compact: CompactWindow,
+    pub group: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -186,6 +187,36 @@ fn fuller<'g, 'a>(best: Option<Pick<'g, 'a>>, next: Pick<'g, 'a>) -> Option<Pick
     }
 }
 
+fn tier(kind: WindowKind) -> Option<u8> {
+    match kind {
+        WindowKind::FiveHour => Some(0),
+        WindowKind::SevenDay => Some(1),
+        WindowKind::Monthly => Some(2),
+        WindowKind::ModelWeekly | WindowKind::ExtraUsage => None,
+    }
+}
+
+fn blocked_by(limits: &[Limit]) -> Option<BlockedBy> {
+    let open = limits
+        .iter()
+        .filter(|(_, w)| w.used_percent < 100.0)
+        .filter_map(|&(k, _)| tier(k))
+        .min()?;
+    limits
+        .iter()
+        .copied()
+        .filter(|&(k, w)| w.used_percent >= 100.0 && tier(k).is_some_and(|t| t > open))
+        .fold(None, |best: Option<Limit>, next| match best {
+            Some(b) if until(next) <= until(b) => Some(b),
+            _ => Some(next),
+        })
+        .map(|(kind, w)| BlockedBy {
+            kind,
+            label: kind_label(kind).to_string(),
+            resets_at: w.resets_at,
+        })
+}
+
 fn until(limit: Limit) -> i64 {
     limit.1.resets_at.unwrap_or(i64::MAX)
 }
@@ -270,30 +301,36 @@ impl Ctx<'_> {
     }
 }
 
+#[derive(Default)]
 pub struct Lines {
     pub headline: Option<Headline>,
     pub rows: Vec<Headline>,
     pub compact: Option<Headline>,
+    pub blocked_by: Option<BlockedBy>,
+    pub active_group: Option<String>,
+    pub details: Vec<Headline>,
 }
 
 pub fn headline(snap: &SnapshotDTO, look: Look, pace: &Pace, now: i64) -> Lines {
+    let all = groups(snap);
+    let chosen = look
+        .group
+        .as_deref()
+        .filter(|_| snap.provider == ProviderId::Antigravity)
+        .and_then(|id| all.iter().find(|g| g.id == id && !g.limits.is_empty()));
+    let pool = chosen.map_or(all.as_slice(), std::slice::from_ref);
     let ctx = Ctx {
         snap,
         look,
         pace,
         now,
     };
-    let all = groups(snap);
-    let top = all
+    let top = pool
         .iter()
         .filter_map(|g| fullest(&g.limits).map(|l| (g, l)))
         .fold(None, fuller);
     let Some((group, limit)) = top else {
-        return Lines {
-            headline: None,
-            rows: Vec::new(),
-            compact: None,
-        };
+        return Lines::default();
     };
     let headline = ctx.present(group, limit, None);
     let first = group.limits[0];
@@ -310,11 +347,20 @@ pub fn headline(snap: &SnapshotDTO, look: Look, pace: &Pace, now: i64) -> Lines 
     let rows = std::iter::once(ctx.present(group, first, None))
         .chain(second)
         .collect();
-    let compact = ctx.compact(&all).or_else(|| Some(headline.clone()));
+    let compact = ctx.compact(pool).or_else(|| Some(headline.clone()));
     Lines {
         headline: Some(headline),
         rows,
         compact,
+        blocked_by: blocked_by(&group.limits),
+        active_group: Some(group.id)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string),
+        details: group
+            .limits
+            .iter()
+            .map(|&l| ctx.present(group, l, None))
+            .collect(),
     }
 }
 
@@ -323,6 +369,8 @@ pub fn decorate(snap: &mut SnapshotDTO, look: Look, pace: &Pace, now: i64) {
     snap.short = short_name(snap.provider).to_string();
     let lines = headline(snap, look, pace, now);
     (snap.headline, snap.rows, snap.compact) = (lines.headline, lines.rows, lines.compact);
+    (snap.blocked_by, snap.active_group, snap.details) =
+        (lines.blocked_by, lines.active_group, lines.details);
 }
 
 #[cfg(test)]
@@ -771,6 +819,103 @@ mod tests {
             ("OpenCode", "OC")
         );
         assert!(snap.headline.is_none() && snap.rows.is_empty() && snap.compact.is_none());
+        assert!(snap.blocked_by.is_none() && snap.active_group.is_none());
+        assert!(snap.details.is_empty());
+    }
+
+    #[test]
+    fn a_used_up_longer_limit_blocks_an_open_shorter_one() {
+        let mut claude = SnapshotDTO::ok(ProviderId::Claude, NOW);
+        claude.five_hour = at(40.0, 2 * HOUR);
+        claude.seven_day = at(100.0, 50 * HOUR);
+        claude.extra_usage = at(100.0, 300 * HOUR);
+        claude.model_weekly = at(100.0, 400 * HOUR);
+        let got = lines(&claude, CompactWindow::Auto);
+        assert_eq!(
+            got.blocked_by,
+            Some(BlockedBy {
+                kind: WindowKind::SevenDay,
+                label: "7d".into(),
+                resets_at: Some(NOW + 50 * HOUR),
+            })
+        );
+        assert_eq!(got.details.len(), 4);
+        assert_eq!(got.active_group, None);
+
+        claude.five_hour = at(100.0, 2 * HOUR);
+        assert_eq!(lines(&claude, CompactWindow::Auto).blocked_by, None);
+        claude.five_hour = at(40.0, 2 * HOUR);
+        claude.seven_day = at(99.9, 50 * HOUR);
+        assert_eq!(lines(&claude, CompactWindow::Auto).blocked_by, None);
+
+        let mut kiro = SnapshotDTO::ok(ProviderId::Kiro, NOW);
+        kiro.seven_day = at(30.0, 20 * HOUR);
+        kiro.monthly = Some(UsageWindow::new(100.0, None));
+        let blocked = lines(&kiro, CompactWindow::Auto).blocked_by.unwrap();
+        assert_eq!(
+            (blocked.kind, blocked.label.as_str()),
+            (WindowKind::Monthly, "Mo")
+        );
+        assert_eq!(blocked.resets_at, None);
+
+        kiro.five_hour = at(10.0, HOUR);
+        kiro.seven_day = at(100.0, 30 * HOUR);
+        kiro.monthly = at(100.0, 20 * HOUR);
+        let blocked = lines(&kiro, CompactWindow::Auto).blocked_by.unwrap();
+        assert_eq!(
+            (blocked.kind, blocked.resets_at),
+            (WindowKind::SevenDay, Some(NOW + 30 * HOUR))
+        );
+    }
+
+    #[test]
+    fn the_chosen_antigravity_group_is_used_until_it_disappears() {
+        let mut ag = SnapshotDTO::ok(ProviderId::Antigravity, NOW);
+        ag.slots = vec![
+            Slot {
+                group: "Gemini Models".into(),
+                five_hour: at(90.0, 4 * HOUR),
+                seven_day: at(100.0, 120 * HOUR),
+            },
+            Slot {
+                group: "Claude and GPT models".into(),
+                five_hour: at(20.0, 2 * HOUR),
+                seven_day: None,
+            },
+        ];
+        let auto = lines(&ag, CompactWindow::Auto);
+        assert_eq!(auto.active_group.as_deref(), Some("Gemini Models"));
+        assert_eq!(auto.blocked_by.unwrap().kind, WindowKind::SevenDay);
+        assert_eq!(auto.details.len(), 2);
+
+        let look = |group: Option<&str>| Look {
+            group: group.map(Into::into),
+            ..Look::default()
+        };
+        let chosen = headline(
+            &ag,
+            look(Some("Claude and GPT models")),
+            &Pace::default(),
+            NOW,
+        );
+        assert_eq!(
+            chosen.active_group.as_deref(),
+            Some("Claude and GPT models")
+        );
+        assert_eq!(chosen.headline.unwrap().name, "AG·3P");
+        assert_eq!(chosen.rows.len(), 1);
+        assert_eq!(chosen.compact.unwrap().name, "AG·3P");
+        assert_eq!(chosen.blocked_by, None);
+        assert_eq!(chosen.details.len(), 1);
+
+        let gone = headline(&ag, look(Some("Retired group")), &Pace::default(), NOW);
+        assert_eq!(gone.active_group.as_deref(), Some("Gemini Models"));
+        assert!(gone.blocked_by.is_some());
+
+        let mut codex = SnapshotDTO::ok(ProviderId::Codex, NOW);
+        codex.five_hour = at(10.0, HOUR);
+        let other = headline(&codex, look(Some("Gemini Models")), &Pace::default(), NOW);
+        assert_eq!(other.headline.unwrap().name, "Codex");
     }
 
     #[test]

@@ -280,6 +280,64 @@ struct HudRootView: View {
     }
 }
 
+enum DetailText {
+    static let font = NSFont.systemFont(ofSize: 11, weight: .medium)
+    static let lineHeight = Double(NSLayoutManager().defaultLineHeight(for: font))
+
+    static func lines(_ s: String, _ width: Double) -> Int {
+        guard !s.isEmpty, width > 0 else { return 1 }
+        let rect = (s as NSString).boundingRect(
+            with: NSSize(width: width, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font]
+        )
+        return max(1, Int((Double(rect.height) / lineHeight - 0.01).rounded(.up)))
+    }
+}
+
+@MainActor
+struct PanelContent {
+    var rows: [Row]
+    var items: [HudItem]
+    var detail: Detail?
+    var detailLayout: DetailLayout?
+
+    static func make(_ store: AppStore) -> PanelContent {
+        let config = store.config
+        let rows = buildRows(Array(store.snapshots.values), store.providers, config.layout)
+        guard !config.pill,
+              let provider = store.expandedProvider,
+              let snap = store.snapshots[provider],
+              rows.contains(where: { $0.provider == provider })
+        else { return PanelContent(rows: rows, items: HudGeometry.items(rows), detail: nil, detailLayout: nil) }
+        let detail = detailOf(store.lang, snap, config.display, config.resetFormat, store.nowMs, config.antigravityGroup)
+        let layout = HudGeometry.detail(
+            detail,
+            feedback: store.detailFeedback?.provider == provider,
+            native: store.native,
+            lines: DetailText.lines
+        )
+        return PanelContent(
+            rows: rows,
+            items: HudGeometry.items(rows, detail: (provider, layout.height)),
+            detail: detail,
+            detailLayout: layout
+        )
+    }
+}
+
+extension View {
+    func hudDrag(_ actions: HudActions, tap: (() -> Void)? = nil) -> some View {
+        gesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .onChanged { _ in actions.dragChanged() }
+                .onEnded { _ in
+                    if !actions.dragEnded() { tap?() }
+                }
+        )
+    }
+}
+
 struct PanelView: View {
     @ObservedObject var store: AppStore
     let palette: Palette
@@ -287,57 +345,247 @@ struct PanelView: View {
 
     var body: some View {
         let native = store.native
-        let rows = buildRows(Array(store.snapshots.values), store.providers, store.config.layout)
-        let items = HudGeometry.items(rows)
+        let content = PanelContent.make(store)
+        let items = content.items
         let layout = HudGeometry.panel(items, native: native)
         let radius = HudGeometry.outerRadius(native: native)
         let inner = HudGeometry.pad(native: native)
         let rowWidth = HudGeometry.width - 2 * inner
-        let hasHead = items.first == .head
         ZStack(alignment: .topLeading) {
-            RoundedRectangle(cornerRadius: radius, style: .continuous).fill(palette.surface)
-            if !native {
-                RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(palette.hairline, lineWidth: 1)
+            ZStack {
+                RoundedRectangle(cornerRadius: radius, style: .continuous).fill(palette.surface)
+                if !native {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(palette.hairline, lineWidth: 1)
+                }
             }
+            .frame(width: HudGeometry.width, height: layout.height)
+            .contentShape(Rectangle())
+            .hudDrag(actions)
             ForEach(Array(layout.frames.enumerated()), id: \.offset) { index, frame in
                 if frame.divider {
                     Rectangle()
                         .fill(palette.hairline)
                         .frame(width: rowWidth, height: 1)
                         .offset(x: inner, y: frame.top - HudGeometry.dividerOffset)
+                        .allowsHitTesting(false)
                 }
-                item(index: index, items: items, rows: rows, hasHead: hasHead, rowWidth: rowWidth)
-                    .frame(width: rowWidth, height: frame.height)
-                    .offset(x: inner, y: frame.top)
+                if items[index].isDetail, let detail = content.detail, let detailLayout = content.detailLayout {
+                    DetailCardView(detail: detail, layout: detailLayout, store: store, palette: palette, actions: actions)
+                        .frame(width: rowWidth, height: frame.height)
+                        .offset(x: inner, y: frame.top)
+                } else {
+                    let provider = HudGeometry.rowIndex(items, index).map { content.rows[$0].provider }
+                    item(index: index, items: items, rows: content.rows)
+                        .frame(width: rowWidth, height: frame.height)
+                        .contentShape(Rectangle())
+                        .hudDrag(actions, tap: provider.map { p in { store.toggleExpanded(p) } })
+                        .accessibilityAddTraits(provider == nil ? [] : .isButton)
+                        .accessibilityAction { if let provider { store.toggleExpanded(provider) } }
+                        .offset(x: inner, y: frame.top)
+                }
             }
         }
         .frame(width: HudGeometry.width, height: layout.height)
-        .contentShape(Rectangle())
-        .gesture(
-            DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                .onChanged { _ in actions.dragChanged() }
-                .onEnded { _ in _ = actions.dragEnded() }
-        )
         .accessibilityElement(children: .contain)
         .accessibilityLabel(store.t("ui.table"))
     }
 
     @ViewBuilder
-    private func item(index: Int, items: [HudItem], rows: [Row], hasHead: Bool, rowWidth: Double) -> some View {
+    private func item(index: Int, items: [HudItem], rows: [Row]) -> some View {
         let hovered = store.hover == .row(index)
         switch items[index] {
         case .head:
-            HeadRow(cells: headerCells(store.lang, store.config.display), palette: palette, width: rowWidth)
+            HeadRow(cells: headerCells(store.lang, store.config.display), palette: palette, width: HudGeometry.width - 2 * HudGeometry.pad(native: store.native))
         case .hint:
             HintRow(text: store.t(emptyHint(store.providers, store.snapshots)), palette: palette, hovered: hovered, native: store.native)
         case .data, .note:
-            let row = rows[index - (hasHead ? 1 : 0)]
-            if let data = row.data {
-                DataRowView(row: data, store: store, palette: palette, hovered: hovered)
-            } else if let note = row.note {
-                NoteRowView(row: note, store: store, palette: palette, hovered: hovered)
+            if let i = HudGeometry.rowIndex(items, index) {
+                let row = rows[i]
+                let expanded = store.expandedProvider == row.provider
+                if let data = row.data {
+                    DataRowView(row: data, store: store, palette: palette, hovered: hovered || expanded)
+                } else if let note = row.note {
+                    NoteRowView(row: note, store: store, palette: palette, hovered: hovered || expanded)
+                }
+            }
+        case .detail:
+            EmptyView()
+        }
+    }
+}
+
+struct DetailButtonStyle: ButtonStyle {
+    let palette: Palette
+    let height: Double
+    let size: CGFloat
+    var chip = false
+    var active = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(HudFont.swiftUI(size, active ? .semibold : .regular))
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .padding(.horizontal, 8)
+            .frame(height: height)
+            .foregroundStyle(chip && !active && !configuration.isPressed ? palette.text2 : palette.text)
+            .background(Capsule().fill(configuration.isPressed || active ? palette.active : Color.clear))
+            .overlay(Capsule().strokeBorder(active ? palette.text : palette.hairline, lineWidth: 1))
+            .contentShape(Capsule())
+    }
+}
+
+struct DetailWindowView: View {
+    let window: DetailWindow
+    let palette: Palette
+    let width: Double
+    let reduceMotion: Bool
+
+    var body: some View {
+        let spanColor = palette.span(window.span)
+        let toneColor = palette.tone(window.tone)
+        let outColor: Color = window.outlook == .runsOut ? palette.warn : (window.outlook == .exhausted ? palette.blocked : palette.text2)
+        let outWeight: Font.Weight = window.outlook == .exhausted ? .bold : (window.outlook == .runsOut ? .medium : .regular)
+        let parts = [window.label, formatPercent(window.percent), window.reset == "—" ? "" : window.reset, window.outlookText == "—" ? "" : window.outlookText, window.amount ?? ""]
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 4) {
+                Text(window.label).font(HudFont.swiftUI(11, .semibold)).foregroundStyle(spanColor)
+                    .truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
+                Text(formatPercent(window.percent)).font(HudFont.swiftUI(12, .semibold)).foregroundStyle(toneColor ?? palette.text)
+                    .frame(width: 36, alignment: .trailing)
+                Text(window.reset).font(HudFont.swiftUI(11)).foregroundStyle(palette.text2)
+                    .frame(width: 40, alignment: .trailing)
+                Text(window.outlookText).font(HudFont.swiftUI(11, outWeight)).foregroundStyle(outColor)
+                    .frame(width: 44, alignment: .trailing)
+            }
+            .lineLimit(1)
+            .frame(width: width, height: HudGeometry.detailWindowLine)
+            ZStack(alignment: .topLeading) {
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 1.5).fill(palette.track)
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(palette.fill(window.tone, window.span))
+                        .frame(width: width * window.percent / 100)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: window.percent)
+                }
+                .frame(width: width, height: 3)
+                .clipShape(RoundedRectangle(cornerRadius: 1.5))
+                .offset(y: 1)
+                if let pace = window.pace {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 1.5).fill(palette.surfaceSolid).frame(width: 3, height: 5)
+                        RoundedRectangle(cornerRadius: 1).fill(palette.text).frame(width: 2, height: 5)
+                    }
+                    .frame(width: 3, height: 5)
+                    .offset(x: width * pace / 100 - 1.5)
+                }
+            }
+            .frame(width: width, height: HudGeometry.detailMeter, alignment: .topLeading)
+            if let amount = window.amount {
+                Text(amount).font(HudFont.swiftUI(10)).foregroundStyle(palette.text2).lineLimit(1)
+                    .frame(width: width, height: HudGeometry.detailAmount, alignment: .leading)
             }
         }
+        .monospacedDigit()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(parts.filter { !$0.isEmpty }.joined(separator: " "))
+    }
+}
+
+struct DetailCardView: View {
+    let detail: Detail
+    let layout: DetailLayout
+    @ObservedObject var store: AppStore
+    let palette: Palette
+    let actions: HudActions
+
+    var body: some View {
+        let native = store.native
+        let inner = HudGeometry.detailInner(native: native)
+        let line = HudGeometry.detailLine
+        let provider = detail.provider
+        let feedback = store.detailFeedback.flatMap { $0.provider == provider ? $0 : nil }
+        var buttons: [(String, () -> Void)] = [
+            ("ui.detail.copy", { store.copySummary(provider) }),
+            ("ui.detail.retry", { store.retry(provider) }),
+        ]
+        if detail.signIn { buttons.append(("ui.detail.signIn", { store.triggerLogin(provider) })) }
+        if detail.copyCmd { buttons.append(("ui.detail.copyCmd", { store.copyLoginCommand(provider) })) }
+        if detail.settings { buttons.append(("ui.detail.settings", actions.settings)) }
+        return ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: HudGeometry.innerRadius(native: native), style: .continuous)
+                .strokeBorder(palette.hairline, lineWidth: 1)
+                .contentShape(Rectangle())
+                .hudDrag(actions)
+            VStack(alignment: .leading, spacing: HudGeometry.detailSpacing) {
+                if layout.blocked > 0 {
+                    HStack(alignment: .top, spacing: HudGeometry.detailIconGap) {
+                        GlyphView(glyph: .blocked).frame(height: line)
+                        Text(detail.blocked).font(HudFont.swiftUI(11, .medium)).lineLimit(layout.blocked)
+                            .frame(
+                                width: inner - HudGeometry.icon - HudGeometry.detailIconGap,
+                                height: Double(layout.blocked) * line,
+                                alignment: .topLeading
+                            )
+                    }
+                    .foregroundStyle(palette.blocked)
+                    .allowsHitTesting(false)
+                }
+                if !detail.chips.isEmpty {
+                    HStack(spacing: 4) {
+                        ForEach(Array(detail.chips.enumerated()), id: \.offset) { _, chip in
+                            Button { store.setAntigravityGroup(chip.group) } label: { Text(chip.label) }
+                                .buttonStyle(DetailButtonStyle(palette: palette, height: HudGeometry.detailChip, size: 10, chip: true, active: chip.active))
+                                .help(chip.title)
+                                .accessibilityLabel(chip.title)
+                                .accessibilityAddTraits(chip.active ? .isSelected : [])
+                        }
+                    }
+                    .frame(width: inner, height: HudGeometry.detailChip, alignment: .leading)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel(store.t("ui.detail.groups"))
+                }
+                ForEach(Array(detail.windows.enumerated()), id: \.offset) { _, window in
+                    DetailWindowView(window: window, palette: palette, width: inner, reduceMotion: store.accessibility.reduceMotion)
+                        .allowsHitTesting(false)
+                }
+                if let trouble = detail.trouble {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(trouble.reason).font(HudFont.swiftUI(11, .semibold)).foregroundStyle(palette.text).lineLimit(1)
+                            .frame(width: inner, height: line, alignment: .leading)
+                        if layout.hint > 0 {
+                            Text(trouble.hint).font(HudFont.swiftUI(11)).foregroundStyle(palette.text2).lineLimit(layout.hint)
+                                .frame(width: inner, height: Double(layout.hint) * line, alignment: .topLeading)
+                        }
+                        if layout.detail > 0 {
+                            Text(trouble.detail).font(HudFont.swiftUI(11)).foregroundStyle(palette.text2).lineLimit(layout.detail)
+                                .frame(width: inner, height: Double(layout.detail) * line, alignment: .topLeading)
+                        }
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityElement(children: .combine)
+                }
+                HStack(spacing: 4) {
+                    ForEach(Array(buttons.enumerated()), id: \.offset) { _, button in
+                        Button(action: button.1) { Text(store.t(button.0)) }
+                            .buttonStyle(DetailButtonStyle(palette: palette, height: HudGeometry.detailButton, size: 11))
+                            .fixedSize()
+                    }
+                }
+                .frame(width: inner, height: HudGeometry.detailButton, alignment: .leading)
+                if let feedback {
+                    Text(feedback.text).font(HudFont.swiftUI(11)).foregroundStyle(feedback.error ? palette.danger : palette.text2)
+                        .lineLimit(1).truncationMode(.tail)
+                        .frame(width: inner, height: line, alignment: .leading)
+                        .allowsHitTesting(false)
+                        .accessibilityAddTraits(.updatesFrequently)
+                }
+            }
+            .padding(HudGeometry.detailPad)
+        }
+        .frame(width: HudGeometry.detailWidth(native: native), height: layout.height, alignment: .topLeading)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(store.t("ui.detail", detail.name))
     }
 }
 
@@ -402,7 +650,7 @@ struct DataRowView: View {
         let outlook = liveOutlook(row.outlook, row.runsOutAt, now)
         let urgent = shows && isUrgent(row.outlook, row.runsOutAt, row.urgentAt, now)
         let shown = shownPercent(row.percent, config.display)
-        let title = rowTitle(lang, row, config.display, config.resetFormat, now)
+        let title = rowTitle(lang, row, config.display, config.resetFormat, now, blocked: store.snapshots[row.provider]?.blockedBy)
         let markColor = row.stale ? palette.text2 : (palette.tone(tone) ?? palette.span(span))
         let outColor: Color = urgent ? palette.danger : (shows && outlook == .runsOut ? palette.warn : (shows && outlook == .exhausted ? palette.blocked : palette.text2))
         let outWeight: Font.Weight = urgent || (shows && outlook == .exhausted) ? .bold : (shows && outlook == .runsOut ? .medium : .regular)

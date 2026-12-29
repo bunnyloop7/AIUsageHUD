@@ -11,11 +11,23 @@ export type ResetFormat = "countdown" | "datetime";
 export type Appearance = "auto" | "light" | "dark";
 export type Side = "below" | "above";
 
+export interface Amount {
+  used: number;
+  total: number;
+}
+
 export interface UsageWindow {
   usedPercent: number;
   resetsAt?: number;
   label?: string;
   resetSeenAt?: number;
+  amount?: Amount;
+}
+
+export interface BlockedBy {
+  kind: Headline["kind"];
+  label: string;
+  resetsAt?: number;
 }
 
 export interface Slot {
@@ -61,6 +73,9 @@ export interface Snapshot {
   rows?: Headline[];
   compact?: Headline;
   recommendedNext?: boolean;
+  blockedBy?: BlockedBy;
+  activeGroup?: string;
+  details?: Headline[];
 }
 
 export interface ProviderEntry {
@@ -86,6 +101,7 @@ export interface Config {
   pill: boolean;
   shortcut: string | null;
   claudeStatusLine: boolean;
+  antigravityGroup: string | null;
 }
 
 export interface DataRow {
@@ -451,5 +467,158 @@ export function themeOf(
   return {
     dark: appearance === "dark" || (appearance === "auto" && systemDark),
     contrast: highContrast || systemContrast,
+  };
+}
+
+function grouped(value: number): string {
+  const hundredths = Math.round(Math.abs(value) * 100);
+  const whole = Math.floor(hundredths / 100);
+  const cents = hundredths % 100;
+  let out = String(whole).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  if (cents > 0) out += `.${String(cents).padStart(2, "0").replace(/0+$/, "")}`;
+  return value < 0 && hundredths > 0 ? `-${out}` : out;
+}
+
+export function formatAmount(amount: Amount): string {
+  return `${grouped(amount.used)} / ${grouped(amount.total)}`;
+}
+
+export function blockedNote(lang: Lang, blocked: BlockedBy | undefined, now: number, timeZone?: string): string {
+  if (!blocked) return "";
+  const at = blocked.resetsAt;
+  if (at === undefined || at <= now) return text(lang, "ui.blockedBy", blocked.label);
+  return text(lang, "ui.blockedBy.at", blocked.label, formatCountdown(at - now), formatFull(lang, at, timeZone));
+}
+
+export interface DetailWindow {
+  window: Headline["kind"];
+  label: string;
+  percent: number;
+  tone: Tone;
+  span: Span;
+  reset: string;
+  outlook: Outlook | null;
+  outlookText: string;
+  pace: number | null;
+  amount: string | null;
+}
+
+export interface DetailChip {
+  group: string | null;
+  label: string;
+  title: string;
+  active: boolean;
+}
+
+export interface DetailTrouble {
+  reason: string;
+  hint: string;
+  detail: string;
+}
+
+export interface Detail {
+  provider: string;
+  name: string;
+  blocked: string;
+  chips: DetailChip[];
+  windows: DetailWindow[];
+  trouble: DetailTrouble | null;
+  signIn: boolean;
+  copyCmd: boolean;
+  settings: boolean;
+  troubled: boolean;
+}
+
+function rawWindows(s: Snapshot): [Headline["kind"], UsageWindow][] {
+  if (s.provider === "antigravity" && s.slots && s.slots.length > 0) {
+    const slot = s.slots.find((x) => x.group === s.activeGroup) ?? s.slots[0];
+    return [
+      ["fiveHour", slot.fiveHour],
+      ["sevenDay", slot.sevenDay],
+    ].filter((p): p is [Headline["kind"], UsageWindow] => p[1] !== undefined);
+  }
+  const kinds: Headline["kind"][] = ["fiveHour", "sevenDay", "modelWeekly", "extraUsage", "monthly"];
+  return kinds.flatMap((k) => (s[k] ? [[k, s[k]] as [Headline["kind"], UsageWindow]] : []));
+}
+
+const BASE: Record<Headline["kind"], string> = {
+  fiveHour: "5h",
+  sevenDay: "7d",
+  modelWeekly: "7d",
+  extraUsage: "Mo",
+  monthly: "Mo",
+};
+
+function scopedLabel(lang: Lang, kind: Headline["kind"], base: string, w: UsageWindow | undefined): string {
+  const scope = kind === "modelWeekly" ? w?.label?.trim() : kind === "extraUsage" ? text(lang, "ui.extra") : "";
+  return scope ? `${base} ${scope}` : base;
+}
+
+export function detailOf(
+  lang: Lang,
+  s: Snapshot,
+  display: DisplayMode,
+  format: ResetFormat,
+  now: number,
+  chosenGroup: string | null = null,
+  timeZone?: string,
+): Detail {
+  const raw = rawWindows(s);
+  const heads: Headline[] =
+    s.details && s.details.length > 0
+      ? s.details
+      : raw.map(([kind, w]) => ({
+          name: s.name ?? s.provider,
+          short: s.short ?? s.provider,
+          kind,
+          label: BASE[kind],
+          percent: w.usedPercent,
+          resetsAt: w.resetsAt,
+          level: "normal",
+          resetSeenAt: w.resetSeenAt,
+        }));
+  const windows = heads.map((h): DetailWindow => {
+    const w = raw.find(([k]) => k === h.kind)?.[1];
+    const future = h.resetsAt !== undefined && h.resetsAt > now ? h.resetsAt : null;
+    const shows = hasOutlook(h.kind);
+    const outlook = shows ? liveOutlook(h.outlook ?? "unknown", h.runsOutAt ?? null, now) : null;
+    return {
+      window: h.kind,
+      label: scopedLabel(lang, h.kind, h.label, w),
+      percent: shownPercent(h.percent, display),
+      tone: toneOf(h.level, h.resetSeenAt ?? null, now),
+      span: spanOf(h.kind),
+      reset: future === null ? "—" : formatReset(lang, future, now, format, timeZone),
+      outlook,
+      outlookText: shows ? outlookCell(lang, h.outlook ?? "unknown", h.runsOutAt ?? null, now) : "",
+      pace: shownPaceMark(h.paceExpectedPercent ?? null, display),
+      amount: w?.amount ? formatAmount(w.amount) : null,
+    };
+  });
+  const slots = s.provider === "antigravity" ? (s.slots ?? []) : [];
+  const chosen = slots.some((x) => x.group === chosenGroup) ? chosenGroup : null;
+  const chips: DetailChip[] =
+    slots.length > 1
+      ? [
+          { group: null, label: text(lang, "ui.detail.auto"), title: text(lang, "ui.detail.auto"), active: chosen === null },
+          ...slots.map((x) => ({ group: x.group, label: x.group, title: x.group, active: chosen === x.group })),
+        ]
+      : [];
+  const troubled = Boolean(s.trouble) || s.locked === true || s.status !== "ok";
+  const trouble = troubled
+    ? { reason: text(lang, reasonOf(s)), hint: hintText(lang, hintOf(s)), detail: s.trouble?.trim() ?? "" }
+    : null;
+  const auth = s.troubleSeverity === "auth";
+  return {
+    provider: s.provider,
+    name: s.name ?? s.provider,
+    blocked: blockedNote(lang, s.blockedBy, now, timeZone),
+    chips,
+    windows,
+    trouble,
+    signIn: auth,
+    copyCmd: auth,
+    settings: !auth && (s.troubleSeverity === "setup" || s.status === "setup" || !s.installed),
+    troubled,
   };
 }

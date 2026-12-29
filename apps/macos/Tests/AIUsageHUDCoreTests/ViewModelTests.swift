@@ -446,3 +446,226 @@ private let m: Int64 = 60_000
     #expect(back == on)
     #expect(!Config().claudeStatusLine)
 }
+
+@Test func decodesCreditsBlocksGroupsAndOldPayloads() throws {
+    let fresh = """
+    {"provider":"kiro","status":"ok","installed":true,"stale":false,
+     "monthly":{"usedPercent":61.7,"resetsAt":5,"amount":{"used":1234.5,"total":2000}},
+     "blockedBy":{"kind":"monthly","label":"Mo","resetsAt":9},"activeGroup":"g",
+     "details":[{"name":"Kiro","short":"Ki","kind":"monthly","label":"Mo","percent":61.7,"level":"normal"}]}
+    """
+    let snap = try JSONDecoder().decode(Snapshot.self, from: Data(fresh.utf8))
+    #expect(snap.monthly?.amount == Amount(used: 1234.5, total: 2000))
+    #expect(snap.blockedBy == BlockedBy(kind: .monthly, label: "Mo", resetsAt: 9))
+    #expect(snap.activeGroup == "g" && snap.details?.count == 1)
+    let old = try JSONDecoder().decode(Snapshot.self, from: Data(#"{"provider":"kiro","status":"ok","installed":true,"stale":false,"monthly":{"usedPercent":3}}"#.utf8))
+    #expect(old.monthly?.amount == nil && old.blockedBy == nil && old.activeGroup == nil && old.details == nil)
+    let bare = try JSONDecoder().decode(BlockedBy.self, from: Data(#"{"kind":"fiveHour","label":"5h"}"#.utf8))
+    #expect(bare == BlockedBy(kind: .fiveHour, label: "5h"))
+    #expect(fixture()[2].blockedBy == BlockedBy(kind: .sevenDay, label: "7d", resetsAt: 1798886734000))
+    #expect(fixture()[2].activeGroup == "Gemini Models")
+
+    let base = """
+    {"providers":[],"layout":"compact1Line","compactWindows":{},"display":"used","resetFormat":"countdown","appearance":"auto",
+     "highContrast":false,"contentProtection":true,"warnAt":75.0,"critAt":90.0,"language":"auto","topOffset":0.0,"cliPaths":{},
+     "pinned":false,"pill":false,"shortcut":null,"positions":{},"lastMonitor":null
+    """
+    #expect(try JSONDecoder().decode(Config.self, from: Data((base + "}").utf8)).antigravityGroup == nil)
+    #expect(try JSONDecoder().decode(Config.self, from: Data((base + #","antigravityGroup":null}"#).utf8)).antigravityGroup == nil)
+    #expect(try JSONDecoder().decode(Config.self, from: Data((base + #","antigravityGroup":5}"#).utf8)).antigravityGroup == nil)
+    let chosen = try JSONDecoder().decode(Config.self, from: Data((base + #","antigravityGroup":"Gemini Models"}"#).utf8))
+    #expect(chosen.antigravityGroup == "Gemini Models")
+    #expect(try JSONDecoder().decode(Config.self, from: JSONEncoder().encode(chosen)) == chosen)
+    #expect(Config().antigravityGroup == nil)
+}
+
+@Test func blockedNotesAndCreditAmounts() {
+    _ = stringsLoaded
+    let zone = TimeZone(identifier: "UTC")
+    let now = utc(2025, 1, 2, 10, 0)
+    let at = now + (2 * 60 + 5) * m
+    #expect(blockedNote(.en, nil, now) == "")
+    #expect(blockedNote(.en, BlockedBy(kind: .sevenDay, label: "7d"), now) == "Blocked by the used-up 7d limit")
+    #expect(blockedNote(.ko, BlockedBy(kind: .sevenDay, label: "7d", resetsAt: now), now) == "소진된 7d 한도 때문에 지금은 쓸 수 없음")
+    #expect(blockedNote(.en, BlockedBy(kind: .fiveHour, label: "5h", resetsAt: at), now, zone)
+        == "Blocked by the used-up 5h limit for 2h05 more (until \(formatFull(.en, at, zone)))")
+    #expect(blockedNote(.ko, BlockedBy(kind: .fiveHour, label: "5h", resetsAt: at), now, zone)
+        == "소진된 5h 한도 때문에 2h05 더 쓸 수 없음(\(formatFull(.ko, at, zone))까지)")
+    #expect(formatAmount(Amount(used: 1234.5, total: 2000)) == "1,234.5 / 2,000")
+    #expect(formatAmount(Amount(used: 0, total: 50)) == "0 / 50")
+    #expect(formatAmount(Amount(used: 12.346, total: 1_000_000)) == "12.35 / 1,000,000")
+    #expect(formatAmount(Amount(used: 7.1, total: 10.25)) == "7.1 / 10.25")
+    #expect(formatAmount(Amount(used: -3, total: 10)) == "-3 / 10")
+    #expect(formatAmount(Amount(used: -0.001, total: 999.999)) == "0 / 1,000")
+    let snaps = fixture()
+    let rows = buildRows(snaps, order)
+    let ag = rows[2].data!
+    let title = rowTitle(.en, ag, .used, .countdown, ag.observedAt!, zone, blocked: snaps[2].blockedBy)
+    #expect(title.contains(" · Blocked by the used-up 7d limit for 5d0h more (until "))
+    #expect(!rowTitle(.en, ag, .used, .countdown, ag.observedAt!, zone).contains("Blocked"))
+}
+
+@Test func detailListsEveryLimitWithResetOutlookAndPace() {
+    let snaps = fixture()
+    let now = snaps.compactMap(\.observedAt).max()!
+    var claude = snaps[0]
+    claude.modelWeekly?.label = " Opus "
+    let d = detailOf(.en, claude, .used, .countdown, now)
+    #expect(d.provider == "claude" && d.name == "Claude")
+    #expect(d.windows.map { "\($0.window.rawValue):\($0.label):\(formatPercent($0.percent)):\($0.tone.rawValue):\($0.span.rawValue):\($0.outlook?.rawValue ?? "nil"):\($0.outlookText):\($0.pace.map { String(format: "%g", $0) } ?? "nil")" } == [
+        "sevenDay:7d:80%:warn:long:runsOut:12h00:28.6",
+        "modelWeekly:7d Opus:40%:normal:long:runsOut:1d12h:14.3",
+        "extraUsage:Mo Extra:85%:warn:long:unknown:—:nil",
+    ])
+    #expect(d.windows[0].reset == formatCountdown(1798886734000 - now))
+    #expect(d.windows.allSatisfy { $0.amount == nil })
+    #expect(d.blocked.isEmpty && d.chips.isEmpty && d.trouble == nil)
+    #expect(!d.signIn && !d.copyCmd && !d.settings && !d.troubled)
+    #expect(detailOf(.ko, claude, .used, .countdown, now).windows[2].label == "Mo 추가")
+    let zone = TimeZone(identifier: "UTC")
+    let left = detailOf(.en, snaps[0], .remaining, .datetime, now, nil, zone)
+    #expect(left.windows.map(\.percent) == [20, 60, 15])
+    #expect(abs((left.windows[0].pace ?? 0) - 71.4) < 1e-9)
+    #expect(left.windows[0].reset == formatClock(.en, 1798886734000, now, zone))
+    let codex = detailOf(.en, snaps[1], .used, .countdown, now)
+    #expect(codex.windows.map { "\($0.label):\($0.tone.rawValue):\($0.outlook?.rawValue ?? "nil"):\($0.outlookText)" } == ["5h:reset:nil:", "7d:normal:safe:OK"])
+    #expect(codex.troubled && codex.trouble?.detail == "codex app-server timed out" && !codex.signIn)
+}
+
+@Test func detailShowsKiroCreditsFromTheRawLimits() {
+    _ = stringsLoaded
+    let now = utc(2025, 1, 2, 10, 0)
+    let kiro = Snapshot(
+        provider: "kiro",
+        monthly: UsageWindow(usedPercent: 61.7, resetsAt: now + 3 * 1440 * m, amount: Amount(used: 1234.5, total: 2000)),
+        name: "Kiro",
+        short: "Ki"
+    )
+    let d = detailOf(.en, kiro, .used, .countdown, now)
+    #expect(d.windows == [DetailWindow(
+        window: .monthly, label: "Mo", percent: 61.7, tone: .normal, span: .long, reset: "3d0h",
+        outlook: .unknown, outlookText: "—", pace: nil, amount: "1,234.5 / 2,000"
+    )])
+    var plain = kiro
+    plain.monthly = UsageWindow(usedPercent: 10)
+    let p = detailOf(.en, plain, .used, .countdown, now)
+    #expect(p.windows[0].amount == nil && p.windows[0].reset == "—")
+}
+
+@Test func antigravityGroupsBecomeChipsAndFallBackToAuto() {
+    let snaps = fixture()
+    let now = snaps.compactMap(\.observedAt).max()!
+    let ag = snaps[2]
+    func chips(_ chosen: String?) -> [String] {
+        detailOf(.en, ag, .used, .countdown, now, chosen).chips.map { "\($0.group ?? "nil"):\($0.label):\($0.title):\($0.active)" }
+    }
+    #expect(chips(nil) == [
+        "nil:Auto:Auto:true",
+        "Gemini Models:Gemini Models:Gemini Models:false",
+        "Claude and GPT models:Claude and GPT models:Claude and GPT models:false",
+    ])
+    #expect(chips("Claude and GPT models").map { $0.hasSuffix(":true") } == [false, false, true])
+    #expect(chips("Gone").map { $0.hasSuffix(":true") } == [true, false, false])
+    #expect(detailOf(.ko, ag, .used, .countdown, now).chips[0].label == "자동")
+    let zone = TimeZone(identifier: "UTC")
+    let d = detailOf(.en, ag, .used, .countdown, now, nil, zone)
+    #expect(d.windows.map { "\($0.label):\(formatPercent($0.percent)):\($0.tone.rawValue)" } == ["5h:90%:danger", "7d:100%:blocked"])
+    #expect(d.blocked == "Blocked by the used-up 7d limit for 5d0h more (until \(formatFull(.en, 1798886734000, zone)))")
+    var raw = ag
+    raw.details = nil
+    raw.activeGroup = "Claude and GPT models"
+    #expect(detailOf(.en, raw, .used, .countdown, now).windows.map { "\($0.label):\(formatPercent($0.percent))" } == ["5h:20%", "7d:55%"])
+    raw.activeGroup = "Gone"
+    #expect(detailOf(.en, raw, .used, .countdown, now).windows.map(\.percent) == [90, 100])
+    var one = ag
+    one.slots = Array(ag.slots!.prefix(1))
+    #expect(detailOf(.en, one, .used, .countdown, now).chips.isEmpty)
+    var other = ag
+    other.provider = "claude"
+    #expect(detailOf(.en, other, .used, .countdown, now).chips.isEmpty)
+}
+
+@Test func detailTroubleFollowsTheGradeAndOffersMatchingActions() {
+    let snaps = fixture()
+    let now = snaps.compactMap(\.observedAt).max()!
+    let kiro = detailOf(.en, snaps[3], .used, .countdown, now)
+    #expect(kiro.trouble == DetailTrouble(reason: text(.en, "err.transient"), hint: text(.en, "hint.transient"), detail: "kiro-cli chat timed out"))
+    #expect(kiro.windows.isEmpty && kiro.troubled && !kiro.signIn && !kiro.copyCmd && !kiro.settings)
+    let auth = detailOf(.en, snaps[4], .used, .countdown, now)
+    #expect(auth.trouble?.reason == text(.en, "err.auth"))
+    #expect(auth.trouble?.hint == "Sign-in needed. Run in a terminal: opencode auth login")
+    #expect(auth.signIn && auth.copyCmd && !auth.settings)
+    let base = Snapshot(provider: "kiro", status: "setup", installed: false, troubleSeverity: .setup)
+    let setup = detailOf(.ko, base, .used, .countdown, now)
+    #expect(setup.settings && !setup.signIn && !setup.copyCmd)
+    #expect(setup.trouble?.detail == "" && setup.trouble?.hint == text(.ko, "hint.setup"))
+    var locked = base
+    locked.status = "error"
+    locked.installed = true
+    locked.troubleSeverity = nil
+    locked.locked = true
+    let l = detailOf(.en, locked, .used, .countdown, now)
+    #expect(l.trouble?.reason == text(.en, "err.locked") && !l.settings && !l.signIn)
+}
+
+@Test func expandedDetailSitsUnderItsToolAndKeepsTheRightTopCorner() {
+    let snaps = fixture()
+    let now = snaps.compactMap(\.observedAt).max()!
+    let rows = buildRows(snaps, order)
+    let items = HudGeometry.items(rows, detail: ("codex", 100))
+    #expect(items == [.head, .data(cont: false), .data(cont: false), .detail(height: 100), .data(cont: false), .note, .note])
+    #expect(HudGeometry.items(rows, detail: ("opencode", 50)).last == .detail(height: 50))
+    #expect(HudGeometry.items(rows, detail: ("nobody", 50)) == HudGeometry.items(rows))
+    let dual = HudGeometry.items(buildRows(snaps, order, .dual2Line), detail: ("claude", 40))
+    #expect(Array(dual.prefix(4)) == [.head, .data(cont: false), .data(cont: true), .detail(height: 40)])
+    #expect(HudGeometry.rowIndex(items, 0) == nil)
+    #expect(HudGeometry.rowIndex(items, 1) == 0)
+    #expect(HudGeometry.rowIndex(items, 3) == nil)
+    #expect(HudGeometry.rowIndex(items, 4) == 2)
+    #expect(HudGeometry.rowIndex(items, 6) == 4)
+    #expect(HudGeometry.rowIndex(items, 7) == nil)
+    let layout = HudGeometry.panel(items, native: false)
+    #expect(layout.frames.map(\.top) == [6, 30, 63, 91, 198, 231, 264])
+    #expect(layout.frames.map(\.divider) == [false, false, true, false, true, true, true])
+    #expect(layout.height == 194 + HudGeometry.detailGap + 100)
+
+    let claude = detailOf(.en, snaps[0], .used, .countdown, now)
+    #expect(HudGeometry.detail(claude, feedback: false, native: false).height == 107)
+    #expect(HudGeometry.detail(claude, feedback: true, native: false).height == 125)
+    let ag = detailOf(.en, snaps[2], .used, .countdown, now)
+    let agLayout = HudGeometry.detail(ag, feedback: false, native: true)
+    #expect(agLayout == DetailLayout(blocked: 1, hint: 0, detail: 0, height: 122))
+    var widths: [Double] = []
+    let wrapped = HudGeometry.detail(ag, feedback: false, native: false) { _, w in
+        widths.append(w)
+        return 2
+    }
+    #expect(wrapped.blocked == 2 && wrapped.height == agLayout.height + 14)
+    #expect(widths == [HudGeometry.detailInner(native: false) - HudGeometry.icon - HudGeometry.detailIconGap])
+    #expect(HudGeometry.detailInner(native: false) == 240 && HudGeometry.detailWidth(native: true) == 256)
+    let kiro = detailOf(.en, snaps[3], .used, .countdown, now)
+    #expect(HudGeometry.detail(kiro, feedback: false, native: false).height == 78)
+    let tall = HudGeometry.detail(kiro, feedback: false, native: false) { _, _ in 9 }
+    #expect(tall.hint == 3 && tall.detail == 3 && tall.height == 134)
+    let credits = Snapshot(provider: "kiro", monthly: UsageWindow(usedPercent: 5, amount: Amount(used: 1, total: 2)))
+    let c = detailOf(.en, credits, .used, .countdown, now)
+    #expect(HudGeometry.detail(c, feedback: false, native: false).height == 70)
+
+    let screen = Screen(key: "a", work: work1080, primary: true)
+    let anchor = Placement.anchorOn(screen, Offset(right: 40, top: 200), 112)
+    let collapsed = HudGeometry.panel(HudGeometry.items(rows), native: false).height
+    let open = HudGeometry.panel(HudGeometry.items(rows, detail: ("antigravity", agLayout.height)), native: false).height
+    #expect(open == collapsed + HudGeometry.detailGap + agLayout.height)
+    for height in [collapsed, open, collapsed] {
+        let panel = Placement.shown(anchor, Placement.sizePx(HudGeometry.width, height), work1080)
+        #expect(Placement.anchorOf(panel) == anchor)
+        #expect(panel.h == Int(height))
+        for side in [Side.below, .above] {
+            let win = Placement.windowRect(panel, (side, Placement.bandPx()))
+            #expect(win.right == anchor.right)
+            #expect(Placement.panelOf(win, (side, Placement.bandPx())) == panel)
+        }
+    }
+}
+
+private let work1080 = Rect(x: 0, y: 0, w: 1920, h: 1032)

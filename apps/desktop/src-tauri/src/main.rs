@@ -53,6 +53,10 @@ fn main() {
             hud::drag_start,
             hud::drag_move,
             hud::drag_end,
+            hud::copy_summary,
+            hud::copy_login_command,
+            hud::trigger_login,
+            hud::set_antigravity_group,
             settings::settings_state,
             settings::patch_config,
             settings::retry_provider,
@@ -121,6 +125,11 @@ mod tests {
         "drag_start",
         "drag_move",
         "drag_end",
+        "copy_summary",
+        "copy_login_command",
+        "trigger_login",
+        "set_antigravity_group",
+        "retry_provider",
     ];
     const SETTINGS: &[&str] = &[
         "settings_state",
@@ -133,7 +142,6 @@ mod tests {
     const SETTINGS_ONLY: &[&str] = &[
         "settings_state",
         "patch_config",
-        "retry_provider",
         "set_autostart",
         "open_data_dir",
     ];

@@ -423,6 +423,57 @@ mod windows {
     }
 
     pub fn activate(_app: &AppHandle) {}
+
+    pub fn copy_text(window: &WebviewWindow, text: &str) -> Result<(), String> {
+        use windows_sys::Win32::Foundation::GlobalFree;
+        use windows_sys::Win32::System::DataExchange::{
+            CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+        };
+        use windows_sys::Win32::System::Memory::{
+            GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock,
+        };
+        const CF_UNICODETEXT: u32 = 13;
+        let owner = handle(window).ok_or_else(|| "the HUD window is not ready".to_string())?;
+        let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+        let opened = (0..10).any(|attempt| {
+            if attempt > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            unsafe { OpenClipboard(owner) != 0 }
+        });
+        if !opened {
+            return Err("the clipboard is in use by another app".into());
+        }
+        let copied = unsafe {
+            let mem = GlobalAlloc(GMEM_MOVEABLE, wide.len() * size_of::<u16>());
+            let dst = if mem.is_null() {
+                std::ptr::null_mut()
+            } else {
+                GlobalLock(mem).cast::<u16>()
+            };
+            if dst.is_null() {
+                if !mem.is_null() {
+                    GlobalFree(mem);
+                }
+                false
+            } else {
+                std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+                GlobalUnlock(mem);
+                let placed =
+                    EmptyClipboard() != 0 && !SetClipboardData(CF_UNICODETEXT, mem).is_null();
+                if !placed {
+                    GlobalFree(mem);
+                }
+                placed
+            }
+        };
+        unsafe { CloseClipboard() };
+        if copied {
+            Ok(())
+        } else {
+            Err("the text could not be placed on the clipboard".into())
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -772,6 +823,30 @@ mod mac {
                 uuid(d).map(|u| (origin_key(b.x, b.y), u))
             })
             .collect()
+    }
+
+    pub fn copy_text(_window: &WebviewWindow, text: &str) -> Result<(), String> {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("/usr/bin/pbcopy")
+            .env("LANG", "en_US.UTF-8")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("the clipboard could not be reached: {e}"))?;
+        let written = child
+            .stdin
+            .take()
+            .ok_or_else(|| "the clipboard could not be reached".to_string())
+            .and_then(|mut pipe| pipe.write_all(text.as_bytes()).map_err(|e| e.to_string()));
+        let status = child.wait().map_err(|e| e.to_string())?;
+        written?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err("the text could not be placed on the clipboard".into())
+        }
     }
 
     pub fn activate(app: &AppHandle) {

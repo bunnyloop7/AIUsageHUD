@@ -33,6 +33,8 @@ void aiusage_hub_destroy(AiusageHub *hub);
 /* Returned strings are owned by the caller and must be released with aiusage_string_free. */
 char *aiusage_hub_state_json(const AiusageHub *hub);
 char *aiusage_hub_patch_config(const AiusageHub *hub, const char *patch_json);
+char *aiusage_hub_summary(const AiusageHub *hub, const char *provider, const char *lang);
+char *aiusage_hub_login(const AiusageHub *hub, const char *provider);
 
 void aiusage_hub_remember_position(const AiusageHub *hub, const char *monitor_key, double right, double top);
 void aiusage_hub_reset_position(const AiusageHub *hub, const char *monitor_key);

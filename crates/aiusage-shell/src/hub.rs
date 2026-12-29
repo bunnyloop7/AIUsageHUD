@@ -1,3 +1,4 @@
+use crate::i18n::Lang;
 use aiusage_core::cache::CACHE_FILE;
 use aiusage_core::config::{ConfigState, Rejected};
 use aiusage_core::locks::LOCKS_FILE;
@@ -6,8 +7,8 @@ use aiusage_core::poll::SCAN_EVERY;
 use aiusage_core::providers::claude::STATUS_LINE_FILE;
 use aiusage_core::{
     Cache, HudConfig, Outcome, Pace, Poller, ProviderId, QueryOptions, SnapshotDTO, Start, Store,
-    UsageWindow, activity, apply_recommendations, decorate, discover, load_config, mark_resets,
-    merge_snapshot, persist_locks, query, save_config,
+    UsageWindow, activity, apply_recommendations, decorate, discover, format_summary, load_config,
+    mark_resets, merge_snapshot, persist_locks, query, save_config,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -180,11 +181,15 @@ pub fn rebase_fixture(list: &[SnapshotDTO], now: i64) -> Vec<SnapshotDTO> {
         .map(|mut s| {
             s.observed_at = s.observed_at.map(|t| t + shift);
             s.windows_mut().for_each(move_window);
+            if let Some(at) = s.blocked_by.as_mut().and_then(|b| b.resets_at.as_mut()) {
+                *at += shift;
+            }
             for h in s
                 .headline
                 .iter_mut()
                 .chain(&mut s.rows)
                 .chain(&mut s.compact)
+                .chain(&mut s.details)
             {
                 for t in [
                     &mut h.resets_at,
@@ -306,6 +311,25 @@ impl Hub {
 
     pub fn snapshot(&self, provider: ProviderId) -> Option<SnapshotDTO> {
         self.lock().snapshots.get(&provider).cloned()
+    }
+
+    pub fn summary(&self, provider: ProviderId, lang: Lang) -> Option<String> {
+        let inner = self.lock();
+        let snap = inner
+            .ordered()
+            .into_iter()
+            .find(|s| s.provider == provider)?;
+        let (display, reset) = (inner.config.display, inner.config.reset_format);
+        drop(inner);
+        Some(format_summary(&snap, display, reset, lang.code(), now_ms()))
+    }
+
+    pub fn launch_login(&self, provider: ProviderId) -> Result<(), String> {
+        if self.fixture.is_some() {
+            return Err("sign-in is off while running with test data".into());
+        }
+        let paths = self.lock().config.cli_paths.clone();
+        aiusage_core::providers::launch_login(provider, &paths)
     }
 
     pub fn issue(&self) -> Option<SaveIssue> {
@@ -760,6 +784,19 @@ mod tests {
         };
         assert!(ahead(&list).is_some());
         assert_eq!(ahead(&list), ahead(&moved));
+        let blocked = |l: &[SnapshotDTO]| {
+            l.iter()
+                .find(|s| s.provider == ProviderId::Antigravity)
+                .and_then(|s| {
+                    let b = s.blocked_by.as_ref()?;
+                    Some((
+                        b.resets_at? - s.observed_at?,
+                        s.details[1].resets_at? - s.observed_at?,
+                    ))
+                })
+        };
+        assert_eq!(blocked(&list), Some((432_000_000, 432_000_000)));
+        assert_eq!(blocked(&list), blocked(&moved));
         let mut grouped = SnapshotDTO::ok(ProviderId::Antigravity, 10);
         grouped.slots = vec![Slot {
             group: "g".into(),
@@ -771,6 +808,32 @@ mod tests {
             out[0].slots[0].five_hour.as_ref().unwrap().resets_at,
             Some(120)
         );
+    }
+
+    #[test]
+    fn a_summary_is_written_for_a_known_tool_and_sign_in_is_off_with_test_data() {
+        let hub = Hub::new(Some(fixture()), None, quiet);
+        hub.refresh();
+        let en = hub.summary(ProviderId::Antigravity, Lang::En).unwrap();
+        let mut lines = en.lines();
+        assert!(
+            lines
+                .next()
+                .unwrap()
+                .starts_with("Antigravity · Gemini Models")
+        );
+        assert!(
+            lines
+                .next()
+                .unwrap()
+                .starts_with("Blocked by the used-up 7d limit"),
+            "{en}"
+        );
+        let ko = hub.summary(ProviderId::Opencode, Lang::Ko).unwrap();
+        assert!(ko.ends_with("로그인: opencode auth login"), "{ko}");
+        let fresh = Hub::new(Some(Vec::new()), None, quiet);
+        assert_eq!(fresh.summary(ProviderId::Claude, Lang::En), None);
+        assert!(hub.launch_login(ProviderId::Codex).is_err());
     }
 
     #[test]

@@ -259,6 +259,43 @@ pub unsafe extern "C" fn aiusage_hub_retry(hub: *const AiusageHub, provider: *co
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn aiusage_hub_summary(
+    hub: *const AiusageHub,
+    provider: *const c_char,
+    lang: *const c_char,
+) -> *mut c_char {
+    guard(ptr::null_mut(), || {
+        let (Some(h), Some(name)) = (unsafe { hub.as_ref() }, unsafe { text(provider) }) else {
+            return ptr::null_mut();
+        };
+        let lang = i18n::Lang::from_locale(unsafe { text(lang) }.unwrap_or(""));
+        ProviderId::parse(name)
+            .and_then(|id| h.hub.summary(id, lang))
+            .and_then(|summary| CString::new(summary).ok())
+            .map_or(ptr::null_mut(), CString::into_raw)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aiusage_hub_login(
+    hub: *const AiusageHub,
+    provider: *const c_char,
+) -> *mut c_char {
+    guard(ptr::null_mut(), || {
+        let Some(h) = (unsafe { hub.as_ref() }) else {
+            return ptr::null_mut();
+        };
+        let Some(id) = (unsafe { text(provider) }).and_then(ProviderId::parse) else {
+            return failure("unknown tool");
+        };
+        match h.hub.launch_login(id) {
+            Ok(()) => owned(&json!({"ok": true})),
+            Err(error) => failure(&error),
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn aiusage_hub_set_power(hub: *const AiusageHub, cause: u8, on: bool) {
     guard((), || {
         let Some(h) = (unsafe { hub.as_ref() }) else {
@@ -406,7 +443,7 @@ mod tests {
             .skip(1)
             .filter_map(|chunk| chunk.split("fn ").nth(1)?.split('(').next())
             .collect();
-        assert_eq!(exports.len(), 13);
+        assert_eq!(exports.len(), 15);
         for name in &exports {
             assert_eq!(HEADER.matches(&format!("{name}(")).count(), 1, "{name}");
             assert!(name.starts_with("aiusage_"), "{name}");
@@ -502,6 +539,34 @@ mod tests {
             aiusage_hub_refresh(hub);
         }
 
+        let (en, ko) = (CString::new("en").unwrap(), CString::new("ko-KR").unwrap());
+        let summary = |provider: &CString, lang: *const c_char| {
+            let raw = unsafe { aiusage_hub_summary(hub, provider.as_ptr(), lang) };
+            if raw.is_null() {
+                return None;
+            }
+            let out = unsafe { CStr::from_ptr(raw) }.to_str().unwrap().to_string();
+            unsafe { aiusage_string_free(raw) };
+            Some(out)
+        };
+        let text = summary(&codex, en.as_ptr()).unwrap();
+        assert!(
+            text.starts_with("Codex") && text.contains("5h 2% used"),
+            "{text}"
+        );
+        assert!(summary(&codex, ko.as_ptr()).unwrap().contains("2% 사용"));
+        assert!(summary(&codex, ptr::null()).unwrap().contains("used"));
+        assert_eq!(summary(&nope, en.as_ptr()), None);
+        let login = take(unsafe { aiusage_hub_login(hub, codex.as_ptr()) });
+        assert_eq!(login["ok"], false);
+        assert!(login["error"].is_string());
+        let unknown = take(unsafe { aiusage_hub_login(hub, nope.as_ptr()) });
+        assert_eq!(unknown, json!({"ok": false, "error": "unknown tool"}));
+        assert_eq!(
+            take(unsafe { aiusage_hub_login(hub, ptr::null()) })["ok"],
+            false
+        );
+
         let mut img = vec![7_u8; DONUT_BYTES];
         assert!(unsafe { aiusage_render_donut(50.0, img.as_mut_ptr(), img.len()) });
         assert_eq!(pixel(&img, 16, 16), [0, 0, 0, 0]);
@@ -573,6 +638,8 @@ mod tests {
             aiusage_hub_set_pill(none, true);
             aiusage_hub_refresh(none);
             aiusage_hub_retry(none, key.as_ptr());
+            assert!(aiusage_hub_summary(none, key.as_ptr(), key.as_ptr()).is_null());
+            assert!(aiusage_hub_login(none, key.as_ptr()).is_null());
             aiusage_hub_set_power(none, 0, true);
             aiusage_string_free(ptr::null_mut());
             let broken = [b'/', 0xff, 0];
@@ -585,6 +652,7 @@ mod tests {
             aiusage_hub_remember_position(hub, ptr::null(), 1.0, 2.0);
             aiusage_hub_reset_position(hub, ptr::null());
             aiusage_hub_retry(hub, ptr::null());
+            assert!(aiusage_hub_summary(hub, ptr::null(), ptr::null()).is_null());
         }
         let config = &state(hub)["config"];
         assert_eq!(config["positions"], json!({}));

@@ -11,6 +11,12 @@ enum Material: String {
     }
 }
 
+struct DetailFeedback: Equatable {
+    var provider: String
+    var text: String
+    var error: Bool
+}
+
 enum HoverTarget: Equatable {
     case row(Int)
     case tool(Int)
@@ -38,11 +44,16 @@ final class AppStore: ObservableObject {
     @Published var shortcutError: String?
     @Published var autostart: Bool?
     @Published var nowMs: Int64 = AppStore.clock()
+    @Published var expandedProvider: String?
+    @Published var detailFeedback: DetailFeedback?
 
     let material = Material.requested()
     let osLang = Lang.fromLocale(Locale.preferredLanguages.first ?? "")
     var bridge: FFIBridge?
     private var minuteTimer: Timer?
+    private var feedbackTimer: Timer?
+    static let feedbackOk: TimeInterval = 1.5
+    static let feedbackError: TimeInterval = 4
 
     static func clock() -> Int64 {
         Int64((Date().timeIntervalSince1970 * 1000).rounded(.down))
@@ -80,6 +91,7 @@ final class AppStore: ObservableObject {
         lang = langFor(os: osLang, chosen: state.config.language)
         if config != state.config { config = state.config }
         autostart = Autostart.isEnabled()
+        settleDetail()
     }
 
     func handle(_ json: String) {
@@ -91,6 +103,7 @@ final class AppStore: ObservableObject {
             if let i = tools.firstIndex(where: { $0.id == snap.provider }) {
                 tools[i].snapshot = snap
             }
+            settleDetail()
         } else {
             providers = event.providers
             snapshots = Dictionary(event.snapshots.map { ($0.provider, $0) }, uniquingKeysWith: { _, last in last })
@@ -109,7 +122,10 @@ final class AppStore: ObservableObject {
     }
 
     func setPill(_ pill: Bool) {
-        if pill { hoverSide = nil }
+        if pill {
+            hoverSide = nil
+            collapseDetail()
+        }
         hover = nil
         config.pill = pill
         bridge?.setPill(pill)
@@ -121,6 +137,88 @@ final class AppStore: ObservableObject {
 
     func retry(_ provider: String) {
         bridge?.retry(provider)
+    }
+
+    func toggleExpanded(_ provider: String) {
+        let next = expandedProvider == provider ? nil : provider
+        collapseDetail()
+        expandedProvider = next
+    }
+
+    func collapseDetail() {
+        feedbackTimer?.invalidate()
+        feedbackTimer = nil
+        if detailFeedback != nil { detailFeedback = nil }
+        if expandedProvider != nil { expandedProvider = nil }
+    }
+
+    private func settleDetail() {
+        guard let provider = expandedProvider else { return }
+        if config.pill || !providers.contains(provider) || snapshots[provider] == nil { collapseDetail() }
+    }
+
+    private func showFeedback(_ provider: String, _ message: String, error: Bool) {
+        feedbackTimer?.invalidate()
+        detailFeedback = DetailFeedback(provider: provider, text: message, error: error)
+        let timer = Timer(timeInterval: error ? Self.feedbackError : Self.feedbackOk, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.feedbackTimer = nil
+                self?.detailFeedback = nil
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        feedbackTimer = timer
+    }
+
+    private func failed(_ provider: String, _ reason: String) {
+        showFeedback(provider, t("ui.detail.failed", reason), error: true)
+    }
+
+    private func copy(_ text: String) -> Bool {
+        let board = NSPasteboard.general
+        board.clearContents()
+        return board.setString(text, forType: .string)
+    }
+
+    func setAntigravityGroup(_ group: String?) {
+        let result = patch(["antigravityGroup": group.map { $0 as Any } ?? NSNull()])
+        guard !result.ok else { return }
+        let reason = result.error ?? result.rejected?.values.first.map { invalidText(lang, $0) } ?? ""
+        failed("antigravity", reason)
+    }
+
+    func copySummary(_ provider: String) {
+        guard let summary = bridge?.summary(provider: provider, lang: lang), !summary.isEmpty else {
+            failed(provider, "there is nothing to copy for this tool yet")
+            return
+        }
+        if copy(summary) {
+            showFeedback(provider, t("ui.detail.copied"), error: false)
+        } else {
+            failed(provider, "the text could not be placed on the clipboard")
+        }
+    }
+
+    func copyLoginCommand(_ provider: String) {
+        let command = loginCommand(provider)
+        guard !command.isEmpty, copy(command) else {
+            failed(provider, "the text could not be placed on the clipboard")
+            return
+        }
+        showFeedback(provider, t("ui.detail.copied"), error: false)
+    }
+
+    func triggerLogin(_ provider: String) {
+        guard let bridge else {
+            failed(provider, "the usage hub is not running")
+            return
+        }
+        let result = bridge.login(provider: provider)
+        if result.ok {
+            showFeedback(provider, t("ui.detail.signIn.started"), error: false)
+        } else {
+            failed(provider, result.error ?? "")
+        }
     }
 
     func startClock() {

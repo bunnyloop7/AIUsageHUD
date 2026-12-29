@@ -2,6 +2,7 @@ use crate::platform::{self, Accessibility, Material, Signal};
 use crate::settings;
 use crate::tray::Tray;
 use aiusage_core::config::{Invalid, Language, Rejected};
+use aiusage_core::providers::login_command;
 use aiusage_core::{HudConfig, ProviderId, SnapshotDTO};
 use aiusage_shell::hub::{Cause, Change, Hub};
 use aiusage_shell::i18n::Lang;
@@ -501,6 +502,37 @@ pub fn hide_hud(app: AppHandle) {
 #[tauri::command]
 pub async fn open_settings(app: AppHandle) {
     settings::open(&app);
+}
+
+#[tauri::command]
+pub fn copy_summary(
+    window: WebviewWindow,
+    shell: State<'_, Shell>,
+    hub: State<'_, Arc<Hub>>,
+    provider: ProviderId,
+) -> Result<(), String> {
+    let lang = shell.lang(&hub.config());
+    let text = hub
+        .summary(provider, lang)
+        .ok_or_else(|| "there is nothing to copy for this tool yet".to_string())?;
+    platform::copy_text(&window, &text)
+}
+
+#[tauri::command]
+pub fn copy_login_command(window: WebviewWindow, provider: ProviderId) -> Result<(), String> {
+    platform::copy_text(&window, &login_command(provider))
+}
+
+#[tauri::command]
+pub async fn trigger_login(hub: State<'_, Arc<Hub>>, provider: ProviderId) -> Result<(), String> {
+    hub.launch_login(provider)
+}
+
+#[tauri::command]
+pub fn set_antigravity_group(app: AppHandle, group: Option<String>) -> Result<(), Rejected> {
+    let mut patch = Map::new();
+    patch.insert("antigravityGroup".into(), json!(group));
+    change(&app, &patch)
 }
 
 #[tauri::command]

@@ -24,7 +24,7 @@ impl Lang {
         }
     }
 
-    fn code(self) -> &'static str {
+    pub fn code(self) -> &'static str {
         match self {
             Lang::Ko => "ko",
             Lang::En => "en",

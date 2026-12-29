@@ -24,7 +24,8 @@ pub const DEFAULT_SHORTCUT: &str = if cfg!(target_os = "macos") {
 };
 const MAX_TOP_OFFSET: f64 = 1000.0;
 const MAX_SHORTCUT: usize = 64;
-const KNOWN: [&str; 21] = [
+const MAX_GROUP: usize = 128;
+const KNOWN: [&str; 22] = [
     "version",
     "providers",
     "layout",
@@ -46,6 +47,7 @@ const KNOWN: [&str; 21] = [
     "positions",
     "lastMonitor",
     "claudeStatusLine",
+    "antigravityGroup",
 ];
 const READ_ONLY: [&str; 4] = ["version", "pill", "positions", "lastMonitor"];
 
@@ -154,6 +156,7 @@ pub struct HudConfig {
     pub positions: BTreeMap<String, Offset>,
     pub last_monitor: Option<String>,
     pub claude_status_line: bool,
+    pub antigravity_group: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -191,6 +194,7 @@ impl Default for HudConfig {
             positions: BTreeMap::new(),
             last_monitor: None,
             claude_status_line: false,
+            antigravity_group: None,
             extra: Map::new(),
         }
     }
@@ -312,6 +316,10 @@ impl HudConfig {
             })
             .unwrap_or(d.last_monitor),
             claude_status_line: field(obj, "claudeStatusLine", any).unwrap_or(d.claude_status_line),
+            antigravity_group: obj
+                .get("antigravityGroup")
+                .and_then(|v| group_patch(v).ok())
+                .unwrap_or(d.antigravity_group),
             extra: obj
                 .iter()
                 .filter(|(k, _)| !KNOWN.contains(&k.as_str()))
@@ -341,6 +349,7 @@ impl HudConfig {
                 "topOffset" => ranged(value, |v| (0.0..=MAX_TOP_OFFSET).contains(&v))
                     .map(|v| next.top_offset = v),
                 "shortcut" => shortcut_patch(value).map(|v| next.shortcut = v),
+                "antigravityGroup" => group_patch(value).map(|v| next.antigravity_group = v),
                 "cliPaths" => cli_patch(value, &mut next.cli_paths, &mut errors),
                 k if READ_ONLY.contains(&k) => Err(Invalid::ReadOnly),
                 _ => Err(Invalid::Unknown),
@@ -387,6 +396,10 @@ impl HudConfig {
                 .get(&provider)
                 .copied()
                 .unwrap_or_default(),
+            group: self
+                .antigravity_group
+                .clone()
+                .filter(|_| provider == ProviderId::Antigravity),
         }
     }
 
@@ -473,6 +486,17 @@ fn shortcut_patch(value: &Value) -> Result<Option<String>, Invalid> {
     match value {
         Value::Null => Ok(None),
         Value::String(s) if !s.trim().is_empty() && s.trim().len() <= MAX_SHORTCUT => {
+            Ok(Some(s.trim().to_string()))
+        }
+        Value::String(_) => Err(Invalid::Range),
+        _ => Err(Invalid::Type),
+    }
+}
+
+fn group_patch(value: &Value) -> Result<Option<String>, Invalid> {
+    match value {
+        Value::Null => Ok(None),
+        Value::String(s) if !s.trim().is_empty() && s.trim().chars().count() <= MAX_GROUP => {
             Ok(Some(s.trim().to_string()))
         }
         Value::String(_) => Err(Invalid::Range),
@@ -814,7 +838,8 @@ mod tests {
                     warn_at: 60.0,
                     crit_at: 90.0
                 },
-                compact: CompactWindow::Auto
+                compact: CompactWindow::Auto,
+                group: None
             }
         );
         assert_eq!(next.display, Display::Remaining);
@@ -951,6 +976,59 @@ mod tests {
             reordered.look(ProviderId::Kiro).compact,
             CompactWindow::Monthly
         );
+    }
+
+    #[test]
+    fn the_antigravity_group_is_kept_checked_and_only_given_to_antigravity() {
+        let d = HudConfig::default();
+        assert_eq!(d.antigravity_group, None);
+        let v: Value = serde_json::from_str(&d.to_json()).unwrap();
+        assert_eq!(v["antigravityGroup"], Value::Null);
+        let patch = |v: Value| v.as_object().cloned().unwrap();
+        let set = d
+            .patched(&patch(json!({"antigravityGroup": "  Gemini Models "})))
+            .unwrap();
+        assert_eq!(set.antigravity_group.as_deref(), Some("Gemini Models"));
+        assert_eq!(
+            set.look(ProviderId::Antigravity).group.as_deref(),
+            Some("Gemini Models")
+        );
+        assert_eq!(set.look(ProviderId::Claude).group, None);
+        let back = HudConfig::from_value(&serde_json::from_str(&set.to_json()).unwrap());
+        assert_eq!(back, set);
+        assert!(back.extra.is_empty());
+        let cleared = set
+            .patched(&patch(json!({"antigravityGroup": null})))
+            .unwrap();
+        assert_eq!(cleared.antigravity_group, None);
+        let long = "g".repeat(129);
+        assert_eq!(
+            d.patched(&patch(json!({"antigravityGroup": "   "}))),
+            Err(Rejected::from([(
+                "antigravityGroup".into(),
+                Invalid::Range
+            )]))
+        );
+        assert_eq!(
+            d.patched(&patch(json!({"antigravityGroup": long}))),
+            Err(Rejected::from([(
+                "antigravityGroup".into(),
+                Invalid::Range
+            )]))
+        );
+        assert_eq!(
+            d.patched(&patch(json!({"antigravityGroup": 3}))),
+            Err(Rejected::from([("antigravityGroup".into(), Invalid::Type)]))
+        );
+        assert!(
+            d.patched(&patch(json!({"antigravityGroup": "가".repeat(128)})))
+                .is_ok()
+        );
+        for odd in [json!(""), json!(5), json!(["x"])] {
+            let c = HudConfig::from_value(&json!({"antigravityGroup": odd}));
+            assert_eq!(c.antigravity_group, None);
+            assert!(c.extra.is_empty());
+        }
     }
 
     #[test]

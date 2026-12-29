@@ -4,9 +4,12 @@ import { readFileSync } from "node:fs";
 import strings from "./strings.json" with { type: "json" };
 import {
   JUST_RESET,
+  blockedNote,
   buildRows,
+  detailOf,
   fitPill,
   formatAge,
+  formatAmount,
   formatClock,
   formatCountdown,
   formatFull,
@@ -477,4 +480,135 @@ test("the recommended star sits on the first row of one tool and names itself", 
   assert.ok(buildRows(fixture, ORDER).every((r) => r.kind === "note" || r.recommendedNext === false));
   assert.equal(text("ko", "ui.recommended"), "다음 추천 도구");
   assert.equal(text("en", "ui.recommended"), "Recommended next tool");
+});
+
+test("blocked notes name the used-up limit and when it frees up", () => {
+  const now = Date.UTC(2025, 0, 2, 10, 0);
+  const at = now + (2 * 60 + 5) * 60_000;
+  assert.equal(blockedNote("en", undefined, now), "");
+  assert.equal(blockedNote("en", { kind: "sevenDay", label: "7d" }, now), "Blocked by the used-up 7d limit");
+  assert.equal(blockedNote("ko", { kind: "sevenDay", label: "7d", resetsAt: now }, now), "소진된 7d 한도 때문에 지금은 쓸 수 없음");
+  assert.equal(
+    blockedNote("en", { kind: "fiveHour", label: "5h", resetsAt: at }, now, "UTC"),
+    `Blocked by the used-up 5h limit for 2h05 more (until ${formatFull("en", at, "UTC")})`,
+  );
+  assert.equal(
+    blockedNote("ko", { kind: "fiveHour", label: "5h", resetsAt: at }, now, "UTC"),
+    `소진된 5h 한도 때문에 2h05 더 쓸 수 없음(${formatFull("ko", at, "UTC")}까지)`,
+  );
+});
+
+test("credit amounts group thousands and keep up to two decimals", () => {
+  assert.equal(formatAmount({ used: 1234.5, total: 2000 }), "1,234.5 / 2,000");
+  assert.equal(formatAmount({ used: 0, total: 50 }), "0 / 50");
+  assert.equal(formatAmount({ used: 12.346, total: 1_000_000 }), "12.35 / 1,000,000");
+  assert.equal(formatAmount({ used: 7.1, total: 10.25 }), "7.1 / 10.25");
+  assert.equal(formatAmount({ used: -3, total: 10 }), "-3 / 10");
+  assert.equal(formatAmount({ used: -0.001, total: 999.999 }), "0 / 1,000");
+});
+
+test("the detail view lists every limit with its reset, outlook and pace", () => {
+  const now = Math.max(...fixture.map((s) => s.observedAt ?? 0));
+  const claude = fixture.find((s) => s.provider === "claude")!;
+  const named = { ...claude, modelWeekly: { ...claude.modelWeekly!, label: " Opus " } };
+  const d = detailOf("en", named, "used", "countdown", now);
+  assert.equal(d.provider, "claude");
+  assert.equal(d.name, "Claude");
+  assert.deepEqual(
+    d.windows.map((w) => `${w.window}:${w.label}:${w.percent}:${w.tone}:${w.span}:${w.outlook}:${w.outlookText}:${w.pace}`),
+    [
+      "sevenDay:7d:80:warn:long:runsOut:12h00:28.6",
+      "modelWeekly:7d Opus:40:normal:long:runsOut:1d12h:14.3",
+      "extraUsage:Mo Extra:85:warn:long:unknown:—:null",
+    ],
+  );
+  assert.equal(d.windows[0].reset, formatCountdown(1798886734000 - now));
+  assert.deepEqual(d.windows.map((w) => w.amount), [null, null, null]);
+  assert.equal(d.blocked, "");
+  assert.deepEqual(d.chips, []);
+  assert.equal(d.trouble, null);
+  assert.ok(!d.signIn && !d.copyCmd && !d.settings && !d.troubled);
+  assert.equal(detailOf("ko", named, "used", "countdown", now).windows[2].label, "Mo 추가");
+  const left = detailOf("en", claude, "remaining", "datetime", now, null, "UTC");
+  assert.deepEqual(left.windows.map((w) => w.percent), [20, 60, 15]);
+  assert.equal(left.windows[0].pace, 71.4);
+  assert.equal(left.windows[0].reset, formatClock("en", 1798886734000, now, "UTC"));
+  const codex = detailOf("en", fixture.find((s) => s.provider === "codex")!, "used", "countdown", now);
+  assert.deepEqual(codex.windows.map((w) => `${w.label}:${w.tone}:${w.outlook}:${w.outlookText}`), ["5h:reset:null:", "7d:normal:safe:OK"]);
+  assert.ok(codex.troubled && codex.trouble?.detail === "codex app-server timed out" && !codex.signIn);
+});
+
+test("the detail view shows Kiro credits from the raw limits", () => {
+  const now = Date.UTC(2025, 0, 2, 10, 0);
+  const kiro: Snapshot = {
+    provider: "kiro",
+    status: "ok",
+    installed: true,
+    stale: false,
+    name: "Kiro",
+    short: "Ki",
+    monthly: { usedPercent: 61.7, resetsAt: now + 3 * 1440 * 60_000, amount: { used: 1234.5, total: 2000 } },
+  };
+  const d = detailOf("en", kiro, "used", "countdown", now);
+  assert.equal(d.windows.length, 1);
+  const [w] = d.windows;
+  assert.deepEqual(
+    [w.window, w.label, w.percent, w.tone, w.reset, w.outlook, w.outlookText, w.pace, w.amount],
+    ["monthly", "Mo", 61.7, "normal", "3d0h", "unknown", "—", null, "1,234.5 / 2,000"],
+  );
+  const plain = detailOf("en", { ...kiro, monthly: { usedPercent: 10 } }, "used", "countdown", now);
+  assert.equal(plain.windows[0].amount, null);
+  assert.equal(plain.windows[0].reset, "—");
+});
+
+test("Antigravity model groups become chips and the chosen one falls back to auto", () => {
+  const now = Math.max(...fixture.map((s) => s.observedAt ?? 0));
+  const ag = fixture.find((s) => s.provider === "antigravity")!;
+  const chips = (chosen: string | null) =>
+    detailOf("en", ag, "used", "countdown", now, chosen).chips.map((c) => `${c.group}:${c.label}:${c.title}:${c.active}`);
+  assert.deepEqual(chips(null), [
+    "null:Auto:Auto:true",
+    "Gemini Models:Gemini Models:Gemini Models:false",
+    "Claude and GPT models:Claude and GPT models:Claude and GPT models:false",
+  ]);
+  assert.deepEqual(chips("Claude and GPT models").map((c) => c.endsWith(":true")), [false, false, true]);
+  assert.deepEqual(chips("Gone").map((c) => c.endsWith(":true")), [true, false, false]);
+  assert.equal(detailOf("ko", ag, "used", "countdown", now).chips[0].label, "자동");
+  const d = detailOf("en", ag, "used", "countdown", now, null, "UTC");
+  assert.deepEqual(d.windows.map((w) => `${w.label}:${w.percent}:${w.tone}`), ["5h:90:danger", "7d:100:blocked"]);
+  assert.equal(d.blocked, `Blocked by the used-up 7d limit for 5d0h more (until ${formatFull("en", 1798886734000, "UTC")})`);
+  const raw = detailOf("en", { ...ag, details: undefined, activeGroup: "Claude and GPT models" }, "used", "countdown", now);
+  assert.deepEqual(raw.windows.map((w) => `${w.label}:${w.percent}`), ["5h:20", "7d:55"]);
+  const lost = detailOf("en", { ...ag, details: undefined, activeGroup: "Gone" }, "used", "countdown", now);
+  assert.deepEqual(lost.windows.map((w) => w.percent), [90, 100]);
+  const one = { ...ag, slots: ag.slots!.slice(0, 1) };
+  assert.deepEqual(detailOf("en", one, "used", "countdown", now).chips, []);
+  const other = { ...ag, provider: "claude" };
+  assert.deepEqual(detailOf("en", other, "used", "countdown", now).chips, []);
+});
+
+test("detail trouble follows the error grade and offers the matching actions", () => {
+  const now = Math.max(...fixture.map((s) => s.observedAt ?? 0));
+  const kiro = detailOf("en", fixture.find((s) => s.provider === "kiro")!, "used", "countdown", now);
+  assert.deepEqual(kiro.trouble, {
+    reason: text("en", "err.transient"),
+    hint: text("en", "hint.transient"),
+    detail: "kiro-cli chat timed out",
+  });
+  assert.deepEqual(kiro.windows, []);
+  assert.ok(kiro.troubled && !kiro.signIn && !kiro.copyCmd && !kiro.settings);
+  const auth = detailOf("en", fixture.find((s) => s.provider === "opencode")!, "used", "countdown", now);
+  assert.equal(auth.trouble?.reason, text("en", "err.auth"));
+  assert.equal(auth.trouble?.hint, "Sign-in needed. Run in a terminal: opencode auth login");
+  assert.ok(auth.signIn && auth.copyCmd && !auth.settings);
+  const base: Snapshot = { provider: "kiro", status: "setup", installed: false, stale: false, troubleSeverity: "setup" };
+  const setup = detailOf("ko", base, "used", "countdown", now);
+  assert.ok(setup.settings && !setup.signIn && !setup.copyCmd);
+  assert.equal(setup.trouble?.detail, "");
+  assert.equal(setup.trouble?.hint, text("ko", "hint.setup"));
+  const locked = detailOf("en", { ...base, status: "error", installed: true, troubleSeverity: undefined, locked: true }, "used", "countdown", now);
+  assert.equal(locked.trouble?.reason, text("en", "err.locked"));
+  assert.ok(!locked.settings && !locked.signIn);
+  const quiet = detailOf("en", { ...base, status: "ok", installed: true, troubleSeverity: undefined, trouble: "  " }, "used", "countdown", now);
+  assert.ok(quiet.troubled && quiet.trouble?.detail === "");
 });

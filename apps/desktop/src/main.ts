@@ -2,7 +2,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { applyAccessibility, applyTheme, type Accessibility } from "./theme.ts";
 import {
+  blockedNote,
   buildRows,
+  detailOf,
   fitPill,
   formatAge,
   formatCountdown,
@@ -28,6 +30,8 @@ import {
   wantsHover,
   type Config,
   type DataRow,
+  type Detail,
+  type DetailWindow,
   type Key,
   type Lang,
   type NoteRow,
@@ -52,6 +56,8 @@ const PILL_HEIGHT = 28;
 const DRAG_THRESHOLD = 4;
 const LEAVE_DELAY = 150;
 const FILL_MOTION = 200;
+const FEEDBACK_OK = 1500;
+const FEEDBACK_ERROR = 4000;
 
 const ICONS: Record<Exclude<Tone, "normal"> | "note" | "stale" | "urgent" | "star", string[]> = {
   warn: ["M5 1.4 9 8.6H1z", "M5 4.2v1.9", "M5 7.3v.05"],
@@ -90,6 +96,9 @@ const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
 let minuteTimer: number | undefined;
 let leaveTimer: number | undefined;
 let inside = false;
+let expanded: string | null = null;
+let feedback: { provider: string; text: string; error: boolean } | null = null;
+let feedbackTimer: number | undefined;
 
 function lang(): Lang {
   return hud?.lang ?? "en";
@@ -151,6 +160,7 @@ function dataRow(row: DataRow, now: number): HTMLElement {
   const shows = hasOutlook(row.window);
   const urgent = shows && isUrgent(row.outlook, row.runsOutAt, row.urgentAt, now);
   const outlook = shows ? ` outlook-${liveOutlook(row.outlook, row.runsOutAt, now)}` : "";
+  el.dataset.provider = row.provider;
   el.className = `row data tone-${tone} span-${spanOf(row.window)}${row.stale ? " stale" : ""}${row.cont ? " cont" : ""}${outlook}${urgent ? " urgent" : ""}`;
   el.setAttribute("role", "row");
   const mark = cell("mark");
@@ -200,6 +210,7 @@ function dataRow(row: DataRow, now: number): HTMLElement {
     `${row.name} ${row.label} ${amount}`,
     row.recommendedNext ? t("ui.recommended") : "",
     toneWord(lang(), tone),
+    row.cont ? "" : blockedNote(lang(), snaps.get(row.provider)?.blockedBy, now),
     row.instead ? t("ui.instead", row.instead, row.label) : "",
     reset,
     shows ? outlookNote(lang(), row.outlook, row.runsOutAt, row.resetsAt, now) : "",
@@ -224,6 +235,7 @@ function showFill(fill: HTMLElement, key: string, shown: number): void {
 function noteRow(row: NoteRow): HTMLElement {
   const el = document.createElement("div");
   el.className = "row note";
+  el.dataset.provider = row.provider;
   el.setAttribute("role", "row");
   const mark = cell("mark");
   mark.append(icon("note"));
@@ -243,6 +255,143 @@ function hintRow(key: Key): HTMLElement {
   return el;
 }
 
+function errorText(err: unknown): string {
+  if (typeof err === "string") return err;
+  if (err instanceof Error) return err.message;
+  try {
+    return JSON.stringify(err);
+  } catch {
+    return String(err);
+  }
+}
+
+function collapse(): void {
+  expanded = null;
+  feedback = null;
+  window.clearTimeout(feedbackTimer);
+}
+
+function showFeedback(provider: string, message: string, error: boolean): void {
+  window.clearTimeout(feedbackTimer);
+  feedback = { provider, text: message, error };
+  render();
+  feedbackTimer = window.setTimeout(() => {
+    feedback = null;
+    render();
+  }, error ? FEEDBACK_ERROR : FEEDBACK_OK);
+}
+
+function act(provider: string, run: Promise<unknown>, done: string | null): void {
+  run.then(
+    () => {
+      if (done !== null) showFeedback(provider, done, false);
+    },
+    (err: unknown) => showFeedback(provider, t("ui.detail.failed", errorText(err)), true),
+  );
+}
+
+function actionButton(label: Key, onClick: () => void): HTMLButtonElement {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "detail-btn";
+  btn.textContent = t(label);
+  btn.addEventListener("click", onClick);
+  return btn;
+}
+
+function detailWindow(w: DetailWindow, key: string): HTMLElement {
+  const el = document.createElement("div");
+  const outlook = w.outlook !== null ? ` outlook-${w.outlook}` : "";
+  el.className = `detail-win tone-${w.tone} span-${w.span}${outlook}`;
+  const line = document.createElement("div");
+  line.className = "detail-line";
+  line.append(span("label", w.label), span("pct", formatPercent(w.percent)), span("time", w.reset), span("out", w.outlookText));
+  const meter = span("detail-meter");
+  meter.setAttribute("aria-hidden", "true");
+  const bar = span("detail-bar");
+  const fill = span("fill");
+  showFill(fill, key, w.percent);
+  bar.append(fill);
+  meter.append(bar);
+  if (w.pace !== null) {
+    const mark = span("pace-mark");
+    mark.style.setProperty("--pace", `${w.pace}%`);
+    meter.append(mark);
+  }
+  el.append(line, meter);
+  if (w.amount !== null) el.append(span("detail-amount", w.amount));
+  const parts = [w.label, formatPercent(w.percent), w.reset !== "—" ? w.reset : "", w.outlookText !== "—" ? w.outlookText : "", w.amount ?? ""];
+  el.setAttribute("aria-label", parts.filter(Boolean).join(" "));
+  return el;
+}
+
+function detailCard(d: Detail): HTMLElement {
+  const el = document.createElement("div");
+  el.className = "detail";
+  el.setAttribute("role", "group");
+  el.setAttribute("aria-label", t("ui.detail", d.name));
+  if (d.blocked) {
+    const banner = document.createElement("div");
+    banner.className = "detail-blocked";
+    const mark = span("detail-icon");
+    mark.append(icon("blocked"));
+    banner.append(mark, span("detail-text", d.blocked));
+    el.append(banner);
+  }
+  if (d.chips.length > 0) {
+    const chips = document.createElement("div");
+    chips.className = "detail-chips";
+    chips.setAttribute("role", "group");
+    chips.setAttribute("aria-label", t("ui.detail.groups"));
+    for (const chip of d.chips) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `chip${chip.active ? " on" : ""}`;
+      btn.textContent = chip.label;
+      btn.title = chip.title;
+      btn.setAttribute("aria-pressed", String(chip.active));
+      btn.addEventListener("click", () => act(d.provider, invoke("set_antigravity_group", { group: chip.group }), null));
+      chips.append(btn);
+    }
+    el.append(chips);
+  }
+  d.windows.forEach((w, i) => el.append(detailWindow(w, `detail:${d.provider}:${i}`)));
+  if (d.trouble) {
+    const box = document.createElement("div");
+    box.className = "detail-trouble";
+    box.append(span("detail-reason", d.trouble.reason));
+    if (d.trouble.hint) box.append(span("detail-text", d.trouble.hint));
+    if (d.trouble.detail) box.append(span("detail-text detail-raw", d.trouble.detail));
+    el.append(box);
+  }
+  const bar = document.createElement("div");
+  bar.className = "detail-actions";
+  const provider = d.provider;
+  bar.append(
+    actionButton("ui.detail.copy", () => act(provider, invoke("copy_summary", { provider }), t("ui.detail.copied"))),
+    actionButton("ui.detail.retry", () => act(provider, invoke("retry_provider", { provider }), null)),
+  );
+  if (d.signIn) {
+    bar.append(
+      actionButton("ui.detail.signIn", () => act(provider, invoke("trigger_login", { provider }), t("ui.detail.signIn.started"))),
+    );
+  }
+  if (d.copyCmd) {
+    bar.append(
+      actionButton("ui.detail.copyCmd", () => act(provider, invoke("copy_login_command", { provider }), t("ui.detail.copied"))),
+    );
+  }
+  if (d.settings) bar.append(actionButton("ui.detail.settings", () => act(provider, invoke("open_settings"), null)));
+  el.append(bar);
+  if (feedback?.provider === provider) {
+    const msg = span(`detail-msg${feedback.error ? " error" : ""}`, feedback.text);
+    msg.setAttribute("role", "status");
+    msg.title = feedback.text;
+    el.append(msg);
+  }
+  return el;
+}
+
 function render(): void {
   const now = Date.now();
   const config = hud?.config;
@@ -250,11 +399,24 @@ function render(): void {
   root.classList.toggle("is-pill", isPill);
   panelEl.hidden = isPill;
   pillEl.hidden = !isPill;
+  if (isPill && expanded !== null) collapse();
   if (isPill) {
     renderPill(now);
   } else {
     const rows = buildRows([...snaps.values()], order ?? [], config?.layout);
     const children: HTMLElement[] = rows.map((r) => (r.kind === "data" ? dataRow(r, now) : noteRow(r)));
+    const snap = expanded !== null && (order ?? []).includes(expanded) ? snaps.get(expanded) : undefined;
+    const last = snap ? rows.map((r) => r.provider).lastIndexOf(snap.provider) : -1;
+    if (expanded !== null && last < 0) collapse();
+    if (snap && last >= 0) {
+      const display = config?.display ?? "used";
+      const format = config?.resetFormat ?? "countdown";
+      const detail = detailOf(lang(), snap, display, format, now, config?.antigravityGroup ?? null);
+      children.splice(last + 1, 0, detailCard(detail));
+      for (const child of children) {
+        if (child.dataset.provider === snap.provider) child.setAttribute("aria-expanded", "true");
+      }
+    }
     if (rows.some((r) => r.kind === "data")) children.unshift(headRow());
     if (children.length === 0) {
       const reported = (order ?? []).every((p) => snaps.has(p));
@@ -400,6 +562,7 @@ let suppressClick = false;
 
 function onPointerDown(e: PointerEvent): void {
   if (e.button !== 0) return;
+  if ((e.target as Element | null)?.closest(".detail button")) return;
   press = { x: e.screenX, y: e.screenY, clientX: e.clientX, clientY: e.clientY, id: e.pointerId };
   dragging = false;
   suppressClick = false;
@@ -479,6 +642,16 @@ function wire(): void {
   byId("b-refresh").addEventListener("click", () => void invoke("refresh"));
   byId("b-settings").addEventListener("click", () => void invoke("open_settings"));
   pillEl.addEventListener("click", () => void invoke("set_pill", { pill: false }));
+  rowsEl.addEventListener("click", (e) => {
+    const target = e.target as Element | null;
+    if (!target || target.closest(".detail")) return;
+    const provider = (target.closest(".row.data, .row.note") as HTMLElement | null)?.dataset.provider;
+    if (!provider || dragging) return;
+    const next = expanded === provider ? null : provider;
+    collapse();
+    expanded = next;
+    render();
+  });
   document.addEventListener("contextmenu", (e) => e.preventDefault());
   new ResizeObserver(() => syncSize()).observe(panelEl);
 }
@@ -499,6 +672,10 @@ async function start(): Promise<void> {
   await listen<Accessibility>("accessibility", (e) => applyAccessibility(e.payload));
   await listen<boolean>("native-hover", (e) => (e.payload ? onHoverEnter() : onHoverLeave()));
   await listen("hidden", () => {
+    if (expanded !== null) {
+      collapse();
+      render();
+    }
     inside = false;
     window.clearTimeout(leaveTimer);
     setBand(null);

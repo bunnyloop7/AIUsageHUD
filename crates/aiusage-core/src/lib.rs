@@ -12,17 +12,19 @@ pub mod recommend;
 pub mod redact;
 pub mod runner;
 pub mod store;
+pub mod summary;
 
 pub use cache::Cache;
 pub use config::{HudConfig, LoadedConfig, load_config, save_config};
 pub use headline::{Headline, Level, Look, Thresholds, decorate};
 pub use locks::{is_locked, lock_outdated, persist_locks};
 pub use model::{
-    Amount, ProviderId, Slot, SnapshotDTO, Status, Trouble, TroubleSeverity, UsageWindow,
-    WindowKind, mark_resets, merge_snapshot,
+    Amount, BlockedBy, ProviderId, Slot, SnapshotDTO, Status, Trouble, TroubleSeverity,
+    UsageWindow, WindowKind, mark_resets, merge_snapshot,
 };
 pub use pace::{Outlook, Pace};
 pub use poll::{Outcome, Plan, Poller, Start};
 pub use providers::{QueryOptions, query, query_all};
 pub use recommend::{apply_recommendations, recommend_next};
 pub use store::Store;
+pub use summary::format_summary;

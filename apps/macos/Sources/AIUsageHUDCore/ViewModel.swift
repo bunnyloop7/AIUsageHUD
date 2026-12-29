@@ -467,7 +467,15 @@ public func rowTime(_ lang: Lang, _ row: DataRow, _ format: ResetFormat, _ now: 
     return formatReset(lang, future, now, format)
 }
 
-public func rowTitle(_ lang: Lang, _ row: DataRow, _ display: DisplayMode, _ format: ResetFormat, _ now: Int64, _ timeZone: TimeZone? = nil) -> String {
+public func rowTitle(
+    _ lang: Lang,
+    _ row: DataRow,
+    _ display: DisplayMode,
+    _ format: ResetFormat,
+    _ now: Int64,
+    _ timeZone: TimeZone? = nil,
+    blocked: BlockedBy? = nil
+) -> String {
     let tone = toneOf(row.level, row.resetSeenAt, now)
     let shows = hasOutlook(row.window)
     let future = row.resetsAt.flatMap { $0 > now ? $0 : nil }
@@ -482,10 +490,12 @@ public func rowTitle(_ lang: Lang, _ row: DataRow, _ display: DisplayMode, _ for
     } else {
         reset = ""
     }
-    let parts = [
+    let stop = row.cont ? "" : blockedNote(lang, blocked, now, timeZone)
+    let parts: [String] = [
         "\(row.name) \(row.label) \(amount)",
         row.recommendedNext ? text(lang, "ui.recommended") : "",
         toneWord(lang, tone),
+        stop,
         row.instead.map { text(lang, "ui.instead", $0, row.label) } ?? "",
         reset,
         shows ? outlookNote(lang, row.outlook, row.runsOutAt, row.resetsAt, now, timeZone) : "",
@@ -580,5 +590,174 @@ public func statusOf(_ lang: Lang, _ enabled: Bool, _ snap: Snapshot?, _ now: In
         line: troubled ? "\(reason): \(snap.trouble!)" : reason,
         hint: hintText(lang, hintOf(snap)),
         retry: true
+    )
+}
+
+private func grouped(_ value: Double) -> String {
+    let hundredths = Int64((abs(value) * 100 + 0.5).rounded(.down))
+    let whole = String(hundredths / 100)
+    let cents = hundredths % 100
+    var out = ""
+    for (i, digit) in whole.enumerated() {
+        if i > 0 && (whole.count - i) % 3 == 0 { out.append(",") }
+        out.append(digit)
+    }
+    if cents > 0 {
+        var tail = cents < 10 ? "0\(cents)" : "\(cents)"
+        while tail.hasSuffix("0") { tail.removeLast() }
+        out += ".\(tail)"
+    }
+    return value < 0 && hundredths > 0 ? "-\(out)" : out
+}
+
+public func formatAmount(_ amount: Amount) -> String {
+    "\(grouped(amount.used)) / \(grouped(amount.total))"
+}
+
+public func blockedNote(_ lang: Lang, _ blocked: BlockedBy?, _ now: Int64, _ timeZone: TimeZone? = nil) -> String {
+    guard let blocked else { return "" }
+    guard let at = blocked.resetsAt, at > now else { return text(lang, "ui.blockedBy", blocked.label) }
+    return text(lang, "ui.blockedBy.at", blocked.label, formatCountdown(at - now), formatFull(lang, at, timeZone))
+}
+
+public struct DetailWindow: Equatable, Sendable {
+    public var window: WindowKind
+    public var label: String
+    public var percent: Double
+    public var tone: Tone
+    public var span: Span
+    public var reset: String
+    public var outlook: Outlook?
+    public var outlookText: String
+    public var pace: Double?
+    public var amount: String?
+}
+
+public struct DetailChip: Equatable, Sendable {
+    public var group: String?
+    public var label: String
+    public var title: String
+    public var active: Bool
+}
+
+public struct DetailTrouble: Equatable, Sendable {
+    public var reason: String
+    public var hint: String
+    public var detail: String
+}
+
+public struct Detail: Equatable, Sendable {
+    public var provider: String
+    public var name: String
+    public var blocked: String
+    public var chips: [DetailChip]
+    public var windows: [DetailWindow]
+    public var trouble: DetailTrouble?
+    public var signIn: Bool
+    public var copyCmd: Bool
+    public var settings: Bool
+    public var troubled: Bool
+}
+
+private func rawWindows(_ s: Snapshot) -> [(WindowKind, UsageWindow)] {
+    if s.provider == "antigravity", let slots = s.slots, let first = slots.first {
+        let slot = slots.first { $0.group == s.activeGroup } ?? first
+        return [(WindowKind.fiveHour, slot.fiveHour), (.sevenDay, slot.sevenDay)].compactMap { kind, w in w.map { (kind, $0) } }
+    }
+    let all: [(WindowKind, UsageWindow?)] = [
+        (.fiveHour, s.fiveHour), (.sevenDay, s.sevenDay), (.modelWeekly, s.modelWeekly), (.extraUsage, s.extraUsage), (.monthly, s.monthly),
+    ]
+    return all.compactMap { kind, w in w.map { (kind, $0) } }
+}
+
+private func baseLabel(_ kind: WindowKind) -> String {
+    switch kind {
+    case .fiveHour: return "5h"
+    case .sevenDay, .modelWeekly: return "7d"
+    case .extraUsage, .monthly: return "Mo"
+    }
+}
+
+private func scopedLabel(_ lang: Lang, _ kind: WindowKind, _ base: String, _ w: UsageWindow?) -> String {
+    let scope: String
+    switch kind {
+    case .modelWeekly: scope = w?.label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    case .extraUsage: scope = text(lang, "ui.extra")
+    default: scope = ""
+    }
+    return scope.isEmpty ? base : "\(base) \(scope)"
+}
+
+public func detailOf(
+    _ lang: Lang,
+    _ s: Snapshot,
+    _ display: DisplayMode,
+    _ format: ResetFormat,
+    _ now: Int64,
+    _ chosenGroup: String? = nil,
+    _ timeZone: TimeZone? = nil
+) -> Detail {
+    let raw = rawWindows(s)
+    let name = s.name ?? s.provider
+    let heads: [Headline]
+    if let details = s.details, !details.isEmpty {
+        heads = details
+    } else {
+        heads = raw.map { kind, w in
+            Headline(
+                name: name,
+                short: s.short ?? s.provider,
+                kind: kind,
+                label: baseLabel(kind),
+                percent: w.usedPercent,
+                resetsAt: w.resetsAt,
+                resetSeenAt: w.resetSeenAt
+            )
+        }
+    }
+    let windows = heads.map { h -> DetailWindow in
+        let w = raw.first { $0.0 == h.kind }?.1
+        let future = h.resetsAt.flatMap { $0 > now ? $0 : nil }
+        let shows = hasOutlook(h.kind)
+        return DetailWindow(
+            window: h.kind,
+            label: scopedLabel(lang, h.kind, h.label, w),
+            percent: shownPercent(h.percent, display),
+            tone: toneOf(h.level, h.resetSeenAt, now),
+            span: spanOf(h.kind),
+            reset: future.map { formatReset(lang, $0, now, format, timeZone) } ?? "—",
+            outlook: shows ? liveOutlook(h.outlook ?? .unknown, h.runsOutAt, now) : nil,
+            outlookText: shows ? outlookCell(lang, h.outlook ?? .unknown, h.runsOutAt, now) : "",
+            pace: shownPaceMark(h.paceExpectedPercent, display),
+            amount: w?.amount.map(formatAmount)
+        )
+    }
+    let slots = s.provider == "antigravity" ? (s.slots ?? []) : []
+    let chosen = slots.contains { $0.group == chosenGroup } ? chosenGroup : nil
+    let auto = text(lang, "ui.detail.auto")
+    let chips: [DetailChip] = slots.count > 1
+        ? [DetailChip(group: nil, label: auto, title: auto, active: chosen == nil)]
+            + slots.map { DetailChip(group: $0.group, label: $0.group, title: $0.group, active: chosen == $0.group) }
+        : []
+    let troubled = (s.trouble.map { !$0.isEmpty } ?? false) || s.isLocked || s.status != "ok"
+    let trouble = troubled
+        ? DetailTrouble(
+            reason: text(lang, reasonOf(s)),
+            hint: hintText(lang, hintOf(s)),
+            detail: s.trouble?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        )
+        : nil
+    let auth = s.troubleSeverity == .auth
+    return Detail(
+        provider: s.provider,
+        name: name,
+        blocked: blockedNote(lang, s.blockedBy, now, timeZone),
+        chips: chips,
+        windows: windows,
+        trouble: trouble,
+        signIn: auth,
+        copyCmd: auth,
+        settings: !auth && (s.troubleSeverity == .setup || s.status == "setup" || !s.installed),
+        troubled: troubled
     )
 }

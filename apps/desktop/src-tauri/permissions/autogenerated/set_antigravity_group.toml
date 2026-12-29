@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-antigravity-group"
+description = "Enables the set_antigravity_group command without any pre-configured scope."
+commands.allow = ["set_antigravity_group"]
+
+[[permission]]
+identifier = "deny-set-antigravity-group"
+description = "Denies the set_antigravity_group command without any pre-configured scope."
+commands.deny = ["set_antigravity_group"]

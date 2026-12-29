@@ -5,6 +5,7 @@ pub mod kiro;
 pub mod opencode;
 
 use crate::discover;
+use crate::headline::tool_name;
 use crate::locks;
 use crate::model::{ProviderId, SnapshotDTO, Trouble};
 use crate::redact;
@@ -12,6 +13,7 @@ use crate::runner::{self, Output, Request};
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::thread;
@@ -178,6 +180,74 @@ pub(crate) fn run_failure(what: &str, out: &Output) -> Trouble {
     }
 }
 
+pub fn login_args(provider: ProviderId) -> &'static [&'static str] {
+    match provider {
+        ProviderId::Claude | ProviderId::Opencode => &["auth", "login"],
+        ProviderId::Codex | ProviderId::Antigravity | ProviderId::Kiro => &["login"],
+    }
+}
+
+fn login_program(provider: ProviderId) -> &'static str {
+    match provider {
+        ProviderId::Claude => "claude",
+        ProviderId::Codex => "codex",
+        ProviderId::Antigravity => "agy",
+        ProviderId::Kiro => "kiro-cli",
+        ProviderId::Opencode => "opencode",
+    }
+}
+
+pub fn login_command(provider: ProviderId) -> String {
+    std::iter::once(login_program(provider))
+        .chain(login_args(provider).iter().copied())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn launch_login(
+    provider: ProviderId,
+    custom_paths: &BTreeMap<ProviderId, PathBuf>,
+) -> Result<(), String> {
+    let found = discover::find(provider, custom_paths.get(&provider).map(PathBuf::as_path));
+    start_login(provider, found.as_deref())
+}
+
+fn start_login(provider: ProviderId, program: Option<&Path>) -> Result<(), String> {
+    let program =
+        program.ok_or_else(|| format!("the {} CLI was not found", tool_name(provider)))?;
+    let mut cmd = Command::new(program);
+    cmd.args(login_args(provider))
+        .envs(discover::child_env())
+        .current_dir(std::env::temp_dir());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+        cmd.creation_flags(CREATE_NEW_CONSOLE);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        use std::process::Stdio;
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+    }
+    let mut child = cmd.spawn().map_err(|e| {
+        format!(
+            "the sign-in could not start: {}",
+            redact::summarize(&e.to_string())
+        )
+    })?;
+    let _ = thread::Builder::new()
+        .name(format!("login-{}", provider.as_str()))
+        .spawn(move || {
+            let _ = child.wait();
+        });
+    Ok(())
+}
+
 pub(crate) fn now_ms() -> i64 {
     jiff::Timestamp::now().as_millisecond()
 }
@@ -212,4 +282,49 @@ pub(crate) fn spend(value: &serde_json::Value) -> (f64, f64) {
         })
         .unwrap_or(0.0);
     (turns, tokens)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_tool_has_a_fixed_sign_in_command() {
+        let all: Vec<String> = ProviderId::ALL.into_iter().map(login_command).collect();
+        assert_eq!(
+            all,
+            [
+                "claude auth login",
+                "codex login",
+                "agy login",
+                "kiro-cli login",
+                "opencode auth login"
+            ]
+        );
+        assert_eq!(login_args(ProviderId::Claude), ["auth", "login"]);
+        assert_eq!(login_args(ProviderId::Kiro), ["login"]);
+    }
+
+    #[test]
+    fn a_missing_cli_is_reported_without_running_anything() {
+        let err = start_login(ProviderId::Kiro, None).unwrap_err();
+        assert_eq!(err, "the Kiro CLI was not found");
+        let missing = std::env::temp_dir()
+            .join("aiusage-no-such-dir")
+            .join("tool");
+        let err = start_login(ProviderId::Codex, Some(&missing)).unwrap_err();
+        assert!(err.starts_with("the sign-in could not start"), "{err}");
+        assert!(!err.contains("aiusage-no-such-dir"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_sign_in_starts_without_waiting_for_it() {
+        let started = std::time::Instant::now();
+        assert_eq!(
+            start_login(ProviderId::Codex, Some(Path::new("/usr/bin/true"))),
+            Ok(())
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
 }

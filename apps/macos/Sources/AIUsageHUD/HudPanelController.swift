@@ -233,8 +233,7 @@ final class HudPanelController {
     private func measure() -> (w: Double, h: Double) {
         let limit = room()
         let config = store.config
-        let rows = buildRows(Array(store.snapshots.values), store.providers, config.layout)
-        items = HudGeometry.items(rows)
+        items = PanelContent.make(store).items
         layout = HudGeometry.panel(items, native: store.native)
         if config.pill {
             let width = PillLayout.make(store, room: limit).width.rounded(.up)
@@ -316,7 +315,7 @@ final class HudPanelController {
         if inPanel >= 0 && inPanel < layout.height {
             let pad = HudGeometry.pad(native: store.native)
             guard x >= pad && x < HudGeometry.width - pad else { return nil }
-            for (i, frame) in layout.frames.enumerated() where items[i] != .head {
+            for (i, frame) in layout.frames.enumerated() where items[i] != .head && !items[i].isDetail {
                 if inPanel >= frame.top && inPanel < frame.top + frame.height { return .row(i) }
             }
             return nil
@@ -391,6 +390,7 @@ final class HudPanelController {
     }
 
     func hide() {
+        store.collapseDetail()
         panel.orderOut(nil)
         leaveTimer?.invalidate()
         leaveTimer = nil
