@@ -275,6 +275,7 @@ struct HudRootView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: store.config.pill ? .topTrailing : (store.bandSide == .above ? .bottom : .top))
+        .opacity(hudOpacity(store.config, contrast: store.theme.contrast, reduceTransparency: store.accessibility.reduceTransparency))
         .environment(\.colorScheme, store.theme.dark ? .dark : .light)
         .transaction { if store.accessibility.reduceMotion { $0.animation = nil } }
     }

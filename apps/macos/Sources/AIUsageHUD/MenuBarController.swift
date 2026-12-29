@@ -73,6 +73,8 @@ final class MenuBarController: NSObject {
         menu.addItem(entry("tray.settings", #selector(settings)))
         menu.addItem(entry("tray.pin", #selector(pin), checked: store.config.pinned))
         menu.addItem(entry("tray.protect", #selector(protect), checked: store.config.contentProtection))
+        menu.addItem(entry("tray.clickThrough", #selector(toggleClickThrough), checked: store.config.clickThrough))
+        menu.addItem(entry("tray.lockPosition", #selector(toggleLockPosition), checked: store.config.lockPosition))
         menu.addItem(.separator())
         menu.addItem(entry("tray.refresh", #selector(refresh)))
         menu.addItem(entry("tray.reset", #selector(reset)))
@@ -91,6 +93,8 @@ final class MenuBarController: NSObject {
     @objc private func settings() { openSettings() }
     @objc private func pin() { _ = store.patch(["pinned": !store.config.pinned]) }
     @objc private func protect() { _ = store.patch(["contentProtection": !store.config.contentProtection]) }
+    @objc private func toggleClickThrough() { _ = store.patch(["clickThrough": !store.config.clickThrough]) }
+    @objc private func toggleLockPosition() { _ = store.patch(["lockPosition": !store.config.lockPosition]) }
     @objc private func refresh() { store.refresh() }
     @objc private func reset() { hud.resetPosition() }
     @objc private func quit() { NSApp.terminate(nil) }

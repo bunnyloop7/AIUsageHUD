@@ -223,6 +223,8 @@ struct SettingsView: View {
                 section("settings.window") {
                     check("pinned", "settings.pinned", store.config.pinned)
                     check("contentProtection", "settings.protect", store.config.contentProtection, note: store.t("settings.protect.note.macos"))
+                    check("clickThrough", "settings.clickThrough", store.config.clickThrough, note: store.t("settings.clickThrough.note.macos"))
+                    check("lockPosition", "settings.lockPosition", store.config.lockPosition, note: store.t("settings.lockPosition.note"))
                     shortcutField
                     VStack(alignment: .leading, spacing: 4) {
                         Toggle(store.t("settings.autostart"), isOn: Binding(

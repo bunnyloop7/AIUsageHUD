@@ -185,6 +185,21 @@ fn room(f: &Frame, unit: f64) -> f64 {
         .max(MIN_SIDE)
 }
 
+fn hovers(c: &HudConfig) -> bool {
+    !c.pill && !c.click_through
+}
+
+fn movable(c: &HudConfig) -> bool {
+    !c.click_through && !c.lock_position
+}
+
+fn ghosted(f: &mut Frame) -> Option<Frame> {
+    if f.grab.is_some() {
+        return None;
+    }
+    Some(collapse(f))
+}
+
 fn apply(hud: &WebviewWindow, f: Frame) {
     let Some(next) = window_of(&f, platform::unit(hud)) else {
         return;
@@ -224,7 +239,10 @@ pub fn place(app: &AppHandle) {
 
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let material = app.state::<Shell>().material;
-    let protect = hub(app).is_some_and(|h| h.config().content_protection);
+    let (protect, ghost) = hub(app).map_or((false, false), |h| {
+        let c = h.config();
+        (c.content_protection, c.click_through)
+    });
     let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::default())
         .title("AIUsageHUD")
         .inner_size(WIDTH, START_HEIGHT)
@@ -244,6 +262,9 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let hud = builder.build()?;
     if protect {
         let _ = hud.set_content_protected(true);
+    }
+    if ghost {
+        platform::set_click_through(&hud, true);
     }
     let handle = app.clone();
     platform::prepare(&hud, material, Arc::new(move |s| signal(&handle, s)));
@@ -366,6 +387,16 @@ fn applied(app: &AppHandle, c: &Change) {
         if before.content_protection != after.content_protection {
             let _ = hud.set_content_protected(after.content_protection);
         }
+        if before.click_through != after.click_through {
+            platform::set_click_through(&hud, after.click_through);
+            if after.click_through
+                && let Some(frame) = app
+                    .try_state::<Shell>()
+                    .and_then(|shell| ghosted(&mut shell.frame()))
+            {
+                apply(&hud, frame);
+            }
+        }
     }
     if before.shortcut != after.shortcut {
         register_shortcut(app, after.shortcut.as_deref());
@@ -448,6 +479,8 @@ pub fn menu_action(app: &AppHandle, id: &str) {
         "settings" => settings::open(app),
         "pin" => tray_check(app, "pinned", Tray::pinned),
         "protect" => tray_check(app, "contentProtection", Tray::protected),
+        "clickThrough" => tray_check(app, "clickThrough", Tray::click_through),
+        "lockPosition" => tray_check(app, "lockPosition", Tray::lock_position),
         "refresh" => {
             if let Some(hub) = hub(app) {
                 hub.refresh();
@@ -573,6 +606,14 @@ pub fn hover_hud(
     hub: State<'_, Arc<Hub>>,
     inside: bool,
 ) -> Option<Side> {
+    let config = hub.config();
+    if config.click_through {
+        let mut f = shell.frame();
+        if f.grab.is_none() {
+            f.side = None;
+        }
+        return None;
+    }
     let frame = *shell.frame();
     if frame.grab.is_some() {
         return frame.side;
@@ -583,7 +624,7 @@ pub fn hover_hud(
             .zip(platform::window_rect(&window))
             .is_some_and(|((x, y), r)| r.contains(x, y));
         frame.side.filter(|_| still)
-    } else if hub.config().pill || !platform::is_visible(&window) {
+    } else if !hovers(&config) || !platform::is_visible(&window) {
         None
     } else if frame.side.is_some() {
         frame.side
@@ -598,8 +639,8 @@ pub fn hover_hud(
 }
 
 #[tauri::command]
-pub fn drag_start(shell: State<'_, Shell>, x: f64, y: f64) {
-    if x.is_finite() && y.is_finite() {
+pub fn drag_start(shell: State<'_, Shell>, hub: State<'_, Arc<Hub>>, x: f64, y: f64) {
+    if x.is_finite() && y.is_finite() && movable(&hub.config()) {
         shell.frame().grab = Some((x, y));
     }
 }
@@ -786,5 +827,36 @@ mod tests {
         assert_eq!(f.side, None);
         assert_eq!(window_of(&hidden, 1.0).map(|r| r.h), Some(116));
         assert_eq!(hover_side_of(&hidden, 1.0), Some(Side::Above));
+    }
+
+    #[test]
+    fn ghost_mode_drops_the_band_and_blocks_dragging() {
+        let base = HudConfig::default();
+        assert!(hovers(&base) && movable(&base));
+        let ghost = HudConfig {
+            click_through: true,
+            ..HudConfig::default()
+        };
+        assert!(!hovers(&ghost) && !movable(&ghost));
+        let locked = HudConfig {
+            lock_position: true,
+            ..HudConfig::default()
+        };
+        assert!(hovers(&locked) && !movable(&locked));
+        let pill = HudConfig {
+            pill: true,
+            ..HudConfig::default()
+        };
+        assert!(!hovers(&pill) && movable(&pill));
+
+        let (mut f, _) = bottom_frame();
+        f.side = Some(Side::Above);
+        let shrunk = ghosted(&mut f).unwrap();
+        assert_eq!(f.side, None);
+        assert_eq!(window_of(&shrunk, 1.0).map(|r| r.h), Some(116));
+        f.side = Some(Side::Above);
+        f.grab = Some((4.0, 4.0));
+        assert!(ghosted(&mut f).is_none());
+        assert_eq!(f.side, Some(Side::Above));
     }
 }

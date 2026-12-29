@@ -693,6 +693,18 @@ body {
   cursor: grabbing;
 }
 
+#app.ghost .panel,
+#app.ghost .pill {
+  opacity: 0.78;
+}
+
+:root.contrast #app.ghost .panel,
+:root.contrast #app.ghost .pill,
+:root.reduce-transparency #app.ghost .panel,
+:root.reduce-transparency #app.ghost .pill {
+  opacity: 1;
+}
+
 :root.contrast .row.stale,
 :root.contrast .pill-item.stale {
   filter: none;
@@ -790,5 +802,10 @@ body {
   .row.stale,
   .pill-item.stale {
     filter: none;
+  }
+
+  #app.ghost .panel,
+  #app.ghost .pill {
+    opacity: 1;
   }
 }

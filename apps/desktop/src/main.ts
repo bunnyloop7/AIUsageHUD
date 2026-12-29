@@ -4,6 +4,7 @@ import { applyAccessibility, applyTheme, type Accessibility } from "./theme.ts";
 import {
   blockedNote,
   buildRows,
+  canDrag,
   detailOf,
   fitPill,
   formatAge,
@@ -110,6 +111,10 @@ function t(key: Key, ...values: string[]): string {
 
 function pill(): boolean {
   return hud?.config.pill ?? false;
+}
+
+function ghost(): boolean {
+  return hud?.config.clickThrough ?? false;
 }
 
 const iconCache = new Map<string, HTMLTemplateElement>();
@@ -543,14 +548,16 @@ function applyConfig(next: Config, nextLang: Lang): void {
   labelButtons(hud.platform);
   pinBtn.setAttribute("aria-pressed", String(next.pinned));
   pinBtn.classList.toggle("on", next.pinned);
-  if (next.pill !== wasPill && next.pill) {
+  root.classList.toggle("ghost", next.clickThrough);
+  if ((next.pill !== wasPill && next.pill) || next.clickThrough) {
     band = null;
     root.classList.remove("expanded");
   }
+  if (next.clickThrough && expanded !== null) collapse();
   render();
   if (wasPill && !next.pill) {
     void resized.then(() => {
-      if (wantsHover(inside, band, dragging, pill())) void hover(true);
+      if (wantsHover(inside, band, dragging, pill(), ghost())) void hover(true);
     });
   }
 }
@@ -563,6 +570,10 @@ let suppressClick = false;
 function onPointerDown(e: PointerEvent): void {
   if (e.button !== 0) return;
   if ((e.target as Element | null)?.closest(".detail button")) return;
+  if (!canDrag(hud?.config)) {
+    press = null;
+    return;
+  }
   press = { x: e.screenX, y: e.screenY, clientX: e.clientX, clientY: e.clientY, id: e.pointerId };
   dragging = false;
   suppressClick = false;
@@ -605,7 +616,7 @@ function onPointerUp(e: PointerEvent): void {
 function onHoverEnter(): void {
   inside = true;
   window.clearTimeout(leaveTimer);
-  if (wantsHover(inside, band, dragging, pill())) void hover(true);
+  if (wantsHover(inside, band, dragging, pill(), ghost())) void hover(true);
 }
 
 function onHoverLeave(): void {

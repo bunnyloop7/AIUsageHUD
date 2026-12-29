@@ -447,8 +447,18 @@ public func untilNextMinute(_ now: Int64) -> Int64 {
     minuteMs - (now % minuteMs)
 }
 
-public func wantsHover(_ inside: Bool, _ band: Side?, _ dragging: Bool, _ pill: Bool) -> Bool {
-    inside && band == nil && !dragging && !pill
+public func wantsHover(_ inside: Bool, _ band: Side?, _ dragging: Bool, _ pill: Bool, ghost: Bool = false) -> Bool {
+    inside && band == nil && !dragging && !pill && !ghost
+}
+
+public func canDrag(_ config: Config) -> Bool {
+    !config.clickThrough && !config.lockPosition
+}
+
+public let ghostOpacity = 0.78
+
+public func hudOpacity(_ config: Config, contrast: Bool, reduceTransparency: Bool) -> Double {
+    config.clickThrough && !contrast && !reduceTransparency ? ghostOpacity : 1
 }
 
 public func themeOf(_ appearance: Appearance, _ highContrast: Bool, _ systemDark: Bool, _ systemContrast: Bool) -> Theme {

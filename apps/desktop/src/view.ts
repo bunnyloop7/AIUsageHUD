@@ -92,6 +92,8 @@ export interface Config {
   appearance: Appearance;
   highContrast: boolean;
   contentProtection: boolean;
+  clickThrough: boolean;
+  lockPosition: boolean;
   warnAt: number;
   critAt: number;
   language: "auto" | Lang;
@@ -450,8 +452,12 @@ export function untilNextMinute(now: number): number {
   return MINUTE - (now % MINUTE);
 }
 
-export function wantsHover(inside: boolean, band: Side | null, dragging: boolean, pill: boolean): boolean {
-  return inside && band === null && !dragging && !pill;
+export function wantsHover(inside: boolean, band: Side | null, dragging: boolean, pill: boolean, ghost = false): boolean {
+  return inside && band === null && !dragging && !pill && !ghost;
+}
+
+export function canDrag(config: Pick<Config, "clickThrough" | "lockPosition"> | null | undefined): boolean {
+  return !config?.clickThrough && !config?.lockPosition;
 }
 
 export function formatPercent(percent: number): string {

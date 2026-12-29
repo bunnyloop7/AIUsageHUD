@@ -257,7 +257,14 @@ final class HudPanelController {
         if effect.layer?.cornerRadius != radius { effect.layer?.cornerRadius = radius }
         let appearance = NSAppearance(named: store.theme.dark ? .darkAqua : .aqua)
         if effect.appearance?.name != appearance?.name { effect.appearance = appearance }
-        if config.pill || !panel.isVisible, side != nil, grab == nil { side = nil }
+        if panel.ignoresMouseEvents != config.clickThrough { panel.ignoresMouseEvents = config.clickThrough }
+        if config.clickThrough {
+            store.collapseDetail()
+            if store.hover != nil { store.hover = nil }
+            leaveTimer?.invalidate()
+            leaveTimer = nil
+        }
+        if config.pill || config.clickThrough || !panel.isVisible, side != nil, grab == nil { side = nil }
         size = measure()
         if topOffset != config.topOffset {
             let first = topOffset == nil
@@ -276,7 +283,7 @@ final class HudPanelController {
     }
 
     private func hoverChanged(_ inside: Bool) {
-        guard grab == nil else { return }
+        guard grab == nil, !store.config.clickThrough else { return }
         leaveTimer?.invalidate()
         leaveTimer = nil
         if inside {
@@ -303,7 +310,7 @@ final class HudPanelController {
     }
 
     private func mouseMoved(_ point: NSPoint) {
-        guard grab == nil else { return }
+        guard grab == nil, !store.config.clickThrough else { return }
         let next = target(x: Double(point.x), y: host.isFlipped ? Double(point.y) : Double(host.bounds.height - point.y))
         if store.hover != next { store.hover = next }
     }
@@ -332,6 +339,11 @@ final class HudPanelController {
     }
 
     private func dragChanged() {
+        let config = store.config
+        if grab == nil, !canDrag(config) {
+            if config.pill, !config.clickThrough, !store.pressed { store.pressed = true }
+            return
+        }
         let mouse = NSEvent.mouseLocation
         guard let start = pressAt, let grab else {
             pressAt = mouse

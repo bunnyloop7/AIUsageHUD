@@ -33,6 +33,7 @@ import {
   themeOf,
   toneOf,
   toneWord,
+  canDrag,
   untilNextMinute,
   wantsHover,
   type Headline,
@@ -371,6 +372,37 @@ test("the toolbar opens when the pointer is already over the restored panel", ()
   assert.equal(wantsHover(true, "below", false, false), false);
   assert.equal(wantsHover(true, null, true, false), false);
   assert.equal(wantsHover(true, null, false, true), false);
+  assert.equal(wantsHover(true, null, false, false, false), true);
+  assert.equal(wantsHover(true, null, false, false, true), false);
+});
+
+test("ghost mode and the position lock stop dragging but only ghost mode stops the toolbar", () => {
+  assert.equal(canDrag({ clickThrough: false, lockPosition: false }), true);
+  assert.equal(canDrag({ clickThrough: true, lockPosition: false }), false);
+  assert.equal(canDrag({ clickThrough: false, lockPosition: true }), false);
+  assert.equal(canDrag({ clickThrough: true, lockPosition: true }), false);
+  assert.equal(canDrag(null), true);
+  assert.equal(canDrag(undefined), true);
+  const locked = { clickThrough: false, lockPosition: true };
+  assert.equal(wantsHover(true, null, false, false, locked.clickThrough), true);
+});
+
+test("ghost mode and position lock are labelled in both languages", () => {
+  const keys = [
+    "tray.clickThrough",
+    "tray.lockPosition",
+    "settings.clickThrough",
+    "settings.clickThrough.note.windows",
+    "settings.clickThrough.note.macos",
+    "settings.lockPosition",
+    "settings.lockPosition.note",
+  ];
+  const table = strings as Record<string, Record<string, string>>;
+  assert.deepEqual(Object.keys(table.ko).sort(), Object.keys(table.en).sort());
+  for (const lang of ["ko", "en"]) {
+    for (const key of keys) assert.ok(table[lang][key]?.trim(), `${lang}:${key}`);
+  }
+  assert.notEqual(table.ko["tray.clickThrough"], table.en["tray.clickThrough"]);
 });
 
 type Rgba = [number, number, number, number];

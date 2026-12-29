@@ -294,6 +294,8 @@ public struct Config: Codable, Equatable, Sendable {
     public var appearance: Appearance
     public var highContrast: Bool
     public var contentProtection: Bool
+    public var clickThrough: Bool
+    public var lockPosition: Bool
     public var warnAt: Double
     public var critAt: Double
     public var language: Language
@@ -310,7 +312,7 @@ public struct Config: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case providers, layout, compactWindows, display, resetFormat, appearance, highContrast, contentProtection
         case warnAt, critAt, language, topOffset, cliPaths, pinned, pill, shortcut, positions, lastMonitor
-        case claudeStatusLine, antigravityGroup
+        case claudeStatusLine, antigravityGroup, clickThrough, lockPosition
     }
 
     public init(
@@ -322,6 +324,8 @@ public struct Config: Codable, Equatable, Sendable {
         appearance: Appearance = .auto,
         highContrast: Bool = false,
         contentProtection: Bool = false,
+        clickThrough: Bool = false,
+        lockPosition: Bool = false,
         warnAt: Double = 70,
         critAt: Double = 90,
         language: Language = .auto,
@@ -343,6 +347,8 @@ public struct Config: Codable, Equatable, Sendable {
         self.appearance = appearance
         self.highContrast = highContrast
         self.contentProtection = contentProtection
+        self.clickThrough = clickThrough
+        self.lockPosition = lockPosition
         self.warnAt = warnAt
         self.critAt = critAt
         self.language = language
@@ -367,6 +373,8 @@ public struct Config: Codable, Equatable, Sendable {
         appearance = try c.decode(Appearance.self, forKey: .appearance)
         highContrast = try c.decode(Bool.self, forKey: .highContrast)
         contentProtection = try c.decode(Bool.self, forKey: .contentProtection)
+        clickThrough = try c.decodeIfPresent(Bool.self, forKey: .clickThrough) ?? false
+        lockPosition = try c.decodeIfPresent(Bool.self, forKey: .lockPosition) ?? false
         warnAt = try c.decode(Double.self, forKey: .warnAt)
         critAt = try c.decode(Double.self, forKey: .critAt)
         language = try c.decode(Language.self, forKey: .language)

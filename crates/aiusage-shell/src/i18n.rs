@@ -79,6 +79,8 @@ mod tests {
             "tray.toggle",
             "tray.pin",
             "tray.protect",
+            "tray.clickThrough",
+            "tray.lockPosition",
             "tray.refresh",
             "tray.reset",
             "tray.quit",

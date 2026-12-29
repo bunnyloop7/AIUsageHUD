@@ -25,7 +25,7 @@ pub const DEFAULT_SHORTCUT: &str = if cfg!(target_os = "macos") {
 const MAX_TOP_OFFSET: f64 = 1000.0;
 const MAX_SHORTCUT: usize = 64;
 const MAX_GROUP: usize = 128;
-const KNOWN: [&str; 22] = [
+const KNOWN: [&str; 24] = [
     "version",
     "providers",
     "layout",
@@ -36,6 +36,8 @@ const KNOWN: [&str; 22] = [
     "appearance",
     "highContrast",
     "contentProtection",
+    "clickThrough",
+    "lockPosition",
     "warnAt",
     "critAt",
     "language",
@@ -145,6 +147,8 @@ pub struct HudConfig {
     pub appearance: Appearance,
     pub high_contrast: bool,
     pub content_protection: bool,
+    pub click_through: bool,
+    pub lock_position: bool,
     pub warn_at: f64,
     pub crit_at: f64,
     pub language: Language,
@@ -183,6 +187,8 @@ impl Default for HudConfig {
             appearance: Appearance::default(),
             high_contrast: false,
             content_protection: false,
+            click_through: false,
+            lock_position: false,
             warn_at: th.warn_at,
             crit_at: th.crit_at,
             language: Language::default(),
@@ -283,6 +289,8 @@ impl HudConfig {
             high_contrast: field(obj, "highContrast", any).unwrap_or(d.high_contrast),
             content_protection: field(obj, "contentProtection", any)
                 .unwrap_or(d.content_protection),
+            click_through: field(obj, "clickThrough", any).unwrap_or(d.click_through),
+            lock_position: field(obj, "lockPosition", any).unwrap_or(d.lock_position),
             warn_at,
             crit_at,
             language: field(obj, "language", any).unwrap_or(d.language),
@@ -342,6 +350,8 @@ impl HudConfig {
                 "language" => parse(value).map(|v| next.language = v),
                 "highContrast" => parse(value).map(|v| next.high_contrast = v),
                 "contentProtection" => parse(value).map(|v| next.content_protection = v),
+                "clickThrough" => parse(value).map(|v| next.click_through = v),
+                "lockPosition" => parse(value).map(|v| next.lock_position = v),
                 "pinned" => parse(value).map(|v| next.pinned = v),
                 "claudeStatusLine" => parse(value).map(|v| next.claude_status_line = v),
                 "warnAt" => ranged(value, |v| v > 0.0 && v < 100.0).map(|v| next.warn_at = v),
@@ -657,6 +667,7 @@ mod tests {
         let d = HudConfig::default();
         assert_eq!((d.warn_at, d.crit_at), (75.0, 90.0));
         assert!(d.pinned && !d.pill && !d.content_protection && !d.claude_status_line);
+        assert!(!d.click_through && !d.lock_position);
         assert_eq!(d.shortcut.as_deref(), Some(DEFAULT_SHORTCUT));
         assert_eq!(
             d.top_offset,
@@ -674,6 +685,10 @@ mod tests {
         assert!(v.get("compactWindow").is_none());
         assert_eq!(v["resetFormat"], "countdown");
         assert_eq!(v["claudeStatusLine"], false);
+        assert_eq!(
+            (&v["clickThrough"], &v["lockPosition"]),
+            (&json!(false), &json!(false))
+        );
         assert_eq!(
             v["providers"][0],
             json!({"id": "claude", "enabled": false, "autoOff": true})
@@ -822,9 +837,16 @@ mod tests {
                 "topOffset": 40,
                 "shortcut": " Ctrl+Shift+K ",
                 "pinned": false,
-                "claudeStatusLine": true
+                "claudeStatusLine": true,
+                "clickThrough": true,
+                "lockPosition": true
             })))
             .unwrap();
+        assert!(next.click_through && next.lock_position);
+        assert!(!base.click_through && !base.lock_position);
+        let back = HudConfig::from_value(&serde_json::from_str(&next.to_json()).unwrap());
+        assert_eq!(back, next);
+        assert!(back.extra.is_empty());
         assert!(next.claude_status_line && !base.claude_status_line);
         assert_eq!(next.layout, Layout::Dual2Line);
         assert_eq!(
@@ -862,6 +884,8 @@ mod tests {
                 "topOffset": "x",
                 "highContrast": 1,
                 "claudeStatusLine": "yes",
+                "clickThrough": "on",
+                "lockPosition": 1,
                 "positions": {},
                 "lastMonitor": "m2",
                 "pill": false,
@@ -875,6 +899,7 @@ mod tests {
             Rejected::from([
                 ("brandNew".into(), Invalid::Unknown),
                 ("claudeStatusLine".into(), Invalid::Type),
+                ("clickThrough".into(), Invalid::Type),
                 ("compactWindow".into(), Invalid::Unknown),
                 ("compactWindows.kiro".into(), Invalid::Type),
                 ("compactWindows.nope".into(), Invalid::Unknown),
@@ -882,6 +907,7 @@ mod tests {
                 ("highContrast".into(), Invalid::Type),
                 ("lastMonitor".into(), Invalid::ReadOnly),
                 ("layout".into(), Invalid::Type),
+                ("lockPosition".into(), Invalid::Type),
                 ("pill".into(), Invalid::ReadOnly),
                 ("positions".into(), Invalid::ReadOnly),
                 ("providers".into(), Invalid::Type),
@@ -1099,6 +1125,11 @@ mod tests {
         assert!(on.claude_status_line && on.extra.is_empty());
         let odd = HudConfig::from_value(&json!({"claudeStatusLine": "on"}));
         assert!(!odd.claude_status_line && odd.extra.is_empty());
+        assert!(!c.click_through && !c.lock_position);
+        let ghost = HudConfig::from_value(&json!({"clickThrough": true, "lockPosition": true}));
+        assert!(ghost.click_through && ghost.lock_position && ghost.extra.is_empty());
+        let junk = HudConfig::from_value(&json!({"clickThrough": "yes", "lockPosition": 0}));
+        assert!(!junk.click_through && !junk.lock_position && junk.extra.is_empty());
         remove(&store);
     }
 

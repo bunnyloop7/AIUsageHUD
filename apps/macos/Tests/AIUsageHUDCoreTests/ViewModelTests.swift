@@ -263,6 +263,38 @@ private let m: Int64 = 60_000
     #expect(!wantsHover(true, .below, false, false))
     #expect(!wantsHover(true, nil, true, false))
     #expect(!wantsHover(true, nil, false, true))
+    #expect(wantsHover(true, nil, false, false, ghost: false))
+    #expect(!wantsHover(true, nil, false, false, ghost: true))
+}
+
+@Test func ghostModeAndPositionLock() throws {
+    _ = stringsLoaded
+    #expect(canDrag(Config()))
+    #expect(!canDrag(Config(clickThrough: true)))
+    #expect(!canDrag(Config(lockPosition: true)))
+    #expect(!canDrag(Config(clickThrough: true, lockPosition: true)))
+    #expect(hudOpacity(Config(), contrast: false, reduceTransparency: false) == 1)
+    #expect(hudOpacity(Config(clickThrough: true), contrast: false, reduceTransparency: false) == ghostOpacity)
+    #expect(hudOpacity(Config(clickThrough: true), contrast: true, reduceTransparency: false) == 1)
+    #expect(hudOpacity(Config(clickThrough: true), contrast: false, reduceTransparency: true) == 1)
+    #expect(hudOpacity(Config(lockPosition: true), contrast: false, reduceTransparency: false) == 1)
+    let base = """
+    {"providers":[],"layout":"compact1Line","compactWindows":{},"display":"used","resetFormat":"countdown","appearance":"auto",
+     "highContrast":false,"contentProtection":false,"warnAt":75.0,"critAt":90.0,"language":"auto","topOffset":0.0,"cliPaths":{},
+     "pinned":true,"pill":false,"shortcut":null,"positions":{},"lastMonitor":null
+    """
+    let old = try JSONDecoder().decode(Config.self, from: Data((base + "}").utf8))
+    #expect(!old.clickThrough && !old.lockPosition)
+    let on = try JSONDecoder().decode(Config.self, from: Data((base + #","clickThrough":true,"lockPosition":true}"#).utf8))
+    #expect(on.clickThrough && on.lockPosition)
+    let back = try JSONDecoder().decode(Config.self, from: JSONEncoder().encode(on))
+    #expect(back == on)
+    #expect(!Config().clickThrough && !Config().lockPosition)
+    for lang in Lang.allCases {
+        for key in ["tray.clickThrough", "tray.lockPosition", "settings.clickThrough", "settings.clickThrough.note.macos", "settings.lockPosition", "settings.lockPosition.note"] {
+            #expect(text(lang, key) != key)
+        }
+    }
 }
 
 @Test func rowCellsAndTooltips() {

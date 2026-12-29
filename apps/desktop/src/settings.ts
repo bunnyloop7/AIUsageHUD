@@ -257,6 +257,12 @@ function build(): void {
       "settings.window",
       check("pinned", "settings.pinned"),
       check("contentProtection", "settings.protect", protectNote(s)),
+      check(
+        "clickThrough",
+        "settings.clickThrough",
+        t(s.platform === "macos" ? "settings.clickThrough.note.macos" : "settings.clickThrough.note.windows"),
+      ),
+      check("lockPosition", "settings.lockPosition", t("settings.lockPosition.note")),
       el(
         "div",
         { class: "field" },
@@ -379,6 +385,8 @@ function update(): void {
   setValue("topOffset", c.topOffset);
   setValue("pinned", c.pinned);
   setValue("contentProtection", c.contentProtection);
+  setValue("clickThrough", c.clickThrough);
+  setValue("lockPosition", c.lockPosition);
   setValue("claudeStatusLine", c.claudeStatusLine);
   const protect = find<HTMLInputElement>("f-contentProtection");
   if (protect) protect.disabled = !s.protectionSupported;

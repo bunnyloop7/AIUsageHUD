@@ -15,6 +15,8 @@ pub struct Tray {
     icon: TrayIcon<Wry>,
     pin: CheckMenuItem<Wry>,
     protect: CheckMenuItem<Wry>,
+    ghost: CheckMenuItem<Wry>,
+    lock: CheckMenuItem<Wry>,
     items: Vec<(MenuItem<Wry>, &'static str)>,
     lang: Mutex<Lang>,
     shown: Mutex<(Option<(u32, Level)>, String)>,
@@ -76,6 +78,22 @@ pub fn build(app: &AppHandle, lang: Lang, config: &HudConfig) -> tauri::Result<T
         config.content_protection,
         None::<&str>,
     )?;
+    let ghost = CheckMenuItem::with_id(
+        app,
+        "clickThrough",
+        t("tray.clickThrough"),
+        true,
+        config.click_through,
+        None::<&str>,
+    )?;
+    let lock = CheckMenuItem::with_id(
+        app,
+        "lockPosition",
+        t("tray.lockPosition"),
+        true,
+        config.lock_position,
+        None::<&str>,
+    )?;
     let [toggle, settings, refresh, reset, quit] = [0, 1, 2, 3, 4].map(|i| &items[i].0);
     let menu = Menu::with_items(
         app,
@@ -84,6 +102,8 @@ pub fn build(app: &AppHandle, lang: Lang, config: &HudConfig) -> tauri::Result<T
             settings,
             &pin,
             &protect,
+            &ghost,
+            &lock,
             &PredefinedMenuItem::separator(app)?,
             refresh,
             reset,
@@ -114,6 +134,8 @@ pub fn build(app: &AppHandle, lang: Lang, config: &HudConfig) -> tauri::Result<T
         icon,
         pin,
         protect,
+        ghost,
+        lock,
         items,
         lang: Mutex::new(lang),
         shown: Mutex::new((None, tip)),
@@ -145,6 +167,8 @@ impl Tray {
     pub fn sync(&self, lang: Lang, config: &HudConfig) {
         let _ = self.pin.set_checked(config.pinned);
         let _ = self.protect.set_checked(config.content_protection);
+        let _ = self.ghost.set_checked(config.click_through);
+        let _ = self.lock.set_checked(config.lock_position);
         let mut current = self.lang.lock().unwrap_or_else(PoisonError::into_inner);
         if *current != lang {
             *current = lang;
@@ -153,11 +177,21 @@ impl Tray {
             }
             let _ = self.pin.set_text(i18n::text(lang, "tray.pin"));
             let _ = self.protect.set_text(i18n::text(lang, "tray.protect"));
+            let _ = self.ghost.set_text(i18n::text(lang, "tray.clickThrough"));
+            let _ = self.lock.set_text(i18n::text(lang, "tray.lockPosition"));
         }
     }
 
     pub fn protected(&self) -> bool {
         self.protect.is_checked().unwrap_or(false)
+    }
+
+    pub fn click_through(&self) -> bool {
+        self.ghost.is_checked().unwrap_or(false)
+    }
+
+    pub fn lock_position(&self) -> bool {
+        self.lock.is_checked().unwrap_or(false)
     }
 }
 

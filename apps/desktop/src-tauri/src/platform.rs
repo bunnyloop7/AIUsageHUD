@@ -70,6 +70,10 @@ pub fn window_rect(window: &WebviewWindow) -> Option<Rect> {
     })
 }
 
+pub fn set_click_through(window: &WebviewWindow, on: bool) {
+    let _ = window.set_ignore_cursor_events(on);
+}
+
 #[cfg(any(windows, test))]
 pub fn tool_style(ex: u32) -> u32 {
     const APPWINDOW: u32 = 0x0004_0000;
@@ -868,5 +872,17 @@ mod tests {
         assert_eq!(tool_style(0x0004_0000), 0x0800_0080);
         assert_eq!(tool_style(0x0800_0080), 0x0800_0080);
         assert_eq!(tool_style(0x0004_0108), 0x0800_0188);
+    }
+
+    #[test]
+    fn hud_style_keeps_click_through_bits() {
+        const TRANSPARENT: u32 = 0x0000_0020;
+        const LAYERED: u32 = 0x0008_0000;
+        let ghost = tool_style(TRANSPARENT | LAYERED | 0x0004_0000);
+        assert_eq!(ghost & TRANSPARENT, TRANSPARENT);
+        assert_eq!(ghost & LAYERED, LAYERED);
+        assert_eq!(ghost, 0x0808_00a0);
+        assert_eq!(tool_style(ghost), ghost);
+        assert_eq!(tool_style(LAYERED) & TRANSPARENT, 0);
     }
 }
