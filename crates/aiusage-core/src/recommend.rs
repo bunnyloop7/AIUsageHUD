@@ -76,21 +76,37 @@ fn healthy(snap: &SnapshotDTO) -> bool {
     snap.status == Status::Ok && !snap.stale && snap.has_usage()
 }
 
+fn slot_peak(slot: &crate::model::Slot, now: i64) -> f64 {
+    [slot.five_hour.as_ref(), slot.seven_day.as_ref()]
+        .into_iter()
+        .flatten()
+        .map(|w| live(w, now).used)
+        .fold(f64::NEG_INFINITY, f64::max)
+}
+
 fn score(snap: &SnapshotDTO, warn_at: f64, now: i64) -> f64 {
     if snap.provider == ProviderId::Antigravity && !snap.slots.is_empty() {
-        return snap
-            .slots
-            .iter()
-            .map(|s| {
-                group_score(
-                    s.five_hour.as_ref(),
-                    s.seven_day.as_ref(),
-                    None,
-                    warn_at,
-                    now,
-                )
-            })
-            .fold(0.0, f64::max);
+        let slot = snap
+            .active_group
+            .as_deref()
+            .and_then(|g| snap.slots.iter().find(|s| s.group == g))
+            .or_else(|| {
+                snap.slots
+                    .iter()
+                    .fold(None, |best: Option<&crate::model::Slot>, next| match best {
+                        Some(b) if slot_peak(next, now) <= slot_peak(b, now) => best,
+                        _ => Some(next),
+                    })
+            });
+        return slot.map_or(0.0, |s| {
+            group_score(
+                s.five_hour.as_ref(),
+                s.seven_day.as_ref(),
+                None,
+                warn_at,
+                now,
+            )
+        });
     }
     group_score(
         snap.five_hour.as_ref(),
@@ -253,7 +269,7 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_uses_its_best_open_group() {
+    fn antigravity_scores_its_displayed_group() {
         let mut ag = SnapshotDTO::ok(ProviderId::Antigravity, NOW);
         ag.slots = vec![
             Slot {
@@ -267,9 +283,17 @@ mod tests {
                 seven_day: Some(UsageWindow::new(20.0, Some(NOW + WEEK))),
             },
         ];
+        assert_eq!(score(&ag, 75.0, NOW), 0.0);
+        assert_eq!(
+            pick(&[snap(ProviderId::Codex, Some(10.0), Some(60.0)), ag.clone()]),
+            Some(ProviderId::Codex)
+        );
+        ag.active_group = Some("Claude and GPT models".into());
         assert!((score(&ag, 75.0, NOW) - 0.8).abs() < 1e-9);
-        let list = [snap(ProviderId::Codex, Some(10.0), Some(60.0)), ag.clone()];
-        assert_eq!(pick(&list), Some(ProviderId::Antigravity));
+        assert_eq!(
+            pick(&[snap(ProviderId::Codex, Some(10.0), Some(60.0)), ag.clone()]),
+            Some(ProviderId::Antigravity)
+        );
         ag.slots[1].seven_day = Some(UsageWindow::new(90.0, Some(NOW + WEEK)));
         assert_eq!(score(&ag, 75.0, NOW), 0.0);
     }
