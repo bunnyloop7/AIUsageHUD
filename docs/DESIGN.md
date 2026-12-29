@@ -1,7 +1,7 @@
 # AIUsageHUD 설계 문서
 
 - 작성일: 2026-12-28 (KST)
-- 상태: M1 구현 완료. Windows 실화면·설치 검증 통과, macOS 네이티브 `NSPanel` 셸 전환 및 실기 검증 통과(§6 실측 결과; 실제 절전·잠금 복귀, 메뉴바 직접 클릭, 10분·1시간 장시간 대기는 미실행). 공개 릴리스 없음
+- 상태: M1 완료 + M2 핵심 진행 중(페이스 마크·다음 추천 도구·상위 한도 차단·인라인 상세 확장·클릭 통과 고스트 모드/위치 잠금·Claude `statusLine` 0-프로세스 캐시 구현 완료, 아래 누적 계획 레지스트리 참고). Windows 실화면·설치 검증 통과, macOS 네이티브 `NSPanel` 셸 전환 및 실기 검증 통과(§6 실측 결과; 실제 절전·잠금 복귀, 메뉴바 직접 클릭, 10분·1시간 장시간 대기는 미실행). 공개 릴리스 없음
 - 대상 플랫폼: **Windows 10/11 (x64 / arm64)** 및 **macOS 14+ (Apple Silicon 우선)** 공용
 - 본 문서는 제품·아키텍처·검증 기준의 단일 설계 문서(SSOT)이며, M0 실측 및 구현 중 변경되는 결정은 이 문서에 반영합니다.
 
@@ -320,6 +320,25 @@ AIUsageHUD/
 
 - 릴리스 승인 후 GitHub Releases (`.exe`/`.msi`/`.zip`, `.dmg`/`.sha256`) 및 `bunnyloop7/homebrew-tap` Cask 배포
 
+### 누적 계획 레지스트리 (Plan Registry)
+
+| ID | 단계 | 출처 | 상태 | 의존 항목 | 요약 · 검증 기준 |
+| --- | --- | --- | --- | --- | --- |
+| P-01 | MVP | 설계 | 구현완료(a50e8fc) | — | 균등 소진 페이스 마크(`paceExpectedPercent`): 5h·7d·월간 경과 비율 세로 눈금(남은량 반전·양 OS UI·단위/실화면 캡처 확인) |
+| P-02 | MVP | 설계 | 구현완료(a50e8fc, 3b5934d) | — | 다음 추천 도구(`HeadroomPicker`, `★`): 정상 도구 2개+·`< warnAt`·비차단·1.2배+ 여유 우위(Antigravity 표시 그룹 기준 적용·양 OS 동기화) |
+| P-03 | MVP | 설계 | 구현완료(c614e2c) | — | 상위 한도 차단 명시(`blockedBy`): 소진된 상위 한도(`7d`/`Mo`)와 재사용 가능 시각 메타데이터·툴팁·인라인 차단 배너 |
+| P-04 | MVP | 설계 | 구현완료(c614e2c) | P-03 | 인라인 상세 확장(우측 상단 앵커 고정)·전체 윈도우·Kiro 크레딧(`used/total`)·Antigravity 모델 그룹 선택(`antigravityGroup`)·`format_summary` 1클릭 클립보드 복사·오류별 1클릭 로그인 실행/명령 복사 |
+| P-05 | 후속 | 설계 | 미구현 | P-04 | `pace.json` 로컬 시계열 기반 24~28 DIP 미니 SVG 스파크라인(균등 기준 점선) + 페이스 편차 배지(`paceDeltaPercent`) |
+| P-06 | MVP | 설계 | 미구현 | — | 엣지 알림(`AlertTracker`·`alerts.json`) + 옵트인 OS 네이티브 알림(`off`/`whenHidden`/`always`·`quietHours`·DND 존중·배지 폴백) |
+| P-07 | 후속 | 설계 | 미구현 | — | 드래그 자석 스냅(`edgeSnap`, 작업영역 가장자리·기본 상단 여백 `12 DIP` 흡착, `Shift` 일시 해제) |
+| P-08 | 후속 | 설계 | 미구현 | — | 배경 틴트 불투명도 조절(`75~100%`, 호버 `100%`, 전경 비침해, `투명도 줄이기` 시 솔리드 고정) |
+| P-09 | MVP | 설계 | 미구현 | — | 로컬 읽기 전용 `snapshot.json` 공개 스키마(`schemaVersion`, 갱신 시만 원자적 기록, Windows 공유 위반 백오프, 시크릿·로컬 경로 제외) |
+| P-10 | 후속 | 설계 | 미구현 | — | 선택적 외부 Stream Deck 캐시 읽기 연동(`~/.streamdeck-aiusage/*.json` 옵트인, 스키마 검증·자동 폴백) |
+| P-11 | 후속 | 설계 | 미구현 | — | 전체화면 앱/영상 감지 시 자동 숨김 옵션(macOS `fullScreenAuxiliary` 토글 + Windows 전체화면 감지) |
+| P-12 | 후속 | 설계 | 미구현 | — | M3 공개 릴리스(GitHub Releases + Homebrew Tap Cask 배포, 별도 사전 승인 필요) |
+| P-13 | MVP | 외부보완 | 구현완료(84adedd) | — | 클릭 통과 고스트 모드(`clickThrough`: Windows `set_ignore_cursor_events`/macOS `ignoresMouseEvents`, 반투명 시각 표시, 트레이/메뉴바·설정 탈출구) + 위치 잠금(`lockPosition`: 드래그만 차단, 클릭·버튼 유지) |
+| P-14 | MVP | 외부보완 | 구현완료(a50e8fc) | — | Claude Code 공식 `statusLine` JSON 캐시 수신(`claudeStatusLine` 옵트인, `<dataDir>/claude-statusline.json` 5분 이내 0-프로세스 반영, 만료·손상·수동 새로고침 시 `/usage` 자동 폴백) |
+
 ---
 
 ## 7. 개정 이력
@@ -334,3 +353,4 @@ AIUsageHUD/
 | 2026-12-29 | 5시간(하늘색)과 7일·월간(보라색)의 색 구분, 두 줄 보기 둘째 줄을 가장 긴 주기로 변경 |
 | 2026-12-29 | macOS 27.4(arm64) 1차 실기 테스트 결과 반영 및 macOS 전용 수정(비활성 호버 `NSTrackingArea` 브리지, Spaces·전체 화면 `collectionBehavior`, `NSWorkspace` 접근성 실시간 브리지, `accept_first_mouse`, 설정 창 활성화) 적용; 클릭 시 한글 IME 이탈(#3) 미해결 및 #18 장시간 측정 보류 기록 |
 | 2026-12-29 | §0 롤백 조건에 따라 순수 Rust 셸(`crates/aiusage-shell`) 추출 및 C-ABI(`crates/aiusage-ffi`) 추가 후 macOS UI 셸을 네이티브 AppKit/SwiftUI `NSPanel`(`apps/macos`, Windows Tauri 동작 불변)로 전환; 실기 검증에서 한글 IME 5단계 전부 유지(`'가나'`) 및 2분 유휴 메모리 21.0 MB(1프로세스·CPU 0.004%) 달성 |
+| 2026-12-29 | 누적 계획 레지스트리(P-01~P-14) 신설 및 M2 핵심 6건 구현 반영: 균등 소진 페이스 마크(P-01), 다음 추천 도구 별표(P-02, Antigravity 표시 그룹 기준 보정), 상위 한도 차단 명시(P-03), 인라인 상세 확장·Kiro 크레딧·Antigravity 모델 그룹 선택·요약 복사·1클릭 로그인(P-04), 클릭 통과 고스트 모드 및 위치 잠금(P-13), Claude Code `statusLine` 0-프로세스 캐시 수신(P-14) |
