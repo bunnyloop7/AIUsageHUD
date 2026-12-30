@@ -3,9 +3,9 @@ use std::time::{Duration, Instant};
 const WINDOW: Duration = Duration::from_secs(60);
 const QUICK: usize = 3;
 
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Loss {
-    #[cfg_attr(not(windows), allow(dead_code))]
     Page,
     Browser,
 }
