@@ -301,6 +301,10 @@ impl SnapshotDTO {
         self.trouble_severity = Some(trouble.severity);
     }
 
+    pub(crate) fn is_ahead_of(&self, now: i64) -> bool {
+        self.provider == ProviderId::Codex && self.observed_at.is_some_and(|at| at > now)
+    }
+
     pub fn has_usage(&self) -> bool {
         self.five_hour.is_some()
             || self.seven_day.is_some()
@@ -435,7 +439,7 @@ pub fn mark_resets(previous: Option<&SnapshotDTO>, fresh: &mut SnapshotDTO, now:
         return;
     }
     let at = fresh.observed_at.unwrap_or(now);
-    let previous = previous.filter(|p| p.status == Status::Ok && !p.stale);
+    let previous = previous.filter(|p| p.status == Status::Ok && !p.stale && !p.is_ahead_of(now));
     for (group, kind, w) in fresh.keyed_mut() {
         let Some(w) = w.as_mut() else {
             continue;
@@ -457,10 +461,15 @@ pub fn mark_resets(previous: Option<&SnapshotDTO>, fresh: &mut SnapshotDTO, now:
 }
 
 pub fn merge_snapshot(previous: Option<&SnapshotDTO>, fresh: SnapshotDTO, now: i64) -> SnapshotDTO {
-    let Some(previous) = previous.filter(|p| p.status == Status::Ok && p.has_usage()) else {
+    let Some(previous) =
+        previous.filter(|p| p.status == Status::Ok && p.has_usage() && !p.is_ahead_of(now))
+    else {
         return fresh;
     };
-    if fresh.status == Status::Ok {
+    let log_only = fresh.provider == ProviderId::Codex && !fresh.installed;
+    let outdated = fresh.stale && fresh.observed_at <= previous.observed_at
+        || log_only && fresh.observed_at < previous.observed_at;
+    if fresh.status == Status::Ok && !outdated {
         return fresh;
     }
     let renew = |w: &Option<UsageWindow>| w.clone().map(|w| w.normalized(now));
@@ -593,6 +602,87 @@ mod tests {
             .map(|s| s.five_hour.as_ref().unwrap().reset_seen_at)
             .collect();
         assert_eq!(marks, [None, Some(T + HOUR)]);
+    }
+
+    #[test]
+    fn a_stale_reading_only_replaces_an_older_one() {
+        let now = T + HOUR;
+        let kept = codex(T, 60.0, T + 2 * HOUR);
+        let stale = |at: i64| {
+            let mut s = codex(at, 5.0, T + 2 * HOUR);
+            s.stale = true;
+            s.note(Trouble::auth("signed out"));
+            s
+        };
+        for at in [T - 1, T] {
+            let merged = merge_snapshot(Some(&kept), stale(at), now);
+            assert_eq!(merged.five_hour, kept.five_hour, "{at}");
+            assert_eq!(merged.observed_at, Some(T), "{at}");
+            assert_eq!((merged.status, merged.stale), (Status::Ok, true));
+            assert_eq!(merged.trouble.as_deref(), Some("signed out"));
+            assert_eq!(merged.trouble_severity, Some(TroubleSeverity::Auth));
+        }
+        assert_eq!(merge_snapshot(Some(&kept), stale(T + 1), now), stale(T + 1));
+        let live = codex(T - 1, 5.0, T + 2 * HOUR);
+        assert_eq!(merge_snapshot(Some(&kept), live.clone(), now), live);
+        assert_eq!(merge_snapshot(None, stale(T - 1), now), stale(T - 1));
+    }
+
+    #[test]
+    fn a_codex_reading_from_the_future_is_not_the_latest() {
+        let now = T + HOUR;
+        let ahead = codex(now + 1, 60.0, T + 2 * HOUR);
+        let mut past = codex(T, 5.0, T + 2 * HOUR);
+        past.stale = true;
+        past.note(Trouble::transient("x"));
+        let failed = SnapshotDTO::failed(ProviderId::Codex, true, Trouble::auth("signed out"));
+        for fresh in [past, failed] {
+            assert_eq!(merge_snapshot(Some(&ahead), fresh.clone(), now), fresh);
+        }
+        let edge = codex(now, 60.0, T + 2 * HOUR);
+        let failed = SnapshotDTO::failed(ProviderId::Codex, true, Trouble::auth("signed out"));
+        let kept = merge_snapshot(Some(&edge), failed, now);
+        assert_eq!((kept.observed_at, kept.stale), (Some(now), true));
+
+        let fresh = codex(now, 5.0, T + 7 * HOUR);
+        let mut after = fresh.clone();
+        mark_resets(Some(&ahead), &mut after, now);
+        assert_eq!(after, fresh);
+        let mut after = fresh.clone();
+        mark_resets(Some(&codex(T, 60.0, T + 2 * HOUR)), &mut after, now);
+        assert_eq!(seen(&after), (Some(now), None));
+
+        let mut other = ahead.clone();
+        other.provider = ProviderId::Claude;
+        let failed = SnapshotDTO::failed(ProviderId::Claude, true, Trouble::transient("x"));
+        let kept = merge_snapshot(Some(&other), failed, now);
+        assert_eq!((kept.observed_at, kept.stale), (Some(now + 1), true));
+    }
+
+    #[test]
+    fn a_log_without_the_cli_never_moves_time_back() {
+        let now = T + HOUR;
+        let kept = codex(T, 60.0, T + 2 * HOUR);
+        let logged = |at: i64| {
+            let mut s = codex(at, 5.0, T + 2 * HOUR);
+            s.installed = false;
+            s.note(Trouble::setup("not found"));
+            s
+        };
+        let merged = merge_snapshot(Some(&kept), logged(T - 1), now);
+        assert_eq!(merged.five_hour, kept.five_hour);
+        assert_eq!((merged.observed_at, merged.stale), (Some(T), true));
+        assert_eq!(merged.trouble_severity, Some(TroubleSeverity::Setup));
+        for at in [T, T + 1] {
+            assert_eq!(merge_snapshot(Some(&kept), logged(at), now), logged(at));
+        }
+        let live = codex(T - 1, 5.0, T + 2 * HOUR);
+        assert_eq!(merge_snapshot(Some(&kept), live.clone(), now), live);
+        let mut shared = logged(T - 1);
+        shared.provider = ProviderId::Claude;
+        let mut claude = kept.clone();
+        claude.provider = ProviderId::Claude;
+        assert_eq!(merge_snapshot(Some(&claude), shared.clone(), now), shared);
     }
 
     #[test]

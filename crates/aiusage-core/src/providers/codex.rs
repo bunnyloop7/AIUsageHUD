@@ -1,4 +1,4 @@
-use super::{Ctx, contains_any, not_installed, parse_iso_ms, run_failure, spawn_trouble};
+use super::{Ctx, contains_any, not_installed, now_ms, parse_iso_ms, run_failure, spawn_trouble};
 use crate::discover;
 use crate::model::{ProviderId, SnapshotDTO, Trouble, UsageWindow};
 use crate::redact;
@@ -14,6 +14,7 @@ const FIVE_HOURS_MIN: i64 = 300;
 const SEVEN_DAYS_MIN: i64 = 10080;
 const TAIL_BYTES: u64 = 512 * 1024;
 const ROLLOUT_FILES: usize = 4;
+const LOG_FRESH: i64 = 5 * 60_000;
 const AUTH_MARKERS: &[&str] = &[
     "authentication required",
     "not logged in",
@@ -40,28 +41,36 @@ pub struct CodexLimits {
 }
 
 pub(crate) fn read(ctx: &Ctx) -> SnapshotDTO {
-    let provider = ProviderId::Codex;
-    let live = ctx.path.map(|p| ask(ctx, p));
-    let logged = codex_home().and_then(|h| latest_rollout(&h.join("sessions")));
-    let build = |limits: CodexLimits, at: i64, installed: bool| {
-        let mut snap = SnapshotDTO::ok(provider, at);
-        snap.installed = installed;
-        snap.five_hour = limits.five_hour.map(|w| w.normalized(ctx.now));
-        snap.seven_day = limits.seven_day.map(|w| w.normalized(ctx.now));
-        snap
+    let failed = match ctx.path.map(|p| ask(ctx, p)) {
+        Some(Ok(limits)) => return snapshot(ctx, limits, ctx.now, true),
+        Some(Err(t)) => Some(t),
+        None => None,
     };
-    match (live, logged) {
-        (Some(Ok(_)), Some((limits, at))) if at > ctx.now => build(limits, at, true),
-        (Some(Ok(limits)), _) => build(limits, ctx.now, true),
-        (Some(Err(t)), Some((limits, at))) => {
-            let mut snap = build(limits, at, true);
+    let sessions = codex_home().map(|h| h.join("sessions"));
+    fallback(ctx, failed, sessions.as_deref(), now_ms())
+}
+
+fn snapshot(ctx: &Ctx, limits: CodexLimits, at: i64, installed: bool) -> SnapshotDTO {
+    let mut snap = SnapshotDTO::ok(ProviderId::Codex, at);
+    snap.installed = installed;
+    snap.five_hour = limits.five_hour.map(|w| w.normalized(ctx.now));
+    snap.seven_day = limits.seven_day.map(|w| w.normalized(ctx.now));
+    snap
+}
+
+fn fallback(ctx: &Ctx, failed: Option<Trouble>, sessions: Option<&Path>, now: i64) -> SnapshotDTO {
+    let provider = ProviderId::Codex;
+    match (failed, sessions.and_then(|s| rollout_until(s, now))) {
+        (Some(t), Some((limits, at))) => {
+            let mut snap = snapshot(ctx, limits, at, true);
             snap.stale = true;
             snap.note(t);
             snap
         }
-        (Some(Err(t)), None) => SnapshotDTO::failed(provider, true, t),
+        (Some(t), None) => SnapshotDTO::failed(provider, true, t),
         (None, Some((limits, at))) => {
-            let mut snap = build(limits, at, false);
+            let mut snap = snapshot(ctx, limits, at, false);
+            snap.stale = now - at > LOG_FRESH;
             snap.note(Trouble::setup(
                 "Codex CLI (codex) not found; showing the latest session log",
             ));
@@ -193,7 +202,11 @@ fn windows(limits: &Value, pct_key: &str, mins_key: &str, reset_key: &str) -> Op
 }
 
 pub fn parse_rollout(text: &str) -> Option<(CodexLimits, Option<i64>)> {
-    text.lines().rev().find_map(|line| {
+    rollout_entries(text).next()
+}
+
+fn rollout_entries(text: &str) -> impl Iterator<Item = (CodexLimits, Option<i64>)> {
+    text.lines().rev().filter_map(|line| {
         if !line.contains("\"rate_limits\"") {
             return None;
         }
@@ -229,12 +242,21 @@ pub(crate) fn codex_home() -> Option<PathBuf> {
 }
 
 pub fn latest_rollout(sessions: &Path) -> Option<(CodexLimits, i64)> {
+    rollout_until(sessions, i64::MAX)
+}
+
+fn rollout_until(sessions: &Path, until: i64) -> Option<(CodexLimits, i64)> {
     recent_rollouts(sessions)
         .into_iter()
         .filter_map(|file| {
-            let (limits, at) = parse_rollout(&read_tail(&file).ok()?)?;
-            let at = at.or_else(|| modified_ms(&file))?;
-            Some((limits, at))
+            let text = read_tail(&file).ok()?;
+            rollout_entries(&text)
+                .enumerate()
+                .filter_map(|(newer, (limits, at))| {
+                    let at = at.or_else(|| modified_ms(&file).filter(|_| newer == 0))?;
+                    Some((limits, at))
+                })
+                .find(|(_, at)| *at <= until)
         })
         .max_by_key(|(_, at)| *at)
 }
@@ -289,4 +311,126 @@ fn read_tail(file: &Path) -> std::io::Result<String> {
 fn modified_ms(file: &Path) -> Option<i64> {
     let t = fs::metadata(file).ok()?.modified().ok()?;
     i64::try_from(t.duration_since(UNIX_EPOCH).ok()?.as_millis()).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Status, TroubleSeverity};
+    use crate::providers::QueryOptions;
+
+    const NOW: i64 = 1_800_000_000_000;
+    const FIVE_MIN: i64 = 5 * 60_000;
+
+    fn line(at: i64, pct: u8) -> String {
+        let at = jiff::Timestamp::from_millisecond(at).unwrap();
+        format!(
+            r#"{{"timestamp":"{at}","payload":{{"rate_limits":{{"primary":{{"used_percent":{pct},"window_minutes":300}}}}}}}}"#
+        )
+    }
+
+    struct Sessions(PathBuf);
+
+    impl Sessions {
+        fn new(name: &str, files: &[&[String]]) -> Sessions {
+            let root =
+                std::env::temp_dir().join(format!("aiusage-codex-{}-{name}", std::process::id()));
+            let day = root.join("2027").join("01").join("15");
+            fs::create_dir_all(&day).unwrap();
+            for (i, lines) in files.iter().enumerate() {
+                fs::write(day.join(format!("rollout-{i}.jsonl")), lines.join("\n")).unwrap();
+            }
+            Sessions(root)
+        }
+
+        fn read(&self, failed: Option<Trouble>) -> SnapshotDTO {
+            let opts = QueryOptions::default();
+            let ctx = Ctx {
+                provider: ProviderId::Codex,
+                path: None,
+                opts: &opts,
+                now: NOW,
+            };
+            fallback(&ctx, failed, Some(&self.0), NOW)
+        }
+    }
+
+    impl Drop for Sessions {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn five(snap: &SnapshotDTO) -> Option<f64> {
+        snap.five_hour.as_ref().map(|w| w.used_percent)
+    }
+
+    #[test]
+    fn a_log_alone_goes_stale_after_five_minutes() {
+        for (name, age, stale) in [
+            ("now", 0, false),
+            ("edge", FIVE_MIN, false),
+            ("old", FIVE_MIN + 1, true),
+        ] {
+            let logs = Sessions::new(name, &[&[line(NOW - age, 20)]]);
+            let snap = logs.read(None);
+            assert_eq!(snap.status, Status::Ok, "{name}");
+            assert_eq!(snap.stale, stale, "{name}");
+            assert_eq!(snap.observed_at, Some(NOW - age), "{name}");
+            assert_eq!(five(&snap), Some(20.0), "{name}");
+            assert!(!snap.installed);
+            assert_eq!(snap.trouble_severity, Some(TroubleSeverity::Setup));
+        }
+    }
+
+    #[test]
+    fn future_entries_are_skipped_within_and_across_files() {
+        let logs = Sessions::new(
+            "future",
+            &[
+                &[line(NOW - 2_000, 10), line(NOW + 1, 99)],
+                &[line(NOW - 1_000, 30), line(NOW + 60_000, 98)],
+                &[line(NOW + 1, 97)],
+            ],
+        );
+        let snap = logs.read(None);
+        assert_eq!(
+            (five(&snap), snap.observed_at),
+            (Some(30.0), Some(NOW - 1_000))
+        );
+        let failed = logs.read(Some(Trouble::transient("x")));
+        assert_eq!(
+            (five(&failed), failed.observed_at),
+            (Some(30.0), Some(NOW - 1_000))
+        );
+        assert!(failed.stale && failed.installed);
+    }
+
+    #[test]
+    fn a_fresh_log_older_than_the_live_answer_does_not_replace_it() {
+        let logs = Sessions::new("backwards", &[&[line(NOW - 60_000, 20)]]);
+        let logged = logs.read(None);
+        assert!(!logged.stale);
+        let mut live = SnapshotDTO::ok(ProviderId::Codex, NOW - 30_000);
+        live.five_hour = Some(UsageWindow::new(80.0, None));
+        let merged = crate::model::merge_snapshot(Some(&live), logged.clone(), NOW);
+        assert_eq!(
+            (five(&merged), merged.observed_at, merged.stale),
+            (Some(80.0), Some(NOW - 30_000), true)
+        );
+        assert_eq!(merged.trouble, logged.trouble);
+        let again = crate::model::merge_snapshot(Some(&logged), logged.clone(), NOW);
+        assert_eq!(again, logged);
+    }
+
+    #[test]
+    fn only_future_entries_count_as_no_log() {
+        let logs = Sessions::new("only-future", &[&[line(NOW + 1, 99)]]);
+        let missing = logs.read(None);
+        assert_eq!((missing.status, missing.installed), (Status::Setup, false));
+        assert!(!missing.has_usage());
+        let failed = logs.read(Some(Trouble::transient("x")));
+        assert_eq!(failed.status, Status::Error);
+        assert!(!failed.has_usage());
+    }
 }

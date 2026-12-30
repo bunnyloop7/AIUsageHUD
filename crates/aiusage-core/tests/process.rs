@@ -1,7 +1,10 @@
+use aiusage_core::alerts::ALERTS_FILE;
+use aiusage_core::cache::{CACHE_FILE, Cache};
 use aiusage_core::runner::{self, OUTPUT_LIMIT, Request, Step};
+use aiusage_core::store::Store;
 use aiusage_core::{
-    AlertKind, Alerts, ProviderId, QueryOptions, SnapshotDTO, Status, TroubleSeverity, UsageWindow,
-    WindowKind, is_locked, query,
+    AlertKind, Alerts, Outcome, ProviderId, QueryOptions, SnapshotDTO, Status, TroubleSeverity,
+    UsageWindow, WindowKind, is_locked, mark_resets, merge_snapshot, query,
 };
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
@@ -50,6 +53,18 @@ fn main() {
             claude_status_line,
         ),
         ("codex app-server conversation", codex_app_server),
+        (
+            "a codex answer is preferred over any session log",
+            codex_live_over_logs,
+        ),
+        (
+            "a failed codex query skips future log entries and keeps newer values",
+            codex_failure_uses_logs,
+        ),
+        (
+            "a future codex time cached by an older version is dropped and rewritten",
+            codex_future_cache,
+        ),
         (
             "opencode stopped service asks for a manual check",
             opencode_service_stopped,
@@ -796,6 +811,138 @@ fn codex_app_server() {
         snap.seven_day,
         Some(UsageWindow::new(41.0, Some(1_799_021_576_000)).normalized(now))
     );
+}
+
+fn codex_log(fake: &FakeEnv, entries: &[(i64, u8)]) {
+    let day = fake.dir.join("codex-home/sessions/2027/01/15");
+    fs::create_dir_all(&day).unwrap();
+    let lines: String = entries
+        .iter()
+        .map(|&(at, pct)| {
+            format!(
+                "{{\"timestamp\":\"{}\",\"payload\":{{\"rate_limits\":{{\"primary\":{{\"used_percent\":{pct},\"window_minutes\":300}}}}}}}}\n",
+                iso(at)
+            )
+        })
+        .collect();
+    fs::write(day.join("rollout-a.jsonl"), lines).unwrap();
+}
+
+fn codex_query() -> SnapshotDTO {
+    query(ProviderId::Codex, &fake_options(ProviderId::Codex, false))
+}
+
+fn five_percent(snap: &SnapshotDTO) -> Option<f64> {
+    snap.five_hour.as_ref().map(|w| w.used_percent)
+}
+
+fn codex_live_over_logs() {
+    let fake = FakeEnv::new("codex-live", "fake-codex");
+    let reset = now_ms() / 1000 + 3600;
+    fake.answer(&format!(
+        "{{\"id\":1,\"result\":{{}}}}\n{{\"method\":\"skills/changed\"}}\n{{\"id\":2,\"result\":{{\"rateLimits\":{{\"primary\":{{\"usedPercent\":71,\"windowDurationMins\":300,\"resetsAt\":{reset}}}}}}}}}\n"
+    ));
+    for at in [now_ms() + 60 * MINUTE, now_ms() - MINUTE] {
+        codex_log(&fake, &[(at, 5)]);
+        let snap = codex_query();
+        assert_eq!(five_percent(&snap), Some(71.0), "{snap:?}");
+        assert!(snap.observed_at.unwrap() <= now_ms(), "{snap:?}");
+        assert!(!snap.stale && snap.trouble.is_none(), "{snap:?}");
+    }
+}
+
+fn codex_failure_uses_logs() {
+    let fake = FakeEnv::new("codex-failed", "fake-codex");
+    fake.answer(
+        "{\"id\":1,\"result\":{}}\n{\"method\":\"skills/changed\"}\n{\"id\":2,\"error\":{\"message\":\"upstream unavailable\"}}\n",
+    );
+    let now = now_ms();
+    let success = |at: i64| {
+        let mut snap = SnapshotDTO::ok(ProviderId::Codex, at);
+        snap.five_hour = Some(UsageWindow::new(80.0, Some(now + 60 * MINUTE)));
+        snap
+    };
+    let logged = now - 30 * MINUTE;
+    codex_log(&fake, &[(logged, 20), (now + 60 * MINUTE, 99)]);
+
+    let failed = codex_query();
+    assert_eq!(five_percent(&failed), Some(20.0), "{failed:?}");
+    assert_eq!(failed.observed_at, Some(logged));
+    assert!(failed.stale && failed.installed);
+    assert_eq!(failed.trouble_severity, Some(TroubleSeverity::Transient));
+    assert_eq!(Outcome::of(&failed), Outcome::Transient);
+
+    for at in [now - MINUTE, logged] {
+        let merged = merge_snapshot(Some(&success(at)), failed.clone(), now);
+        assert_eq!(five_percent(&merged), Some(80.0), "{merged:?}");
+        assert_eq!(merged.observed_at, Some(at));
+        assert!(merged.stale);
+        assert_eq!(merged.trouble, failed.trouble);
+        assert_eq!(merged.trouble_severity, Some(TroubleSeverity::Transient));
+    }
+    let merged = merge_snapshot(Some(&success(logged - 1)), failed.clone(), now);
+    assert_eq!(merged, failed);
+}
+
+fn codex_future_cache() {
+    let fake = FakeEnv::new("codex-future-cache", "fake-codex");
+    let store = Store::new(fake.dir.join("data"));
+    let now = now_ms();
+    let reset = now / 1000 + 3600;
+    let ahead = now + 60 * MINUTE;
+    store
+        .write(
+            CACHE_FILE,
+            format!(
+                r#"{{"version":1,"snapshots":[{{"provider":"codex","status":"ok","installed":true,"fiveHour":{{"usedPercent":71.0,"resetsAt":{}}},"stale":false,"observedAt":{ahead}}}]}}"#,
+                reset * 1000
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    let mut cache = Cache::load(&store);
+    assert!(cache.restored(now_ms()).is_empty());
+
+    fake.answer(
+        "{\"id\":1,\"result\":{}}\n{\"method\":\"skills/changed\"}\n{\"id\":2,\"error\":{\"message\":\"upstream unavailable\"}}\n",
+    );
+    codex_log(&fake, &[(now - 30 * MINUTE, 20), (ahead, 99)]);
+    let failed = codex_query();
+    let shown = merge_snapshot(cache.get(ProviderId::Codex), failed.clone(), now_ms());
+    assert_eq!(shown, failed);
+    assert_eq!(five_percent(&shown), Some(20.0));
+    assert_eq!(shown.trouble_severity, Some(TroubleSeverity::Transient));
+
+    fake.answer(&format!(
+        "{{\"id\":1,\"result\":{{}}}}\n{{\"method\":\"skills/changed\"}}\n{{\"id\":2,\"result\":{{\"rateLimits\":{{\"primary\":{{\"usedPercent\":71,\"windowDurationMins\":300,\"resetsAt\":{reset}}}}}}}}}\n"
+    ));
+    let mut fresh = codex_query();
+    mark_resets(cache.get(ProviderId::Codex), &mut fresh, now_ms());
+    let live = merge_snapshot(Some(&shown), fresh.clone(), now_ms());
+    assert_eq!(live, fresh);
+    assert!(cache.record(&live), "{live:?}");
+    cache.save(&store).unwrap();
+    let restored = Cache::load(&store).restored(now_ms());
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].observed_at, live.observed_at);
+    assert_eq!(five_percent(&restored[0]), Some(71.0));
+
+    store
+        .write(
+            ALERTS_FILE,
+            format!(
+                r#"{{"version":1,"episodes":[{{"provider":"codex","window":"fiveHour","high":true,"percent":95.0,"resetsAt":{},"at":{ahead},"unread":"limit"}}]}}"#,
+                reset * 1000 + 4 * 60 * MINUTE
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    let mut alerts = Alerts::load(&store);
+    let observed = alerts.observe(&live, 90.0, now_ms());
+    assert!(observed.events.is_empty(), "{observed:?}");
+    assert!(observed.changed);
+    alerts.save(&store).unwrap();
+    assert_eq!(Alerts::load(&store).kind_of(ProviderId::Codex), None);
 }
 
 fn opencode_service_stopped() {

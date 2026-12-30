@@ -67,6 +67,7 @@ impl Cache {
     pub fn restored(&self, now: i64) -> Vec<SnapshotDTO> {
         self.entries
             .values()
+            .filter(|s| !s.is_ahead_of(now))
             .map(|s| SnapshotDTO {
                 stale: true,
                 ..s.clone().normalized(now)
@@ -82,11 +83,9 @@ impl Cache {
         let Some(kept) = keepable(snap) else {
             return false;
         };
-        if self
-            .entries
-            .get(&kept.provider)
-            .is_some_and(|old| same_values(old, &kept))
-        {
+        if self.entries.get(&kept.provider).is_some_and(|old| {
+            same_values(old, &kept) && !kept.observed_at.is_some_and(|at| old.is_ahead_of(at))
+        }) {
             return false;
         }
         self.entries.insert(kept.provider, kept);
@@ -165,6 +164,39 @@ mod tests {
         store.write(CACHE_FILE, b"[1, 2").unwrap();
         assert_eq!(Cache::load(&store), Cache::default());
         remove(&store);
+    }
+
+    #[test]
+    fn a_codex_time_from_the_future_is_hidden_and_corrected() {
+        let mut claude = good(9_000, 30.0);
+        claude.provider = ProviderId::Claude;
+        let mut cache = Cache::default();
+        assert!(cache.record(&good(9_000, 40.0)));
+        assert!(cache.record(&claude));
+        let shown = |c: &Cache, now| {
+            c.restored(now)
+                .into_iter()
+                .map(|s| s.provider)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&cache, 8_999), [ProviderId::Claude]);
+        assert_eq!(
+            shown(&cache, 9_000),
+            [ProviderId::Claude, ProviderId::Codex]
+        );
+
+        claude.observed_at = Some(2_000);
+        assert!(!cache.record(&claude));
+        assert!(cache.record(&good(2_000, 40.0)));
+        assert_eq!(
+            cache.get(ProviderId::Codex).unwrap().observed_at,
+            Some(2_000)
+        );
+        assert!(!cache.record(&good(3_000, 40.0)));
+        assert_eq!(
+            cache.get(ProviderId::Codex).unwrap().observed_at,
+            Some(2_000)
+        );
     }
 
     #[test]

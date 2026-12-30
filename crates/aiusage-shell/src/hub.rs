@@ -1392,7 +1392,7 @@ mod tests {
         config.reconcile(&[ProviderId::Codex]);
         save_config(&store, &config).unwrap();
         let (hub, notices) = noticing(Some(store.clone()), None);
-        let (now, hour) = (now_ms(), 3_600_000);
+        let (now, hour) = (now_ms() - 2, 3_600_000);
         let alert = |hub: &Hub| hub.snapshots()[0].alert;
         hub.store(codex(now, 50.0, now + hour), true);
         assert_eq!(alert(&hub), None);
@@ -1406,7 +1406,7 @@ mod tests {
         again
             .patch(&patch(json!({"notifications": "always", "critAt": 80})))
             .unwrap();
-        again.store(codex(now_ms() + 2, 96.0, now + hour), true);
+        again.store(codex(now + 2, 96.0, now + hour), true);
         assert!(resent.lock().unwrap().is_empty());
         again.acknowledge(Some(ProviderId::Codex));
         assert_eq!(alert(&again), None);
@@ -1419,7 +1419,7 @@ mod tests {
     #[test]
     fn a_window_that_expired_at_the_source_keeps_the_limit_badge() {
         let (hub, notices) = noticing(None, None);
-        let (now, hour) = (now_ms(), 3_600_000);
+        let (now, hour) = (now_ms() - 2, 3_600_000);
         hub.patch(&patch(json!({
             "notifications": "always",
             "providers": [{"id": "codex", "enabled": true}]
@@ -1445,7 +1445,7 @@ mod tests {
     fn a_late_answer_from_a_switched_off_tool_raises_nothing() {
         let store = scratch("late");
         let (hub, notices) = noticing(Some(store.clone()), None);
-        let (now, hour) = (now_ms(), 3_600_000);
+        let (now, hour) = (now_ms() - 2, 3_600_000);
         let tools = |codex: bool| {
             patch(json!({"notifications": "always", "providers": [
                 {"id": "codex", "enabled": codex},
@@ -1496,7 +1496,7 @@ mod tests {
     #[test]
     fn notifications_follow_the_mode_and_quiet_hours() {
         let (hub, notices) = noticing(None, None);
-        let (now, hour) = (now_ms(), 3_600_000);
+        let (now, hour) = (now_ms() - 2, 3_600_000);
         hub.patch(&patch(json!({
             "notifications": "whenHidden",
             "providers": [{"id": "codex", "enabled": true}]

@@ -170,10 +170,20 @@ impl Alerts {
             return out;
         }
         let provider = fresh.provider;
-        if self.seen.get(&provider).is_some_and(|&seen| at <= seen) {
+        let ahead = |t: i64| provider == ProviderId::Codex && t > now;
+        if ahead(at)
+            || self
+                .seen
+                .get(&provider)
+                .is_some_and(|&seen| at <= seen && !ahead(seen))
+        {
             return out;
         }
         self.seen.insert(provider, at);
+        let kept = self.episodes.len();
+        self.episodes
+            .retain(|e| e.provider != provider || !ahead(e.at));
+        out.changed = self.episodes.len() != kept;
         let readings = readings(fresh, at.max(now));
         for (group, window, w) in &readings {
             let used = w.used_percent;
@@ -604,6 +614,68 @@ mod tests {
             Some(AlertKind::Limit)
         );
         remove(&store);
+    }
+
+    #[test]
+    fn a_codex_observation_from_the_future_is_not_recorded() {
+        let mut a = Alerts::default();
+        let ahead = codex(T + 1, 95.0, T + HOUR);
+        assert_eq!(a.observe(&ahead, 90.0, T), Observed::default());
+        assert_eq!(a.kind_of(ProviderId::Codex), None);
+        assert_eq!(feed(&mut a, codex(T, 95.0, T + HOUR)), [LIMIT]);
+
+        let mut claude = ahead.clone();
+        claude.provider = ProviderId::Claude;
+        assert_eq!(a.observe(&claude, 90.0, T).events.len(), 1);
+    }
+
+    #[test]
+    fn a_saved_codex_episode_from_the_future_is_dropped_without_recovery() {
+        let store = scratch("alerts-ahead");
+        let saved = |provider: &str| {
+            format!(
+                r#"{{"provider":"{provider}","window":"fiveHour","high":true,"percent":95.0,"resetsAt":{},"at":{},"unread":"limit"}}"#,
+                T + 5 * HOUR,
+                T + 2 * HOUR
+            )
+        };
+        let text = format!(
+            r#"{{"version":1,"episodes":[{},{}]}}"#,
+            saved("codex"),
+            saved("claude")
+        );
+        store.write(ALERTS_FILE, text.as_bytes()).unwrap();
+
+        let mut low = Alerts::load(&store);
+        let seen = low.observe(&codex(T, 3.0, T + HOUR), 90.0, T);
+        assert_eq!((seen.events.len(), seen.changed), (0, true));
+        assert_eq!(low.kind_of(ProviderId::Codex), None);
+        assert_eq!(low.kind_of(ProviderId::Claude), Some(AlertKind::Limit));
+        low.save(&store).unwrap();
+        let mut reloaded = Alerts::load(&store);
+        assert_eq!(reloaded.kind_of(ProviderId::Codex), None);
+        assert_eq!(
+            feed(&mut reloaded, codex(T + 3 * HOUR, 3.0, T + 8 * HOUR)),
+            []
+        );
+
+        store.write(ALERTS_FILE, text.as_bytes()).unwrap();
+        let mut high = Alerts::load(&store);
+        assert_eq!(feed(&mut high, codex(T, 95.0, T + HOUR)), [LIMIT]);
+        assert_eq!(feed(&mut high, codex(T + MIN, 96.0, T + HOUR)), []);
+
+        let mut claude = codex(T, 95.0, T + HOUR);
+        claude.provider = ProviderId::Claude;
+        assert_eq!(feed(&mut high, claude), []);
+        remove(&store);
+    }
+
+    #[test]
+    fn a_codex_time_seen_before_the_clock_moved_back_does_not_block() {
+        let mut a = Alerts::default();
+        assert_eq!(feed(&mut a, codex(T + HOUR, 10.0, T + 2 * HOUR)), []);
+        assert_eq!(feed(&mut a, codex(T, 95.0, T + HOUR)), [LIMIT]);
+        assert_eq!(feed(&mut a, codex(T, 95.0, T + HOUR)), []);
     }
 
     #[test]

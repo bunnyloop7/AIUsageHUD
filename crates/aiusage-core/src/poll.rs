@@ -29,6 +29,7 @@ impl Outcome {
     pub fn of(snap: &SnapshotDTO) -> Outcome {
         match (snap.locked, snap.status, snap.trouble_severity) {
             (true, _, _) => Outcome::Locked,
+            (_, Status::Ok, Some(TroubleSeverity::Transient)) if snap.stale => Outcome::Transient,
             (_, Status::Ok, _) => Outcome::Ok,
             (_, _, Some(TroubleSeverity::Transient)) | (_, Status::Error, None) => {
                 Outcome::Transient
@@ -341,6 +342,30 @@ mod tests {
         let mut l = t.clone();
         l.locked = true;
         assert_eq!(Outcome::of(&l), Outcome::Locked);
+    }
+
+    #[test]
+    fn a_stale_answer_to_a_passing_error_backs_off() {
+        let mut snap = SnapshotDTO::ok(C, 0);
+        snap.stale = true;
+        snap.note(Trouble::transient("x"));
+        assert_eq!(Outcome::of(&snap), Outcome::Transient);
+        let mut fresh = snap.clone();
+        fresh.stale = false;
+        assert_eq!(Outcome::of(&fresh), Outcome::Ok);
+        let mut setup = snap.clone();
+        setup.note(Trouble::setup("x"));
+        assert_eq!(Outcome::of(&setup), Outcome::Ok);
+
+        let mut p = only(C);
+        run_once(&mut p, C, T0, Outcome::of(&snap));
+        let first = T0 + SECOND + MINUTE;
+        assert_eq!(p.poll(first - 1).wake_at, Some(first));
+        run_once(&mut p, C, first, Outcome::of(&snap));
+        let second = first + SECOND + 2 * MINUTE;
+        assert_eq!(p.poll(second - 1).wake_at, Some(second));
+        run_once(&mut p, C, second, Outcome::of(&fresh));
+        assert_eq!(p.poll(second + MINUTE).wake_at, Some(second + 20 * MINUTE));
     }
 
     #[test]
