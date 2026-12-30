@@ -73,8 +73,15 @@ pub fn window_rect(window: &WebviewWindow) -> Option<Rect> {
     })
 }
 
-pub fn set_click_through(window: &WebviewWindow, on: bool) {
-    let _ = window.set_ignore_cursor_events(on);
+#[cfg(any(windows, test))]
+pub fn ghost_style(ex: u32, on: bool) -> u32 {
+    const TRANSPARENT: u32 = 0x0000_0020;
+    const LAYERED: u32 = 0x0008_0000;
+    if on {
+        ex | TRANSPARENT | LAYERED
+    } else {
+        ex & !(TRANSPARENT | LAYERED)
+    }
 }
 
 #[cfg(any(windows, test))]
@@ -93,7 +100,7 @@ pub use self::mac::*;
 
 #[cfg(windows)]
 mod windows {
-    use super::{Accessibility, Loss, Material, OnSignal, Rect, Signal, tool_style};
+    use super::{Accessibility, Loss, Material, OnSignal, Rect, Signal, ghost_style, tool_style};
     use aiusage_shell::fullscreen::{self, Foreground};
     use std::cell::RefCell;
     use std::sync::OnceLock;
@@ -132,14 +139,14 @@ mod windows {
         DEVICE_NOTIFY_WINDOW_HANDLE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_SYSTEM_FOREGROUND,
         GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW,
         GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsIconic,
-        IsWindowVisible, IsZoomed, MA_NOACTIVATE, MB_ICONERROR, MB_OK, MB_SETFOREGROUND,
+        IsWindowVisible, IsZoomed, LWA_ALPHA, MA_NOACTIVATE, MB_ICONERROR, MB_OK, MB_SETFOREGROUND,
         MessageBoxW, OBJID_WINDOW, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND,
         PBT_POWERSETTINGCHANGE, SPI_SETWORKAREA, STYLESTRUCT, SW_HIDE, SW_SHOWNOACTIVATE,
         SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-        SetWindowLongPtrW, SetWindowPos, ShowWindow, WINEVENT_OUTOFCONTEXT,
-        WINEVENT_SKIPOWNPROCESS, WM_DISPLAYCHANGE, WM_MOUSEACTIVATE, WM_POWERBROADCAST,
-        WM_SETTINGCHANGE, WM_STYLECHANGING, WM_WTSSESSION_CHANGE, WS_CAPTION, WTS_SESSION_LOCK,
-        WTS_SESSION_UNLOCK,
+        SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+        WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_DISPLAYCHANGE, WM_MOUSEACTIVATE,
+        WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_STYLECHANGING, WM_WTSSESSION_CHANGE, WS_CAPTION,
+        WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
     };
 
     const CAPTURE_EXCLUSION_BUILD: u32 = 19041;
@@ -472,6 +479,11 @@ mod windows {
         }
     }
 
+    /// The window library reports a window it failed to create as built.
+    pub fn exists(window: &WebviewWindow) -> bool {
+        handle(window).is_some()
+    }
+
     pub fn is_visible(window: &WebviewWindow) -> bool {
         handle(window).is_some_and(|hwnd| unsafe { IsWindowVisible(hwnd) != 0 })
     }
@@ -489,6 +501,21 @@ mod windows {
                     0,
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                 );
+            }
+        }
+    }
+
+    /// `set_ignore_cursor_events` would hide the HUD: the window library never
+    /// learns that `show` made it visible without activating it.
+    pub fn set_click_through(window: &WebviewWindow, on: bool) {
+        let Some(hwnd) = handle(window) else {
+            return;
+        };
+        unsafe {
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ghost_style(ex, on) as isize);
+            if on {
+                SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
             }
         }
     }
@@ -984,8 +1011,16 @@ mod mac {
         let _ = window.hide();
     }
 
+    pub fn exists(window: &WebviewWindow) -> bool {
+        window.ns_window().is_ok()
+    }
+
     pub fn is_visible(window: &WebviewWindow) -> bool {
         window.is_visible().unwrap_or(false)
+    }
+
+    pub fn set_click_through(window: &WebviewWindow, on: bool) {
+        let _ = window.set_ignore_cursor_events(on);
     }
 
     pub fn set_pinned(window: &WebviewWindow, pinned: bool) {
@@ -1135,5 +1170,7 @@ mod tests {
         assert_eq!(ghost, 0x0808_00a0);
         assert_eq!(tool_style(ghost), ghost);
         assert_eq!(tool_style(LAYERED) & TRANSPARENT, 0);
+        assert_eq!(ghost_style(0x0800_0088, true), 0x0808_00a8);
+        assert_eq!(ghost_style(0x0808_00a8, false), 0x0800_0088);
     }
 }
