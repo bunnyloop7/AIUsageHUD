@@ -328,6 +328,7 @@ function build(): void {
       el("p", { class: "note", id: "note-tools" }, t("settings.tools.note")),
       el("ul", { id: "tools", class: "tools" }, ...s.tools.map(toolItem)),
       errorSlot("providers"),
+      check("sharedUsageCache", "settings.sharedCache", t("settings.sharedCache.note")),
     ),
     section(
       "settings.display",
@@ -495,6 +496,7 @@ function update(): void {
   setValue("edgeSnap", c.edgeSnap);
   setValue("hideInFullscreen", c.hideInFullscreen);
   setValue("claudeStatusLine", c.claudeStatusLine);
+  setValue("sharedUsageCache", c.sharedUsageCache);
   setValue("notifications", c.notifications);
   setValue("quietHours", c.quietHours !== null);
   for (const edge of ["start", "end"] as const) {

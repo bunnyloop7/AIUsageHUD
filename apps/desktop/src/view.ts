@@ -121,6 +121,7 @@ export interface Config {
   pill: boolean;
   shortcut: string | null;
   claudeStatusLine: boolean;
+  sharedUsageCache: boolean;
   antigravityGroup: string | null;
   notifications: NotifyMode;
   quietHours: QuietHours | null;

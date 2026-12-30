@@ -146,3 +146,10 @@ test("the background opacity control shows the default, locks when solid and off
   assert.deepEqual(opacityControl(80, true), { value: 80, disabled: true, resettable: true });
   assert.deepEqual(opacityControl(null, true), { value: 92, disabled: true, resettable: false });
 });
+
+test("the shared usage cache choice is explained in both languages", () => {
+  for (const lang of ["ko", "en"] as const) {
+    assert.ok(strings[lang]["settings.sharedCache"].length > 0);
+    assert.ok(strings[lang]["settings.sharedCache.note"].includes(lang === "ko" ? "같은 계정" : "same account"));
+  }
+});

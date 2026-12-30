@@ -55,6 +55,14 @@ fn main() {
             opencode_service_stopped,
         ),
         (
+            "a fresh shared cache answers all five tools without a CLI run",
+            shared_cache_hit,
+        ),
+        (
+            "the shared cache falls back to the CLI when it may not be used",
+            shared_cache_fallback,
+        ),
+        (
             "an expired reset from codex is not a recovery",
             codex_expired_reset,
         ),
@@ -529,6 +537,248 @@ fn claude_status_line() {
     assert_eq!(off.status, Status::Ok);
     assert_eq!(fake.calls().len(), seen + 2);
     assert!(!is_locked(ProviderId::Claude));
+}
+
+const ACCOUNT_VARS: &[&str] = &[
+    "CLAUDE_CONFIG_DIR",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CODEX_HOME",
+    "ANTIGRAVITY_CLI_PATH",
+    "KIRO_HOME",
+    "KIRO_API_KEY",
+    "XDG_DATA_HOME",
+    "XDG_CONFIG_HOME",
+    "OPENCODE_CONFIG_DIR",
+];
+const HOME_VARS: &[&str] = &["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA"];
+
+struct FakeHome {
+    saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    cache: PathBuf,
+    fake: FakeEnv,
+}
+
+impl FakeHome {
+    fn new(name: &str) -> FakeHome {
+        let fake = FakeEnv::new(name, "fake-cli");
+        let saved = ACCOUNT_VARS
+            .iter()
+            .chain(HOME_VARS)
+            .map(|&k| (k, env::var_os(k)))
+            .collect();
+        let home = fake.dir.join("home");
+        unsafe {
+            for key in ACCOUNT_VARS {
+                env::remove_var(key);
+            }
+            for key in HOME_VARS {
+                env::set_var(key, &home);
+            }
+        }
+        #[cfg(unix)]
+        let programs = ["claude", "codex", "agy", "kiro-cli", "opencode"]
+            .map(|n| home.join(".local/bin").join(n))
+            .to_vec();
+        #[cfg(windows)]
+        let programs = [
+            ".local/bin/claude.exe",
+            "Programs/OpenAI/Codex/bin/codex.exe",
+            "agy/bin/agy.exe",
+            "Kiro-Cli/kiro-cli.exe",
+            ".opencode/bin/opencode.exe",
+        ]
+        .map(|n| home.join(n))
+        .to_vec();
+        for program in &programs {
+            fs::create_dir_all(program.parent().unwrap()).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(env::current_exe().unwrap(), program).unwrap();
+            #[cfg(windows)]
+            fs::copy(env::current_exe().unwrap(), program).unwrap();
+        }
+        #[cfg(unix)]
+        {
+            let opencode = home.join(".opencode/bin/opencode");
+            fs::create_dir_all(opencode.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(env::current_exe().unwrap(), opencode).unwrap();
+        }
+        for p in ProviderId::ALL {
+            let found = aiusage_core::discover::find(p, None).unwrap();
+            assert!(
+                found.starts_with(&home),
+                "{p:?} would run a real CLI: {found:?}"
+            );
+        }
+        let cache = fake.dir.join("shared");
+        fs::create_dir_all(&cache).unwrap();
+        fake.answer(&fs::read_to_string(fixture("kiro_usage.txt")).unwrap());
+        FakeHome { saved, cache, fake }
+    }
+
+    fn write(&self, provider: ProviderId, at: i64) {
+        let reset = at + 86_400_000;
+        let secs = reset / 1000;
+        let window = format!(r#"{{"usedPercent":12,"resetsAt":{reset}}}"#);
+        let (name, body) = match provider {
+            ProviderId::Claude => (
+                "claude-rate-limits.json",
+                format!(
+                    r#"{{"observed_at":{},"five_hour":{{"used_percentage":12,"resets_at":{secs}}}}}"#,
+                    at / 1000
+                ),
+            ),
+            ProviderId::Codex => (
+                "codex-limits.json",
+                format!(r#"{{"at":{at},"value":{{"fiveHour":{window}}}}}"#),
+            ),
+            ProviderId::Opencode => (
+                "opencode-limits.json",
+                format!(r#"{{"at":{at},"value":{{"fiveHour":{window}}}}}"#),
+            ),
+            ProviderId::Kiro => (
+                "kiro-credits.json",
+                format!(r#"{{"at":{at},"value":{{"used":1,"total":8}}}}"#),
+            ),
+            ProviderId::Antigravity => (
+                "antigravity-groups.json",
+                format!(
+                    r#"{{"at":{at},"value":[{{"name":"One","buckets":[{{"window":"5h","remaining_fraction":0.5}}]}}]}}"#
+                ),
+            ),
+        };
+        fs::write(self.cache.join(name), body).unwrap();
+    }
+
+    fn options(&self, manual: bool) -> QueryOptions {
+        QueryOptions {
+            manual,
+            shared_cache_dir: Some(self.cache.clone()),
+            ..Default::default()
+        }
+    }
+
+    fn runs(&self, provider: ProviderId, opts: &QueryOptions) -> (bool, SnapshotDTO) {
+        let before = self.fake.calls().len();
+        let snap = query(provider, opts);
+        (self.fake.calls().len() > before, snap)
+    }
+}
+
+impl Drop for FakeHome {
+    fn drop(&mut self) {
+        unsafe {
+            for (key, value) in &self.saved {
+                match value {
+                    Some(v) => env::set_var(key, v),
+                    None => env::remove_var(key),
+                }
+            }
+        }
+    }
+}
+
+fn second_floor(ms: i64) -> i64 {
+    ms / 1000 * 1000
+}
+
+fn shared_cache_hit() {
+    let home = FakeHome::new("shared-hit");
+    let at = second_floor(now_ms() - MINUTE);
+    for p in ProviderId::ALL {
+        home.write(p, at);
+        let (ran, snap) = home.runs(p, &home.options(false));
+        assert!(!ran, "{p:?} {:?}", home.fake.calls());
+        assert_eq!(snap.status, Status::Ok, "{snap:?}");
+        assert_eq!(snap.observed_at, Some(at));
+        assert!(snap.installed && !snap.stale);
+
+        let mut older = home.options(false);
+        older.previous = Some(SnapshotDTO {
+            observed_at: Some(at - 1),
+            ..snap.clone()
+        });
+        assert!(!home.runs(p, &older).0, "{p:?} newer than the last answer");
+    }
+}
+
+fn shared_cache_fallback() {
+    let home = FakeHome::new("shared-fallback");
+    let at = second_floor(now_ms() - MINUTE);
+    for p in ProviderId::ALL {
+        home.write(p, at);
+        let mut off = home.options(false);
+        off.shared_cache_dir = None;
+        assert!(home.runs(p, &off).0, "{p:?} off");
+        assert!(home.runs(p, &home.options(true)).0, "{p:?} manual");
+
+        let mut custom = home.options(false);
+        custom.custom_paths.insert(p, env::current_exe().unwrap());
+        assert!(home.runs(p, &custom).0, "{p:?} custom path");
+
+        let cached = aiusage_core::shared_cache::load(p, &home.cache, now_ms()).unwrap();
+        let mut same = home.options(false);
+        same.previous = Some(cached.clone());
+        assert!(home.runs(p, &same).0, "{p:?} not newer");
+
+        let mut wider = cached.clone();
+        wider.observed_at = Some(at - MINUTE);
+        wider.extra_usage = Some(UsageWindow::new(1.0, None));
+        let mut missing = home.options(false);
+        missing.previous = Some(wider);
+        assert!(home.runs(p, &missing).0, "{p:?} fewer limits");
+
+        home.write(p, at - 10 * MINUTE);
+        assert!(home.runs(p, &home.options(false)).0, "{p:?} stale");
+    }
+    fs::write(
+        home.cache.join("kiro-credits.json"),
+        format!(r#"{{"at":{at},"value":{{"used":1,"total":1e25}}}}"#),
+    )
+    .unwrap();
+    assert!(
+        home.runs(ProviderId::Kiro, &home.options(false)).0,
+        "unfit credits"
+    );
+    for (p, key) in [
+        (ProviderId::Claude, "CLAUDE_CONFIG_DIR"),
+        (ProviderId::Codex, "CODEX_HOME"),
+        (ProviderId::Kiro, "KIRO_HOME"),
+        (ProviderId::Opencode, "XDG_DATA_HOME"),
+    ] {
+        home.write(p, at);
+        unsafe { env::set_var(key, home.fake.dir.join("other")) };
+        assert!(home.runs(p, &home.options(false)).0, "{p:?} {key}");
+        unsafe { env::remove_var(key) };
+    }
+
+    let line = home.fake.dir.join("claude-statusline.json");
+    let reset = now_ms() / 1000 + 3600;
+    fs::write(
+        &line,
+        format!(
+            r#"{{"rate_limits":{{"five_hour":{{"used_percentage":77,"resets_at":{reset}}}}}}}"#
+        ),
+    )
+    .unwrap();
+    home.write(ProviderId::Claude, at);
+    let mut preferred = home.options(false);
+    preferred.claude_status_line_file = Some(line);
+    let (ran, snap) = home.runs(ProviderId::Claude, &preferred);
+    assert!(!ran);
+    assert_eq!(snap.five_hour.unwrap().used_percent, 77.0);
+
+    home.fake.answer("I can help with that!");
+    let (ran, locked) = home.runs(ProviderId::Kiro, &home.options(true));
+    assert!(ran && locked.locked, "{locked:?}");
+    home.write(ProviderId::Kiro, at);
+    let (ran, snap) = home.runs(ProviderId::Kiro, &home.options(false));
+    assert!(!ran && snap.locked && snap.monthly.is_none(), "{snap:?}");
+    home.fake
+        .answer(&fs::read_to_string(fixture("kiro_usage.txt")).unwrap());
+    let (ran, snap) = home.runs(ProviderId::Kiro, &home.options(true));
+    assert!(!ran && snap.locked, "a refresh keeps the lock: {snap:?}");
+    assert!(!query(ProviderId::Kiro, &retry_options(ProviderId::Kiro)).locked);
 }
 
 fn codex_app_server() {

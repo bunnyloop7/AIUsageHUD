@@ -697,7 +697,7 @@ public func statusOf(_ lang: Lang, _ enabled: Bool, _ snap: Snapshot?, _ now: In
 }
 
 private func grouped(_ value: Double) -> String {
-    let hundredths = Int64((abs(value) * 100 + 0.5).rounded(.down))
+    guard let hundredths = Int64(exactly: (abs(value) * 100 + 0.5).rounded(.down)) else { return "—" }
     let whole = String(hundredths / 100)
     let cents = hundredths % 100
     var out = ""

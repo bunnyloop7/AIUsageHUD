@@ -1,6 +1,7 @@
 use super::{Ctx, Parsed, contains_any, not_installed, parse_iso_ms, run_failure, spend};
 use crate::activity;
 use crate::model::{ProviderId, SnapshotDTO, Trouble, TroubleSeverity, UsageWindow};
+use crate::shared_cache;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -64,6 +65,9 @@ pub(crate) fn read(ctx: &Ctx) -> SnapshotDTO {
     if !ctx.opts.manual
         && let Some(snap) = from_status_line(ctx)
     {
+        return snap;
+    }
+    if let Some(snap) = shared_cache::read(ctx) {
         return snap;
     }
     let Some(path) = ctx.path else {

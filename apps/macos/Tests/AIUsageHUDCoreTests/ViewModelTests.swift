@@ -530,6 +530,9 @@ private let m: Int64 = 60_000
     #expect(formatAmount(Amount(used: 7.1, total: 10.25)) == "7.1 / 10.25")
     #expect(formatAmount(Amount(used: -3, total: 10)) == "-3 / 10")
     #expect(formatAmount(Amount(used: -0.001, total: 999.999)) == "0 / 1,000")
+    #expect(formatAmount(Amount(used: 1, total: 1e25)) == "1 / —")
+    #expect(formatAmount(Amount(used: -.infinity, total: .nan)) == "— / —")
+    #expect(formatAmount(Amount(used: 0, total: .greatestFiniteMagnitude)) == "0 / —")
     let snaps = fixture()
     let rows = buildRows(snaps, order)
     let ag = rows[2].data!
@@ -1128,4 +1131,23 @@ private struct Shade {
         text2: 0xCECED3, short: 0x8FD9FF, long: 0xE6C0FF, warn: 0xFCCB4B,
         danger: 0xFFBFBF, blocked: 0xFFD0D0, reset: 0x7EE8A5, selected: 0x000000, selectedAlpha: 0.2
     ))
+}
+
+@Test func sharedUsageCacheSettingIsOptionalAndOffByDefault() throws {
+    _ = stringsLoaded
+    for lang in Lang.allCases {
+        #expect(text(lang, "settings.sharedCache") != "settings.sharedCache")
+        #expect(text(lang, "settings.sharedCache.note") != "settings.sharedCache.note")
+    }
+    let base = """
+    {"providers":[],"layout":"compact1Line","compactWindows":{},"display":"used","resetFormat":"countdown","appearance":"auto",
+     "highContrast":false,"contentProtection":true,"warnAt":75.0,"critAt":90.0,"language":"auto","topOffset":0.0,"cliPaths":{},
+     "pinned":false,"pill":false,"shortcut":null,"positions":{},"lastMonitor":null
+    """
+    let old = try JSONDecoder().decode(Config.self, from: Data((base + "}").utf8))
+    #expect(!old.sharedUsageCache)
+    let on = try JSONDecoder().decode(Config.self, from: Data((base + #","sharedUsageCache":true}"#).utf8))
+    #expect(on.sharedUsageCache)
+    #expect(try JSONDecoder().decode(Config.self, from: JSONEncoder().encode(on)) == on)
+    #expect(!Config().sharedUsageCache)
 }

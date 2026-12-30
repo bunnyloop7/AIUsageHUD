@@ -328,6 +328,7 @@ public struct Config: Codable, Equatable, Sendable {
     public var positions: [String: Offset]
     public var lastMonitor: String?
     public var claudeStatusLine: Bool
+    public var sharedUsageCache: Bool
     public var antigravityGroup: String?
     public var notifications: NotifyMode
     public var quietHours: QuietHours?
@@ -337,7 +338,7 @@ public struct Config: Codable, Equatable, Sendable {
         case providers, layout, compactWindows, display, resetFormat, appearance, highContrast, contentProtection
         case warnAt, critAt, language, topOffset, cliPaths, pinned, pill, shortcut, positions, lastMonitor
         case claudeStatusLine, antigravityGroup, clickThrough, lockPosition, edgeSnap, notifications, quietHours
-        case backgroundOpacity, hideInFullscreen
+        case backgroundOpacity, hideInFullscreen, sharedUsageCache
     }
 
     public init(
@@ -367,7 +368,8 @@ public struct Config: Codable, Equatable, Sendable {
         notifications: NotifyMode = .off,
         quietHours: QuietHours? = nil,
         backgroundOpacity: Double? = nil,
-        hideInFullscreen: Bool = false
+        hideInFullscreen: Bool = false,
+        sharedUsageCache: Bool = false
     ) {
         self.providers = providers
         self.layout = layout
@@ -396,6 +398,7 @@ public struct Config: Codable, Equatable, Sendable {
         self.quietHours = quietHours
         self.backgroundOpacity = backgroundOpacity
         self.hideInFullscreen = hideInFullscreen
+        self.sharedUsageCache = sharedUsageCache
     }
 
     public init(from decoder: Decoder) throws {
@@ -423,6 +426,7 @@ public struct Config: Codable, Equatable, Sendable {
         positions = try c.decode([String: Offset].self, forKey: .positions)
         lastMonitor = try c.decodeIfPresent(String.self, forKey: .lastMonitor)
         claudeStatusLine = try c.decodeIfPresent(Bool.self, forKey: .claudeStatusLine) ?? false
+        sharedUsageCache = try c.decodeIfPresent(Bool.self, forKey: .sharedUsageCache) ?? false
         antigravityGroup = try? c.decodeIfPresent(String.self, forKey: .antigravityGroup)
         notifications = try c.decodeIfPresent(NotifyMode.self, forKey: .notifications) ?? .off
         quietHours = try? c.decodeIfPresent(QuietHours.self, forKey: .quietHours)

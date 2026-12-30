@@ -27,7 +27,7 @@ const MAX_TOP_OFFSET: f64 = 1000.0;
 const MAX_SHORTCUT: usize = 64;
 const MAX_GROUP: usize = 128;
 const OPACITY: std::ops::RangeInclusive<f64> = 75.0..=100.0;
-const KNOWN: [&str; 29] = [
+const KNOWN: [&str; 30] = [
     "version",
     "providers",
     "layout",
@@ -53,6 +53,7 @@ const KNOWN: [&str; 29] = [
     "positions",
     "lastMonitor",
     "claudeStatusLine",
+    "sharedUsageCache",
     "antigravityGroup",
     "notifications",
     "quietHours",
@@ -217,6 +218,7 @@ pub struct HudConfig {
     pub positions: BTreeMap<String, Offset>,
     pub last_monitor: Option<String>,
     pub claude_status_line: bool,
+    pub shared_usage_cache: bool,
     pub antigravity_group: Option<String>,
     pub notifications: NotifyMode,
     pub quiet_hours: Option<QuietHours>,
@@ -262,6 +264,7 @@ impl Default for HudConfig {
             positions: BTreeMap::new(),
             last_monitor: None,
             claude_status_line: false,
+            shared_usage_cache: false,
             antigravity_group: None,
             notifications: NotifyMode::default(),
             quiet_hours: None,
@@ -391,6 +394,7 @@ impl HudConfig {
             })
             .unwrap_or(d.last_monitor),
             claude_status_line: field(obj, "claudeStatusLine", any).unwrap_or(d.claude_status_line),
+            shared_usage_cache: field(obj, "sharedUsageCache", any).unwrap_or(d.shared_usage_cache),
             antigravity_group: obj
                 .get("antigravityGroup")
                 .and_then(|v| group_patch(v).ok())
@@ -429,6 +433,7 @@ impl HudConfig {
                 "hideInFullscreen" => parse(value).map(|v| next.hide_in_fullscreen = v),
                 "pinned" => parse(value).map(|v| next.pinned = v),
                 "claudeStatusLine" => parse(value).map(|v| next.claude_status_line = v),
+                "sharedUsageCache" => parse(value).map(|v| next.shared_usage_cache = v),
                 "warnAt" => ranged(value, |v| v > 0.0 && v < 100.0).map(|v| next.warn_at = v),
                 "critAt" => ranged(value, |v| v > 0.0 && v <= 100.0).map(|v| next.crit_at = v),
                 "topOffset" => ranged(value, |v| (0.0..=MAX_TOP_OFFSET).contains(&v))
@@ -1434,5 +1439,24 @@ mod tests {
                 .unwrap_err(),
             Rejected::from([("edgeSnap".to_string(), Invalid::Type)])
         );
+    }
+
+    #[test]
+    fn the_shared_usage_cache_is_off_until_chosen() {
+        let d = HudConfig::default();
+        assert!(!d.shared_usage_cache);
+        assert_eq!(
+            serde_json::to_value(&d).unwrap()["sharedUsageCache"],
+            json!(false)
+        );
+        let on = HudConfig::from_value(&json!({"sharedUsageCache": true}));
+        assert!(on.shared_usage_cache && on.extra.is_empty());
+        let odd = HudConfig::from_value(&json!({"sharedUsageCache": "on"}));
+        assert!(!odd.shared_usage_cache && odd.extra.is_empty());
+        let patch = json!({"sharedUsageCache": true});
+        let next = d.patched(patch.as_object().unwrap()).unwrap();
+        assert!(next.shared_usage_cache);
+        let bad = json!({"sharedUsageCache": 1});
+        assert!(d.patched(bad.as_object().unwrap()).is_err());
     }
 }

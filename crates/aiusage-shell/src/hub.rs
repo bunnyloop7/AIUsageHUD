@@ -10,7 +10,7 @@ use aiusage_core::providers::claude::STATUS_LINE_FILE;
 use aiusage_core::{
     Alerts, Cache, HudConfig, Outcome, Pace, Poller, ProviderId, QueryOptions, SnapshotDTO, Start,
     Store, UsageWindow, activity, apply_recommendations, decorate, discover, format_summary,
-    load_config, mark_resets, merge_snapshot, persist_locks, query, save_config,
+    load_config, mark_resets, merge_snapshot, persist_locks, query, save_config, shared_cache,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -126,6 +126,13 @@ pub fn status_line_file(config: &HudConfig, store: Option<&Store>) -> Option<Pat
         .filter(|p| !p.is_empty())
         .map(PathBuf::from)
         .or_else(|| store.map(|s| s.path(STATUS_LINE_FILE)))
+}
+
+fn shared_cache_dir(config: &HudConfig) -> Option<PathBuf> {
+    config
+        .shared_usage_cache
+        .then(shared_cache::default_dir)
+        .flatten()
 }
 
 struct Busy<'a>(&'a AtomicUsize);
@@ -583,6 +590,14 @@ impl Hub {
         status: Option<PathBuf>,
     ) {
         let hub = Arc::clone(self);
+        let (shared, previous) = {
+            let inner = self.lock();
+            let shared = shared_cache_dir(&inner.config);
+            let previous = shared
+                .as_ref()
+                .and_then(|_| inner.snapshots.get(&start.provider).cloned());
+            (shared, previous)
+        };
         let spawned = thread::Builder::new()
             .name(format!("query-{}", start.provider.as_str()))
             .spawn(move || {
@@ -594,6 +609,8 @@ impl Hub {
                     timeout: None,
                     claude_status_line_file: status
                         .filter(|_| start.provider == ProviderId::Claude),
+                    shared_cache_dir: shared,
+                    previous,
                 };
                 let fresh = query(start.provider, &opts);
                 hub.finish(start.provider, fresh);
@@ -1300,6 +1317,18 @@ mod tests {
         assert!(all.iter().all(|s| !s.recommended_next));
         hub.patch(&patch(json!({"warnAt": 15}))).unwrap();
         assert!(hub.snapshots().iter().all(|s| !s.recommended_next));
+    }
+
+    #[test]
+    fn the_shared_cache_folder_is_named_only_when_turned_on() {
+        let mut config = HudConfig::default();
+        assert_eq!(shared_cache_dir(&config), None);
+        config.shared_usage_cache = true;
+        assert_eq!(
+            shared_cache_dir(&config),
+            aiusage_core::shared_cache::default_dir()
+        );
+        assert!(shared_cache_dir(&config).is_some());
     }
 
     #[test]

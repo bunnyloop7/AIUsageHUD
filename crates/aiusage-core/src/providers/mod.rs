@@ -10,6 +10,7 @@ use crate::locks;
 use crate::model::{ProviderId, SnapshotDTO, Trouble};
 use crate::redact;
 use crate::runner::{self, Output, Request};
+use crate::shared_cache;
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -27,6 +28,8 @@ pub struct QueryOptions {
     pub custom_paths: BTreeMap<ProviderId, PathBuf>,
     pub cancel: Option<Arc<AtomicBool>>,
     pub claude_status_line_file: Option<PathBuf>,
+    pub shared_cache_dir: Option<PathBuf>,
+    pub previous: Option<SnapshotDTO>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -106,13 +109,16 @@ fn query_at(provider: ProviderId, path: Option<PathBuf>, opts: &QueryOptions) ->
             opts,
             now: now_ms(),
         };
-        let mut snap = match provider {
+        let shared = (provider != ProviderId::Claude)
+            .then(|| shared_cache::read(&ctx))
+            .flatten();
+        let mut snap = shared.unwrap_or_else(|| match provider {
             ProviderId::Claude => claude::read(&ctx),
             ProviderId::Codex => codex::read(&ctx),
             ProviderId::Antigravity => antigravity::read(&ctx),
             ProviderId::Kiro => kiro::read(&ctx),
             ProviderId::Opencode => opencode::read(&ctx),
-        };
+        });
         snap.locked = path.is_some() && locks::is_locked(provider);
         snap
     }))

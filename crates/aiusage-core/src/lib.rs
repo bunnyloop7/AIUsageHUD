@@ -12,6 +12,7 @@ pub mod providers;
 pub mod recommend;
 pub mod redact;
 pub mod runner;
+pub mod shared_cache;
 pub mod store;
 pub mod summary;
 

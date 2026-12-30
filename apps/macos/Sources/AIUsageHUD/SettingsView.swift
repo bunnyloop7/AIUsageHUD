@@ -227,6 +227,7 @@ struct SettingsView: View {
                         }
                     }
                     errorSlot("providers")
+                    check("sharedUsageCache", "settings.sharedCache", store.config.sharedUsageCache, note: store.t("settings.sharedCache.note"))
                 }
                 section("settings.display") {
                     select("layout", "settings.layout")
