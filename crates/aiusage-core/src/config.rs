@@ -3,7 +3,8 @@ use crate::headline::{Look, Thresholds};
 use crate::model::{ProviderId, is_false};
 use crate::store::Store;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::fs;
@@ -25,7 +26,7 @@ pub const DEFAULT_SHORTCUT: &str = if cfg!(target_os = "macos") {
 const MAX_TOP_OFFSET: f64 = 1000.0;
 const MAX_SHORTCUT: usize = 64;
 const MAX_GROUP: usize = 128;
-const KNOWN: [&str; 24] = [
+const KNOWN: [&str; 26] = [
     "version",
     "providers",
     "layout",
@@ -50,6 +51,8 @@ const KNOWN: [&str; 24] = [
     "lastMonitor",
     "claudeStatusLine",
     "antigravityGroup",
+    "notifications",
+    "quietHours",
 ];
 const READ_ONLY: [&str; 4] = ["version", "pill", "positions", "lastMonitor"];
 
@@ -121,6 +124,54 @@ pub enum Language {
     En,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NotifyMode {
+    #[default]
+    Off,
+    WhenHidden,
+    Always,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QuietHours {
+    pub start: u16,
+    pub end: u16,
+}
+
+impl QuietHours {
+    pub fn contains(self, minute: u16) -> bool {
+        if self.start <= self.end {
+            (self.start..self.end).contains(&minute)
+        } else {
+            minute >= self.start || minute < self.end
+        }
+    }
+}
+
+fn clock(minute: u16) -> String {
+    format!("{:02}:{:02}", minute / 60, minute % 60)
+}
+
+fn minute_of(text: &str) -> Option<u16> {
+    let (hour, minute) = text.split_once(':')?;
+    let digits = |s: &str| s.len() == 2 && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(hour) || !digits(minute) {
+        return None;
+    }
+    let (hour, minute) = (hour.parse::<u16>().ok()?, minute.parse::<u16>().ok()?);
+    (hour < 24 && minute < 60).then_some(hour * 60 + minute)
+}
+
+impl Serialize for QuietHours {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut out = s.serialize_struct("QuietHours", 2)?;
+        out.serialize_field("start", &clock(self.start))?;
+        out.serialize_field("end", &clock(self.end))?;
+        out.end()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderEntry {
@@ -161,6 +212,8 @@ pub struct HudConfig {
     pub last_monitor: Option<String>,
     pub claude_status_line: bool,
     pub antigravity_group: Option<String>,
+    pub notifications: NotifyMode,
+    pub quiet_hours: Option<QuietHours>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -201,6 +254,8 @@ impl Default for HudConfig {
             last_monitor: None,
             claude_status_line: false,
             antigravity_group: None,
+            notifications: NotifyMode::default(),
+            quiet_hours: None,
             extra: Map::new(),
         }
     }
@@ -328,6 +383,11 @@ impl HudConfig {
                 .get("antigravityGroup")
                 .and_then(|v| group_patch(v).ok())
                 .unwrap_or(d.antigravity_group),
+            notifications: field(obj, "notifications", any).unwrap_or(d.notifications),
+            quiet_hours: obj
+                .get("quietHours")
+                .and_then(|v| quiet_patch(v).ok())
+                .unwrap_or(d.quiet_hours),
             extra: obj
                 .iter()
                 .filter(|(k, _)| !KNOWN.contains(&k.as_str()))
@@ -360,6 +420,8 @@ impl HudConfig {
                     .map(|v| next.top_offset = v),
                 "shortcut" => shortcut_patch(value).map(|v| next.shortcut = v),
                 "antigravityGroup" => group_patch(value).map(|v| next.antigravity_group = v),
+                "notifications" => parse(value).map(|v| next.notifications = v),
+                "quietHours" => quiet_patch(value).map(|v| next.quiet_hours = v),
                 "cliPaths" => cli_patch(value, &mut next.cli_paths, &mut errors),
                 k if READ_ONLY.contains(&k) => Err(Invalid::ReadOnly),
                 _ => Err(Invalid::Unknown),
@@ -514,6 +576,23 @@ fn group_patch(value: &Value) -> Result<Option<String>, Invalid> {
     }
 }
 
+fn quiet_patch(value: &Value) -> Result<Option<QuietHours>, Invalid> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Span {
+        start: String,
+        end: String,
+    }
+    if value.is_null() {
+        return Ok(None);
+    }
+    let span: Span = parse(value)?;
+    match (minute_of(&span.start), minute_of(&span.end)) {
+        (Some(start), Some(end)) if start != end => Ok(Some(QuietHours { start, end })),
+        _ => Err(Invalid::Range),
+    }
+}
+
 fn cli_patch(
     value: &Value,
     paths: &mut BTreeMap<ProviderId, PathBuf>,
@@ -657,6 +736,80 @@ mod tests {
     use super::*;
     use crate::store::tests::{remove, scratch};
     use serde_json::json;
+
+    #[test]
+    fn notifications_default_off_and_round_trip_with_quiet_hours() {
+        let d = HudConfig::default();
+        assert_eq!((d.notifications, d.quiet_hours), (NotifyMode::Off, None));
+        let old = HudConfig::from_value(&serde_json::json!({"version": 1, "pinned": false}));
+        assert_eq!(
+            (old.notifications, old.quiet_hours),
+            (NotifyMode::Off, None)
+        );
+
+        let patch = serde_json::json!({"notifications": "whenHidden", "quietHours": {"start": "22:30", "end": "07:05"}});
+        let on = d.patched(patch.as_object().unwrap()).unwrap();
+        assert_eq!(on.notifications, NotifyMode::WhenHidden);
+        assert_eq!(
+            on.quiet_hours,
+            Some(QuietHours {
+                start: 1350,
+                end: 425
+            })
+        );
+        let value: Value = serde_json::from_str(&on.to_json()).unwrap();
+        assert_eq!(value["notifications"], "whenHidden");
+        assert_eq!(
+            value["quietHours"],
+            serde_json::json!({"start": "22:30", "end": "07:05"})
+        );
+        assert_eq!(HudConfig::from_value(&value), on);
+
+        let off = on
+            .patched(serde_json::json!({"quietHours": null}).as_object().unwrap())
+            .unwrap();
+        assert_eq!(off.quiet_hours, None);
+    }
+
+    #[test]
+    fn bad_notification_settings_are_refused_or_ignored() {
+        for (value, code) in [
+            (
+                serde_json::json!({"notifications": "loud"}),
+                ("notifications", Invalid::Type),
+            ),
+            (
+                serde_json::json!({"quietHours": "22-07"}),
+                ("quietHours", Invalid::Type),
+            ),
+            (
+                serde_json::json!({"quietHours": {"start": "24:00", "end": "07:00"}}),
+                ("quietHours", Invalid::Range),
+            ),
+            (
+                serde_json::json!({"quietHours": {"start": "7:00", "end": "08:00"}}),
+                ("quietHours", Invalid::Range),
+            ),
+            (
+                serde_json::json!({"quietHours": {"start": "08:00", "end": "08:00"}}),
+                ("quietHours", Invalid::Range),
+            ),
+        ] {
+            let errors = HudConfig::default()
+                .patched(value.as_object().unwrap())
+                .unwrap_err();
+            assert_eq!(
+                errors,
+                Rejected::from([(code.0.to_string(), code.1)]),
+                "{value}"
+            );
+            let loaded = HudConfig::from_value(&value);
+            assert_eq!(
+                (loaded.notifications, loaded.quiet_hours),
+                (NotifyMode::Off, None)
+            );
+        }
+    }
 
     fn every(w: CompactWindow) -> BTreeMap<ProviderId, CompactWindow> {
         ProviderId::ALL.into_iter().map(|id| (id, w)).collect()

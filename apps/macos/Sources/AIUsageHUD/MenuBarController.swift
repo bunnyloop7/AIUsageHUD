@@ -9,6 +9,7 @@ final class MenuBarController: NSObject {
     var openSettings: () -> Void = {}
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private var shownPercent: Double??
+    private var shownAlert: AlertKind?
     private var queued = false
     private var bag = Set<AnyCancellable>()
 
@@ -42,9 +43,11 @@ final class MenuBarController: NSObject {
     func update() {
         let summary = traySummary(store.lang, store.orderedSnapshots)
         guard let button = item.button else { return }
-        if shownPercent != .some(summary.top) {
+        let alert = badgeOf(store.orderedSnapshots)
+        if shownPercent != .some(summary.top) || shownAlert != alert {
             shownPercent = .some(summary.top)
-            button.image = FFIBridge.renderDonutImage(percent: summary.top)
+            shownAlert = alert
+            button.image = FFIBridge.renderDonutImage(percent: summary.top, badge: alert != nil)
         }
         if button.toolTip != summary.tip { button.toolTip = summary.tip }
         button.setAccessibilityLabel(summary.tip)
@@ -76,6 +79,9 @@ final class MenuBarController: NSObject {
         menu.addItem(entry("tray.clickThrough", #selector(toggleClickThrough), checked: store.config.clickThrough))
         menu.addItem(entry("tray.lockPosition", #selector(toggleLockPosition), checked: store.config.lockPosition))
         menu.addItem(.separator())
+        let clear = entry("tray.clearAlerts", #selector(clearAlerts))
+        clear.isEnabled = badgeOf(store.orderedSnapshots) != nil
+        menu.addItem(clear)
         menu.addItem(entry("tray.refresh", #selector(refresh)))
         menu.addItem(entry("tray.reset", #selector(reset)))
         menu.addItem(.separator())
@@ -96,6 +102,7 @@ final class MenuBarController: NSObject {
     @objc private func toggleClickThrough() { _ = store.patch(["clickThrough": !store.config.clickThrough]) }
     @objc private func toggleLockPosition() { _ = store.patch(["lockPosition": !store.config.lockPosition]) }
     @objc private func refresh() { store.refresh() }
+    @objc private func clearAlerts() { store.acknowledge(nil) }
     @objc private func reset() { hud.resetPosition() }
     @objc private func quit() { NSApp.terminate(nil) }
 

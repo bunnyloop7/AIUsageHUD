@@ -1,6 +1,7 @@
 use aiusage_core::runner::{self, OUTPUT_LIMIT, Request, Step};
 use aiusage_core::{
-    ProviderId, QueryOptions, Status, TroubleSeverity, UsageWindow, is_locked, query,
+    AlertKind, Alerts, ProviderId, QueryOptions, SnapshotDTO, Status, TroubleSeverity, UsageWindow,
+    WindowKind, is_locked, query,
 };
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
@@ -52,6 +53,30 @@ fn main() {
         (
             "opencode stopped service asks for a manual check",
             opencode_service_stopped,
+        ),
+        (
+            "an expired reset from codex is not a recovery",
+            codex_expired_reset,
+        ),
+        (
+            "an expired reset from claude is not a recovery",
+            claude_expired_reset,
+        ),
+        (
+            "an expired reset from the claude statusLine cache is not a recovery",
+            status_line_expired_reset,
+        ),
+        (
+            "an expired reset from opencode is not a recovery",
+            opencode_expired_reset,
+        ),
+        (
+            "an expired reset from antigravity is not a recovery",
+            antigravity_expired_reset,
+        ),
+        (
+            "an expired reset from kiro is neither a limit nor a recovery",
+            kiro_expired_reset,
         ),
     ];
     let mut failed = 0;
@@ -545,6 +570,157 @@ fn opencode_service_stopped() {
         &fake.calls()[2..],
         ["--version", "api experimental.usage.limits"]
     );
+}
+
+const MINUTE: i64 = 60_000;
+
+fn now_ms() -> i64 {
+    jiff::Timestamp::now().as_millisecond()
+}
+
+fn iso(ms: i64) -> String {
+    jiff::Timestamp::from_millisecond(ms).unwrap().to_string()
+}
+
+fn recovered_after_full(snap: &SnapshotDTO) -> Vec<(String, WindowKind)> {
+    assert_eq!(snap.status, Status::Ok, "{snap:?}");
+    let now = now_ms();
+    let earlier = now - 5 * MINUTE;
+    let mut full = snap.clone();
+    full.observed_at = Some(earlier);
+    for w in full.windows_mut().filter(|w| w.is_some()) {
+        *w = Some(UsageWindow::new(95.0, Some(now - MINUTE)));
+    }
+    let mut alerts = Alerts::default();
+    alerts.observe(&full, 90.0, earlier);
+    alerts
+        .observe(snap, 90.0, now)
+        .events
+        .into_iter()
+        .map(|a| {
+            assert_eq!(a.kind, AlertKind::Recovered, "{a:?}");
+            (a.group, a.window)
+        })
+        .collect()
+}
+
+fn top(kind: WindowKind) -> (String, WindowKind) {
+    (String::new(), kind)
+}
+
+fn assert_blank(w: &Option<UsageWindow>) {
+    assert_eq!(*w, Some(UsageWindow::new(0.0, None)));
+}
+
+fn codex_expired_reset() {
+    let fake = FakeEnv::new("codex-expired", "fake-codex");
+    let s = now_ms() / 1000;
+    fake.answer(&format!(
+        "{{\"id\":1,\"result\":{{}}}}\n{{\"method\":\"skills/changed\"}}\n{{\"id\":2,\"result\":{{\"rateLimits\":{{\"primary\":{{\"usedPercent\":71,\"windowDurationMins\":300,\"resetsAt\":{}}},\"secondary\":{{\"usedPercent\":3,\"windowDurationMins\":10080,\"resetsAt\":{}}}}}}}}}\n",
+        s - 60,
+        s + 86_400
+    ));
+    let snap = query(ProviderId::Codex, &fake_options(ProviderId::Codex, false));
+    assert_blank(&snap.five_hour);
+    assert_eq!(recovered_after_full(&snap), [top(WindowKind::SevenDay)]);
+}
+
+fn claude_expired_reset() {
+    let fake = FakeEnv::new("claude-expired", "fake-cli");
+    let now = now_ms();
+    let (past, ahead) = (iso(now - MINUTE), iso(now + 1440 * MINUTE));
+    fake.answer(&format!(
+        "{{\"type\":\"system\",\"usage_report\":{{\"rate_limits\":{{\"limits\":[{{\"kind\":\"session\",\"percent\":71,\"resets_at\":\"{past}\"}},{{\"kind\":\"weekly_all\",\"percent\":3,\"resets_at\":\"{ahead}\"}},{{\"kind\":\"weekly_scoped\",\"percent\":71,\"resets_at\":\"{past}\"}}],\"extra_usage\":{{\"is_enabled\":true,\"utilization\":71,\"resets_at\":\"{past}\"}}}}}}}}\n"
+    ));
+    let snap = query(ProviderId::Claude, &fake_options(ProviderId::Claude, false));
+    assert_blank(&snap.five_hour);
+    assert_blank(&snap.model_weekly);
+    assert_blank(&snap.extra_usage);
+    assert_eq!(recovered_after_full(&snap), [top(WindowKind::SevenDay)]);
+}
+
+fn status_line_expired_reset() {
+    let fake = FakeEnv::new("statusline-expired", "fake-cli");
+    let file = fake.dir.join("claude-statusline.json");
+    let s = now_ms() / 1000;
+    fs::write(
+        &file,
+        format!(
+            r#"{{"rate_limits":{{"five_hour":{{"used_percentage":71,"resets_at":{}}},"seven_day":{{"used_percentage":3,"resets_at":{}}}}}}}"#,
+            s - 60,
+            s + 86_400
+        ),
+    )
+    .unwrap();
+    let mut opts = fake_options(ProviderId::Claude, false);
+    opts.claude_status_line_file = Some(file);
+    let snap = query(ProviderId::Claude, &opts);
+    assert!(fake.calls().is_empty());
+    assert_blank(&snap.five_hour);
+    assert_eq!(recovered_after_full(&snap), [top(WindowKind::SevenDay)]);
+}
+
+fn opencode_expired_reset() {
+    let fake = FakeEnv::new("opencode-expired", "fake-cli");
+    let now = now_ms();
+    let (past, ahead) = (now - MINUTE, now + 1440 * MINUTE);
+    fake.answer(&format!(
+        r#"{{"data":{{"go":{{"rolling":{{"percent":71,"resetsAt":{past}}},"weekly":{{"percent":3,"resetsAt":{ahead}}},"monthly":{{"percent":71,"limited":true,"resetsAt":{past}}}}}}}}}"#
+    ));
+    let snap = query(
+        ProviderId::Opencode,
+        &fake_options(ProviderId::Opencode, true),
+    );
+    assert_blank(&snap.five_hour);
+    assert_blank(&snap.monthly);
+    assert_eq!(recovered_after_full(&snap), [top(WindowKind::SevenDay)]);
+}
+
+fn antigravity_expired_reset() {
+    let fake = FakeEnv::new("antigravity-expired", "fake-cli");
+    let now = now_ms();
+    let (past, ahead) = (iso(now - MINUTE), iso(now + 1440 * MINUTE));
+    fake.answer(&format!(
+        r#"{{"status":"SUCCESS","command":{{"data":{{"groups":[{{"name":"A","buckets":[{{"window":"5h","remaining_fraction":0.29,"reset_time":"{past}"}},{{"window":"weekly","remaining_fraction":0.97,"reset_time":"{ahead}"}}]}},{{"name":"B","buckets":[{{"window":"5h","remaining_fraction":1.0}},{{"window":"weekly","remaining_fraction":0.29,"reset_time":"{past}"}}]}}]}}}}}}"#
+    ));
+    let snap = query(
+        ProviderId::Antigravity,
+        &fake_options(ProviderId::Antigravity, false),
+    );
+    assert_blank(&snap.slots[0].five_hour);
+    assert_blank(&snap.slots[1].five_hour);
+    assert_blank(&snap.slots[1].seven_day);
+    assert_eq!(
+        recovered_after_full(&snap),
+        [
+            ("A".to_string(), WindowKind::SevenDay),
+            ("B".to_string(), WindowKind::FiveHour),
+        ]
+    );
+}
+
+fn kiro_expired_reset() {
+    let fake = FakeEnv::new("kiro-expired", "fake-cli");
+    let day = &iso(now_ms() - 1440 * MINUTE)[..10];
+    for (used, percent) in [(9500, 95.0), (300, 3.0)] {
+        fake.answer(&format!(
+            "Estimated Usage | resets on {day} | KIRO POWER\nCredits ({used} of 10000 covered in plan)\n"
+        ));
+        let snap = query(ProviderId::Kiro, &fake_options(ProviderId::Kiro, false));
+        assert_eq!(snap.status, Status::Ok, "{snap:?}");
+        let monthly = snap.monthly.clone().unwrap();
+        assert_eq!(
+            (monthly.used_percent, monthly.resets_at),
+            (percent, None),
+            "the screen keeps the reported amount"
+        );
+        assert_eq!(
+            Alerts::default().observe(&snap, 90.0, now_ms()).events,
+            [],
+            "{used}"
+        );
+        assert_eq!(recovered_after_full(&snap), [], "{used}");
+    }
 }
 
 fn assert_gone(pid: u32) {

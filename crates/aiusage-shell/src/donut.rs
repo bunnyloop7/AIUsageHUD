@@ -56,6 +56,45 @@ pub fn render(percent: Option<f64>, fill: [u8; 4], track: [u8; 4]) -> Vec<u8> {
     rgba
 }
 
+pub fn badge(rgba: &mut [u8], color: [u8; 4]) {
+    const DOT: f64 = 6.0;
+    const CLEAR: f64 = 9.0;
+    let (cx, cy) = (f64::from(SIZE) - 7.0, 7.0);
+    let step = 1.0 / f64::from(SAMPLES);
+    let total = f64::from(SAMPLES * SAMPLES);
+    for (i, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (px, py) = (i as u32 % SIZE, i as u32 / SIZE);
+        let (mut dot, mut keep) = (0.0, 0.0);
+        for sy in 0..SAMPLES {
+            for sx in 0..SAMPLES {
+                let dx = f64::from(px) + (f64::from(sx) + 0.5) * step - cx;
+                let dy = f64::from(py) + (f64::from(sy) + 0.5) * step - cy;
+                let r = dx.hypot(dy);
+                if r <= DOT {
+                    dot += 1.0;
+                } else if r > CLEAR {
+                    keep += 1.0;
+                }
+            }
+        }
+        if keep == total {
+            continue;
+        }
+        let a_dot = dot / total * f64::from(color[3]);
+        let a_keep = keep / total * f64::from(pixel[3]);
+        let alpha = a_dot + a_keep;
+        if alpha <= 0.0 {
+            pixel.copy_from_slice(&[0, 0, 0, 0]);
+            continue;
+        }
+        for c in 0..3 {
+            pixel[c] = ((f64::from(color[c]) * a_dot + f64::from(pixel[c]) * a_keep) / alpha)
+                .round() as u8;
+        }
+        pixel[3] = alpha.round().min(255.0) as u8;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,5 +122,18 @@ mod tests {
         let empty = render(None, FILL, TRACK);
         assert_eq!(pixel(&empty, 28, 16), TRACK);
         assert_eq!(render(Some(250.0), FILL, TRACK), full);
+    }
+
+    #[test]
+    fn a_badge_dot_sits_on_a_clear_ring_in_the_top_right_corner() {
+        let green = [34, 197, 94, 255];
+        let mut img = render(Some(100.0), FILL, TRACK);
+        let plain = img.clone();
+        badge(&mut img, green);
+        assert_eq!(img.len(), plain.len());
+        assert_eq!(pixel(&img, 25, 6), green);
+        assert_eq!(pixel(&img, 17, 6)[3], 0);
+        assert_eq!(pixel(&img, 3, 16), pixel(&plain, 3, 16));
+        assert_eq!(pixel(&img, 16, 28), pixel(&plain, 16, 28));
     }
 }

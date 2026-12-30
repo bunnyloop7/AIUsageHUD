@@ -32,6 +32,7 @@ fn keepable(snap: &SnapshotDTO) -> Option<SnapshotDTO> {
         blocked_by: None,
         active_group: None,
         details: Vec::new(),
+        alert: None,
         ..snap.clone()
     })
 }
@@ -153,8 +154,10 @@ mod tests {
             5_000,
         );
         assert!(shown.compact.is_some() && shown.headline.is_some());
+        shown.alert = Some(crate::alerts::AlertKind::Limit);
         assert!(cache.record(&shown));
         let text = cache.to_json();
+        assert!(!text.contains("\"alert\""));
         assert!(
             !text.contains("compact") && !text.contains("headline") && !text.contains("outlook")
         );

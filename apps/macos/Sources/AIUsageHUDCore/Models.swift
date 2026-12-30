@@ -208,6 +208,7 @@ public struct Snapshot: Codable, Equatable, Sendable {
     public var blockedBy: BlockedBy?
     public var activeGroup: String?
     public var details: [Headline]?
+    public var alert: AlertKind?
 
     public init(
         provider: String,
@@ -232,7 +233,8 @@ public struct Snapshot: Codable, Equatable, Sendable {
         recommendedNext: Bool? = nil,
         blockedBy: BlockedBy? = nil,
         activeGroup: String? = nil,
-        details: [Headline]? = nil
+        details: [Headline]? = nil,
+        alert: AlertKind? = nil
     ) {
         self.provider = provider
         self.status = status
@@ -257,6 +259,7 @@ public struct Snapshot: Codable, Equatable, Sendable {
         self.blockedBy = blockedBy
         self.activeGroup = activeGroup
         self.details = details
+        self.alert = alert
     }
 
     public var isLocked: Bool { locked ?? false }
@@ -308,11 +311,13 @@ public struct Config: Codable, Equatable, Sendable {
     public var lastMonitor: String?
     public var claudeStatusLine: Bool
     public var antigravityGroup: String?
+    public var notifications: NotifyMode
+    public var quietHours: QuietHours?
 
     private enum CodingKeys: String, CodingKey {
         case providers, layout, compactWindows, display, resetFormat, appearance, highContrast, contentProtection
         case warnAt, critAt, language, topOffset, cliPaths, pinned, pill, shortcut, positions, lastMonitor
-        case claudeStatusLine, antigravityGroup, clickThrough, lockPosition
+        case claudeStatusLine, antigravityGroup, clickThrough, lockPosition, notifications, quietHours
     }
 
     public init(
@@ -337,7 +342,9 @@ public struct Config: Codable, Equatable, Sendable {
         positions: [String: Offset] = [:],
         lastMonitor: String? = nil,
         claudeStatusLine: Bool = false,
-        antigravityGroup: String? = nil
+        antigravityGroup: String? = nil,
+        notifications: NotifyMode = .off,
+        quietHours: QuietHours? = nil
     ) {
         self.providers = providers
         self.layout = layout
@@ -361,6 +368,8 @@ public struct Config: Codable, Equatable, Sendable {
         self.lastMonitor = lastMonitor
         self.claudeStatusLine = claudeStatusLine
         self.antigravityGroup = antigravityGroup
+        self.notifications = notifications
+        self.quietHours = quietHours
     }
 
     public init(from decoder: Decoder) throws {
@@ -387,6 +396,8 @@ public struct Config: Codable, Equatable, Sendable {
         lastMonitor = try c.decodeIfPresent(String.self, forKey: .lastMonitor)
         claudeStatusLine = try c.decodeIfPresent(Bool.self, forKey: .claudeStatusLine) ?? false
         antigravityGroup = try? c.decodeIfPresent(String.self, forKey: .antigravityGroup)
+        notifications = try c.decodeIfPresent(NotifyMode.self, forKey: .notifications) ?? .off
+        quietHours = try? c.decodeIfPresent(QuietHours.self, forKey: .quietHours)
     }
 }
 
@@ -482,6 +493,8 @@ public struct HubEventPayload: Decodable, Equatable, Sendable {
     public var snapshot: Snapshot?
     public var providers: [String]
     public var snapshots: [Snapshot]
+    public var onlyHidden: Bool?
+    public var notice: [String: NoticeText]?
 }
 
 public struct PatchResult: Decodable, Equatable, Sendable {

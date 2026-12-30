@@ -111,6 +111,7 @@ button {
 
 input[type="text"],
 input[type="number"],
+input[type="time"],
 select {
   width: 100%;
   min-height: var(--control-field);
@@ -158,6 +159,28 @@ button:disabled {
   display: flex;
   align-items: center;
   gap: var(--space-2);
+}
+
+.inline.quiet {
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  padding-inline-start: calc(16px + var(--space-2));
+}
+
+.quiet label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  white-space: nowrap;
+}
+
+.quiet input[type="time"] {
+  width: auto;
+}
+
+.quiet input:disabled {
+  opacity: var(--disabled);
 }
 
 #shortcut-value {

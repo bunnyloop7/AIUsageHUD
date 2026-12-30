@@ -1,6 +1,6 @@
 use crate::hud;
 use crate::platform;
-use aiusage_core::{HudConfig, Level, SnapshotDTO};
+use aiusage_core::{AlertKind, HudConfig, Level, SnapshotDTO};
 use aiusage_shell::donut;
 use aiusage_shell::i18n::{self, Lang};
 use std::sync::{Mutex, PoisonError};
@@ -17,9 +17,10 @@ pub struct Tray {
     protect: CheckMenuItem<Wry>,
     ghost: CheckMenuItem<Wry>,
     lock: CheckMenuItem<Wry>,
+    clear: MenuItem<Wry>,
     items: Vec<(MenuItem<Wry>, &'static str)>,
     lang: Mutex<Lang>,
-    shown: Mutex<(Option<(u32, Level)>, String)>,
+    shown: Mutex<(Mark, String)>,
 }
 
 const ITEMS: [(&str, &str); 5] = [
@@ -31,8 +32,11 @@ const ITEMS: [(&str, &str); 5] = [
 ];
 
 type Top = Option<(f64, Level)>;
+type Mark = (Option<(u32, Level)>, Option<AlertKind>);
 
-fn image(top: Top) -> Image<'static> {
+const RECOVERED: [u8; 4] = [34, 197, 94, 255];
+
+fn image(top: Top, badge: Option<AlertKind>) -> Image<'static> {
     let (fill, track) = if TEMPLATE {
         ([0, 0, 0, 255], [0, 0, 0, 90])
     } else {
@@ -41,26 +45,52 @@ fn image(top: Top) -> Image<'static> {
             [142, 142, 147, 150],
         )
     };
-    Image::new_owned(
-        donut::render(top.map(|(p, _)| p), fill, track),
-        donut::SIZE,
-        donut::SIZE,
-    )
+    let mut rgba = donut::render(top.map(|(p, _)| p), fill, track);
+    if let Some(kind) = badge {
+        let color = match kind {
+            _ if TEMPLATE => fill,
+            AlertKind::Limit => donut::color(Level::Danger),
+            AlertKind::Recovered => RECOVERED,
+        };
+        donut::badge(&mut rgba, color);
+    }
+    Image::new_owned(rgba, donut::SIZE, donut::SIZE)
 }
 
 pub fn summary(lang: Lang, snaps: &[SnapshotDTO]) -> (Top, String) {
     let mut top: Top = None;
     let mut lines = vec!["AIUsageHUD".to_string()];
-    for h in snaps.iter().filter_map(|s| s.headline.as_ref()) {
+    for (s, h) in snaps
+        .iter()
+        .filter_map(|s| s.headline.as_ref().map(|h| (s, h)))
+    {
         if top.is_none_or(|(p, _)| h.percent > p) {
             top = Some((h.percent, h.level));
         }
-        lines.push(format!("{} {} {:.0}%", h.name, h.label, h.percent));
+        let mut line = format!("{} {} {:.0}%", h.name, h.label, h.percent);
+        if let Some(kind) = s.alert {
+            let key = match kind {
+                AlertKind::Limit => "tray.alert.limit",
+                AlertKind::Recovered => "tray.alert.recovered",
+            };
+            line = format!("{line} · {}", i18n::text(lang, key));
+        }
+        lines.push(line);
     }
     if top.is_none() {
         lines.push(i18n::text(lang, "tray.empty"));
     }
     (top, lines.join("\n"))
+}
+
+pub fn badge(snaps: &[SnapshotDTO]) -> Option<AlertKind> {
+    let mut alerts = snaps.iter().filter_map(|s| s.alert);
+    let first = alerts.next()?;
+    if first == AlertKind::Limit || alerts.any(|k| k == AlertKind::Limit) {
+        Some(AlertKind::Limit)
+    } else {
+        Some(first)
+    }
 }
 
 pub fn build(app: &AppHandle, lang: Lang, config: &HudConfig) -> tauri::Result<Tray> {
@@ -94,6 +124,13 @@ pub fn build(app: &AppHandle, lang: Lang, config: &HudConfig) -> tauri::Result<T
         config.lock_position,
         None::<&str>,
     )?;
+    let clear = MenuItem::with_id(
+        app,
+        "clearAlerts",
+        t("tray.clearAlerts"),
+        false,
+        None::<&str>,
+    )?;
     let [toggle, settings, refresh, reset, quit] = [0, 1, 2, 3, 4].map(|i| &items[i].0);
     let menu = Menu::with_items(
         app,
@@ -105,6 +142,7 @@ pub fn build(app: &AppHandle, lang: Lang, config: &HudConfig) -> tauri::Result<T
             &ghost,
             &lock,
             &PredefinedMenuItem::separator(app)?,
+            &clear,
             refresh,
             reset,
             &PredefinedMenuItem::separator(app)?,
@@ -113,7 +151,7 @@ pub fn build(app: &AppHandle, lang: Lang, config: &HudConfig) -> tauri::Result<T
     )?;
     let (top, tip) = summary(lang, &[]);
     let icon = TrayIconBuilder::with_id("main")
-        .icon(image(top))
+        .icon(image(top, None))
         .icon_as_template(TEMPLATE)
         .tooltip(&tip)
         .menu(&menu)
@@ -136,19 +174,25 @@ pub fn build(app: &AppHandle, lang: Lang, config: &HudConfig) -> tauri::Result<T
         protect,
         ghost,
         lock,
+        clear,
         items,
         lang: Mutex::new(lang),
-        shown: Mutex::new((None, tip)),
+        shown: Mutex::new(((None, None), tip)),
     })
 }
 
 impl Tray {
     pub fn update(&self, lang: Lang, snaps: &[SnapshotDTO]) {
         let (top, tip) = summary(lang, snaps);
-        let key = top.map(|(p, l)| (p.round().clamp(0.0, 100.0) as u32, l));
+        let mark = badge(snaps);
+        let key = (
+            top.map(|(p, l)| (p.round().clamp(0.0, 100.0) as u32, l)),
+            mark,
+        );
         let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
         if shown.0 != key {
-            let _ = self.icon.set_icon(Some(image(top)));
+            let _ = self.icon.set_icon(Some(image(top, mark)));
+            let _ = self.clear.set_enabled(mark.is_some());
             if TEMPLATE {
                 let _ = self.icon.set_icon_as_template(true);
             }
@@ -179,7 +223,23 @@ impl Tray {
             let _ = self.protect.set_text(i18n::text(lang, "tray.protect"));
             let _ = self.ghost.set_text(i18n::text(lang, "tray.clickThrough"));
             let _ = self.lock.set_text(i18n::text(lang, "tray.lockPosition"));
+            let _ = self.clear.set_text(i18n::text(lang, "tray.clearAlerts"));
         }
+    }
+
+    #[cfg(windows)]
+    pub fn notify(&self, title: &str, body: &str) -> bool {
+        let (title, body) = (title.to_string(), body.to_string());
+        self.icon
+            .with_inner_tray_icon(move |icon| {
+                platform::balloon(icon.window_handle(), &title, &body)
+            })
+            .unwrap_or(false)
+    }
+
+    #[cfg(not(windows))]
+    pub fn notify(&self, _title: &str, _body: &str) -> bool {
+        false
     }
 
     pub fn protected(&self) -> bool {
@@ -199,6 +259,32 @@ impl Tray {
 mod tests {
     use super::*;
     use aiusage_core::{Look, Pace, ProviderId, Slot, UsageWindow, decorate};
+
+    #[test]
+    fn alerts_mark_the_badge_and_name_the_tool_in_the_tooltip() {
+        let mut snaps = [
+            SnapshotDTO::ok(ProviderId::Claude, 0),
+            SnapshotDTO::ok(ProviderId::Codex, 0),
+        ];
+        for s in &mut snaps {
+            s.five_hour = Some(UsageWindow::new(1.0, None));
+            decorate(s, Look::default(), &Pace::default(), 0);
+        }
+        assert_eq!(badge(&snaps), None);
+        snaps[1].alert = Some(AlertKind::Recovered);
+        assert_eq!(badge(&snaps), Some(AlertKind::Recovered));
+        snaps[0].alert = Some(AlertKind::Limit);
+        assert_eq!(badge(&snaps), Some(AlertKind::Limit));
+        assert_eq!(
+            summary(Lang::En, &snaps).1,
+            "AIUsageHUD\nClaude 5h 1% · limit warning\nCodex 5h 1% · reset"
+        );
+        let plain = image(summary(Lang::En, &snaps).0, None);
+        assert_ne!(
+            image(summary(Lang::En, &snaps).0, badge(&snaps)).rgba(),
+            plain.rgba()
+        );
+    }
 
     #[test]
     fn summary_lists_the_tightest_limit_per_tool() {

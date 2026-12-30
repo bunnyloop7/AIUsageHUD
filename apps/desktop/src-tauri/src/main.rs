@@ -84,9 +84,13 @@ fn main() {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             let handle = app.handle().clone();
-            let hub = Arc::new(Hub::new(fixture, store, move |snap, providers, all| {
-                hud::publish(&handle, snap, providers, all);
-            }));
+            let notified = app.handle().clone();
+            let hub = Arc::new(
+                Hub::new(fixture, store, move |snap, providers, all| {
+                    hud::publish(&handle, snap, providers, all);
+                })
+                .notifying(move |notice| hud::notify(&notified, notice)),
+            );
             app.manage(Arc::clone(&hub));
             let config = hub.config();
             let lang = app.state::<hud::Shell>().lang(&config);

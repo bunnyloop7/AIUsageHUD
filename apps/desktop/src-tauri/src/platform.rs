@@ -114,7 +114,10 @@ mod windows {
     };
     use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
     use windows_sys::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
-    use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+    use windows_sys::Win32::UI::Shell::{
+        DefSubclassProc, NIF_INFO, NIIF_INFO, NIIF_RESPECT_QUIET_TIME, NIM_MODIFY, NOTIFYICONDATAW,
+        SetWindowSubclass, Shell_NotifyIconW,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DEVICE_NOTIFY_WINDOW_HANDLE, GWL_EXSTYLE, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOP,
         HWND_TOPMOST, IsWindowVisible, MA_NOACTIVATE, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
@@ -426,6 +429,24 @@ mod windows {
             .collect()
     }
 
+    pub fn balloon(tray: HWND, title: &str, body: &str) -> bool {
+        fn fill<const N: usize>(into: &mut [u16; N], text: &str) {
+            for (slot, unit) in into.iter_mut().zip(text.encode_utf16().take(N - 1)) {
+                *slot = unit;
+            }
+        }
+        let mut data: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+        data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        data.hWnd = tray;
+        data.uFlags = NIF_INFO;
+        data.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
+        fill(&mut data.szInfoTitle, title);
+        fill(&mut data.szInfo, body);
+        (1..=8).any(|id| {
+            data.uID = id;
+            unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) != 0 }
+        })
+    }
     pub fn activate(_app: &AppHandle) {}
 
     pub fn copy_text(window: &WebviewWindow, text: &str) -> Result<(), String> {

@@ -5,6 +5,8 @@ import {
   invalidText,
   missingWindows,
   moved,
+  QUIET_DEFAULT,
+  quietEdit,
   shortcutFrom,
   statusLinePath,
   statusOf,
@@ -58,6 +60,11 @@ const CHOICES: Record<string, Choice[]> = {
     ["auto", "settings.language.auto"],
     ["ko", "settings.language.ko"],
     ["en", "settings.language.en"],
+  ],
+  notifications: [
+    ["off", "settings.notifications.off"],
+    ["whenHidden", "settings.notifications.whenHidden"],
+    ["always", "settings.notifications.always"],
   ],
 };
 
@@ -156,6 +163,29 @@ function button(id: string, label: string, onClick: () => void, aria?: string): 
   return b;
 }
 
+function quietHours(): HTMLElement {
+  const on = el("input", { type: "checkbox", id: "f-quietHours" });
+  on.addEventListener("change", () => void patch({ quietHours: on.checked ? QUIET_DEFAULT : null }));
+  const time = (edge: "start" | "end") => {
+    const input = el("input", { type: "time", id: `f-quiet-${edge}` });
+    input.addEventListener("change", () => {
+      const next = quietEdit(state?.config.quietHours ?? QUIET_DEFAULT, edge, input.value);
+      if (next === "same") {
+        errors.set("quietHours", t("settings.quiet.same"));
+        paintErrors();
+      } else if (next) void patch({ quietHours: next });
+    });
+    return el("label", { for: input.id }, t(`settings.quiet.${edge}`), input);
+  };
+  return el(
+    "div",
+    { class: "field" },
+    el("div", { class: "inline" }, on, el("label", { for: on.id }, t("settings.quiet"))),
+    el("div", { class: "inline quiet" }, time("start"), time("end")),
+    errorSlot("quietHours"),
+  );
+}
+
 function toolItem(tool: Tool): HTMLElement {
   const id = tool.id;
   const on = el("input", { type: "checkbox", id: `on-${id}` });
@@ -252,6 +282,16 @@ function build(): void {
       number("critAt", "settings.critAt", 1, 100),
       select("language", "settings.language"),
       number("topOffset", "settings.topOffset", 0, 1000),
+    ),
+    section(
+      "settings.notifications",
+      el("p", { class: "note", id: "note-alerts" }, t("settings.notifications.note")),
+      select(
+        "notifications",
+        "settings.notifications.mode",
+        t(s.platform === "macos" ? "settings.notifications.macos" : "settings.notifications.windows"),
+      ),
+      quietHours(),
     ),
     section(
       "settings.window",
@@ -388,6 +428,14 @@ function update(): void {
   setValue("clickThrough", c.clickThrough);
   setValue("lockPosition", c.lockPosition);
   setValue("claudeStatusLine", c.claudeStatusLine);
+  setValue("notifications", c.notifications);
+  setValue("quietHours", c.quietHours !== null);
+  for (const edge of ["start", "end"] as const) {
+    const input = find<HTMLInputElement>(`f-quiet-${edge}`);
+    if (!input) continue;
+    input.disabled = c.quietHours === null;
+    if (document.activeElement !== input && !errors.has("quietHours")) input.value = (c.quietHours ?? QUIET_DEFAULT)[edge];
+  }
   const protect = find<HTMLInputElement>("f-contentProtection");
   if (protect) protect.disabled = !s.protectionSupported;
   const autostart = find<HTMLInputElement>("f-autostart");

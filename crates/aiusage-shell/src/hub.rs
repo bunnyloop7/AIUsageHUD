@@ -1,4 +1,6 @@
 use crate::i18n::Lang;
+use crate::notice::Notification;
+use aiusage_core::alerts::{ALERTS_FILE, delivery, local_minute};
 use aiusage_core::cache::CACHE_FILE;
 use aiusage_core::config::{ConfigState, Rejected};
 use aiusage_core::locks::LOCKS_FILE;
@@ -6,9 +8,9 @@ use aiusage_core::pace::PACE_FILE;
 use aiusage_core::poll::SCAN_EVERY;
 use aiusage_core::providers::claude::STATUS_LINE_FILE;
 use aiusage_core::{
-    Cache, HudConfig, Outcome, Pace, Poller, ProviderId, QueryOptions, SnapshotDTO, Start, Store,
-    UsageWindow, activity, apply_recommendations, decorate, discover, format_summary, load_config,
-    mark_resets, merge_snapshot, persist_locks, query, save_config,
+    Alerts, Cache, HudConfig, Outcome, Pace, Poller, ProviderId, QueryOptions, SnapshotDTO, Start,
+    Store, UsageWindow, activity, apply_recommendations, decorate, discover, format_summary,
+    load_config, mark_resets, merge_snapshot, persist_locks, query, save_config,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -25,6 +27,7 @@ const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
 const STATUS_LINE_ENV: &str = "AIUSAGEHUD_CLAUDE_STATUSLINE";
 
 type Publish = Box<dyn Fn(Option<&SnapshotDTO>, &[ProviderId], &[SnapshotDTO]) + Send + Sync>;
+type Notify = Box<dyn Fn(&Notification) + Send + Sync>;
 
 pub struct Hub {
     inner: Mutex<Inner>,
@@ -37,6 +40,7 @@ pub struct Hub {
     closed: AtomicBool,
     publishing: AtomicUsize,
     publish: Publish,
+    notify: Option<Notify>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -86,6 +90,7 @@ struct Inner {
     snapshots: BTreeMap<ProviderId, SnapshotDTO>,
     cache: Cache,
     pace: Pace,
+    alerts: Alerts,
     next_scan: i64,
     dirty: bool,
     stopped: bool,
@@ -102,6 +107,9 @@ impl Inner {
             .iter()
             .filter_map(|p| self.snapshots.get(p).cloned())
             .collect();
+        for snap in &mut list {
+            snap.alert = self.alerts.kind_of(snap.provider);
+        }
         apply_recommendations(&mut list, self.config.warn_at, now_ms());
         list
     }
@@ -220,6 +228,7 @@ impl Hub {
         let mut issue = Some(SaveIssue::Session);
         let mut cache = Cache::default();
         let mut pace = Pace::default();
+        let mut alerts = Alerts::default();
         if let Some(list) = &fixture {
             for p in &mut config.providers {
                 p.enabled = list.iter().any(|s| s.provider == p.id);
@@ -251,6 +260,7 @@ impl Hub {
             config = loaded.config;
             cache = Cache::load(store);
             pace = Pace::load(store, now);
+            alerts = Alerts::load(store);
             persist_locks(store.path(LOCKS_FILE));
         }
         let snapshots = cache
@@ -259,6 +269,7 @@ impl Hub {
             .map(|mut s| {
                 let look = config.look(s.provider);
                 decorate(&mut s, look, &pace, now);
+                s.alert = alerts.kind_of(s.provider);
                 (s.provider, s)
             })
             .collect();
@@ -271,6 +282,7 @@ impl Hub {
                 snapshots,
                 cache,
                 pace,
+                alerts,
                 next_scan: now,
                 dirty: false,
                 stopped: false,
@@ -284,6 +296,7 @@ impl Hub {
             closed: AtomicBool::new(false),
             publishing: AtomicUsize::new(0),
             publish: Box::new(publish),
+            notify: None,
         }
     }
 
@@ -301,6 +314,36 @@ impl Hub {
         self.lock().providers()
     }
 
+    pub fn notifying(mut self, notify: impl Fn(&Notification) + Send + Sync + 'static) -> Hub {
+        self.notify = Some(Box::new(notify));
+        self
+    }
+
+    pub fn acknowledge(&self, provider: Option<ProviderId>) {
+        let mut inner = self.lock();
+        if !inner.alerts.acknowledge(provider) {
+            return;
+        }
+        self.save_alerts(&inner.alerts);
+        let Inner {
+            snapshots, alerts, ..
+        } = &mut *inner;
+        for snap in snapshots.values_mut() {
+            snap.alert = alerts.kind_of(snap.provider);
+        }
+        let (providers, all) = (inner.providers(), inner.ordered());
+        drop(inner);
+        self.emit(None, &providers, &all);
+    }
+
+    fn save_alerts(&self, alerts: &Alerts) {
+        if let Some(store) = &self.store
+            && let Err(e) = alerts.save(store)
+        {
+            eprintln!("the {ALERTS_FILE} file could not be written: {e}");
+        }
+    }
+
     pub fn snapshots(&self) -> Vec<SnapshotDTO> {
         self.lock().ordered()
     }
@@ -310,7 +353,10 @@ impl Hub {
     }
 
     pub fn snapshot(&self, provider: ProviderId) -> Option<SnapshotDTO> {
-        self.lock().snapshots.get(&provider).cloned()
+        let inner = self.lock();
+        let mut snap = inner.snapshots.get(&provider).cloned()?;
+        snap.alert = inner.alerts.kind_of(provider);
+        Some(snap)
     }
 
     pub fn summary(&self, provider: ProviderId, lang: Lang) -> Option<String> {
@@ -641,7 +687,7 @@ impl Hub {
     }
 
     fn store(&self, mut fresh: SnapshotDTO, merge: bool) {
-        let (merged, providers, all) = {
+        let (merged, providers, all, notice) = {
             let mut inner = self.lock();
             let now = now_ms();
             if merge {
@@ -661,6 +707,29 @@ impl Hub {
             }
             let look = inner.config.look(merged.provider);
             decorate(&mut merged, look, &inner.pace, now);
+            let crit_at = inner.config.crit_at;
+            let observed = if inner.config.is_enabled(merged.provider) {
+                inner.alerts.observe(&merged, crit_at, now)
+            } else {
+                Default::default()
+            };
+            if observed.changed {
+                self.save_alerts(&inner.alerts);
+            }
+            merged.alert = inner.alerts.kind_of(merged.provider);
+            let notice = (self.fixture.is_none() && !observed.events.is_empty())
+                .then(|| {
+                    delivery(
+                        inner.config.notifications,
+                        inner.config.quiet_hours,
+                        local_minute(now),
+                    )
+                })
+                .flatten()
+                .map(|only_hidden| Notification {
+                    only_hidden,
+                    alerts: observed.events,
+                });
             if inner.cache.record(&merged)
                 && let Some(store) = &self.store
                 && let Err(e) = inner.cache.save(store)
@@ -672,17 +741,25 @@ impl Hub {
             merged.recommended_next = all
                 .iter()
                 .any(|s| s.provider == merged.provider && s.recommended_next);
-            (merged, inner.providers(), all)
+            (merged, inner.providers(), all, notice)
         };
         self.emit(Some(&merged), &providers, &all);
+        if let (Some(notice), Some(notify)) = (notice, &self.notify) {
+            self.publishing.fetch_add(1, Ordering::SeqCst);
+            let _busy = Busy(&self.publishing);
+            if !self.closed.load(Ordering::SeqCst) {
+                notify(&notice);
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aiusage_core::alerts::ALERTS_FILE;
     use aiusage_core::config::CONFIG_FILE;
-    use aiusage_core::{Headline, Level, Look, Outlook, Slot, Status, WindowKind};
+    use aiusage_core::{AlertKind, Headline, Level, Look, Outlook, Slot, Status, WindowKind};
     use serde_json::json;
 
     fn fixture() -> Vec<SnapshotDTO> {
@@ -1162,6 +1239,176 @@ mod tests {
             activity::latest(ProviderId::Claude)
         );
         let _ = std::fs::remove_dir_all(store.dir());
+    }
+
+    fn noticing(store: Option<Store>, fixture: Option<Vec<SnapshotDTO>>) -> (Hub, Notices) {
+        let notices: Notices = Arc::default();
+        let sink = Arc::clone(&notices);
+        let hub = Hub::new(fixture, store, quiet)
+            .notifying(move |n| sink.lock().unwrap().push(n.clone()));
+        (hub, notices)
+    }
+
+    type Notices = Arc<Mutex<Vec<Notification>>>;
+
+    fn codex(at: i64, p: f64, reset: i64) -> SnapshotDTO {
+        let mut s = SnapshotDTO::ok(ProviderId::Codex, at);
+        s.five_hour = Some(UsageWindow::new(p, Some(reset)));
+        s
+    }
+
+    #[test]
+    fn alerts_badge_the_tool_until_dismissed_and_survive_a_restart() {
+        let store = scratch("alerts");
+        let mut config = HudConfig::default();
+        config.reconcile(&[ProviderId::Codex]);
+        save_config(&store, &config).unwrap();
+        let (hub, notices) = noticing(Some(store.clone()), None);
+        let (now, hour) = (now_ms(), 3_600_000);
+        let alert = |hub: &Hub| hub.snapshots()[0].alert;
+        hub.store(codex(now, 50.0, now + hour), true);
+        assert_eq!(alert(&hub), None);
+        hub.store(codex(now + 1, 95.0, now + hour), true);
+        assert_eq!(alert(&hub), Some(AlertKind::Limit));
+        assert!(notices.lock().unwrap().is_empty(), "off by default");
+        assert!(store.read(ALERTS_FILE).unwrap().is_some());
+
+        let (again, resent) = noticing(Some(store.clone()), None);
+        assert_eq!(again.snapshots()[0].alert, Some(AlertKind::Limit));
+        again
+            .patch(&patch(json!({"notifications": "always", "critAt": 80})))
+            .unwrap();
+        again.store(codex(now_ms() + 2, 96.0, now + hour), true);
+        assert!(resent.lock().unwrap().is_empty());
+        again.acknowledge(Some(ProviderId::Codex));
+        assert_eq!(alert(&again), None);
+
+        let (third, _) = noticing(Some(store.clone()), None);
+        assert_eq!(third.snapshots()[0].alert, None);
+        let _ = std::fs::remove_dir_all(store.dir());
+    }
+
+    #[test]
+    fn a_window_that_expired_at_the_source_keeps_the_limit_badge() {
+        let (hub, notices) = noticing(None, None);
+        let (now, hour) = (now_ms(), 3_600_000);
+        hub.patch(&patch(json!({
+            "notifications": "always",
+            "providers": [{"id": "codex", "enabled": true}]
+        })))
+        .unwrap();
+        let badge = |hub: &Hub| hub.snapshot(ProviderId::Codex).unwrap().alert;
+        let mut full = codex(now, 95.0, 0);
+        full.five_hour = Some(UsageWindow::new(95.0, None));
+        hub.store(full, true);
+        let mut expired = codex(now + 1, 71.0, now - hour);
+        expired.five_hour = expired.five_hour.map(|w| w.normalized(now));
+        hub.store(expired, true);
+        assert_eq!(badge(&hub), Some(AlertKind::Limit));
+        assert_eq!(notices.lock().unwrap().len(), 1);
+        let mut blank = codex(now + 2, 0.0, 0);
+        blank.five_hour = Some(UsageWindow::new(0.0, None));
+        hub.store(blank, true);
+        assert_eq!(badge(&hub), Some(AlertKind::Recovered));
+        assert_eq!(notices.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_late_answer_from_a_switched_off_tool_raises_nothing() {
+        let store = scratch("late");
+        let (hub, notices) = noticing(Some(store.clone()), None);
+        let (now, hour) = (now_ms(), 3_600_000);
+        let tools = |codex: bool| {
+            patch(json!({"notifications": "always", "providers": [
+                {"id": "codex", "enabled": codex},
+                {"id": "kiro", "enabled": true}
+            ]}))
+        };
+        let badge = |hub: &Hub| hub.snapshot(ProviderId::Codex).unwrap().alert;
+        hub.patch(&tools(false)).unwrap();
+        hub.store(codex(now, 95.0, now + hour), true);
+        assert!(notices.lock().unwrap().is_empty());
+        assert_eq!(badge(&hub), None);
+        assert_eq!(store.read(ALERTS_FILE).unwrap(), None);
+
+        hub.patch(&tools(true)).unwrap();
+        hub.store(codex(now + 1, 95.0, now + hour), true);
+        assert_eq!(notices.lock().unwrap().len(), 1);
+        let saved = store.read(ALERTS_FILE).unwrap();
+
+        hub.patch(&tools(false)).unwrap();
+        hub.store(codex(now + 2, 1.0, now + 6 * hour), true);
+        assert_eq!(notices.lock().unwrap().len(), 1);
+        assert_eq!(badge(&hub), Some(AlertKind::Limit));
+        assert_eq!(store.read(ALERTS_FILE).unwrap(), saved);
+        let _ = std::fs::remove_dir_all(store.dir());
+    }
+
+    #[test]
+    fn dismissing_publishes_the_new_badges() {
+        let seen = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&seen);
+        let hub = Hub::new(None, None, move |s, _, all| {
+            if s.is_none() && all.iter().all(|s| s.alert.is_none()) {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        hub.patch(&patch(
+            json!({"providers": [{"id": "codex", "enabled": true}]}),
+        ))
+        .unwrap();
+        let before = seen.load(Ordering::SeqCst);
+        hub.store(codex(now_ms(), 95.0, now_ms() + 3_600_000), true);
+        hub.acknowledge(None);
+        assert_eq!(seen.load(Ordering::SeqCst), before + 1);
+        hub.acknowledge(None);
+        assert_eq!(seen.load(Ordering::SeqCst), before + 1);
+    }
+
+    #[test]
+    fn notifications_follow_the_mode_and_quiet_hours() {
+        let (hub, notices) = noticing(None, None);
+        let (now, hour) = (now_ms(), 3_600_000);
+        hub.patch(&patch(json!({
+            "notifications": "whenHidden",
+            "providers": [{"id": "codex", "enabled": true}]
+        })))
+        .unwrap();
+        assert_eq!(hub.providers(), [ProviderId::Codex]);
+        hub.store(codex(now, 95.0, now + hour), true);
+        let sent = notices.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].only_hidden);
+        assert_eq!(sent[0].alerts[0].kind, AlertKind::Limit);
+        hub.store(codex(now + 1, 97.0, now + hour), true);
+        assert_eq!(notices.lock().unwrap().len(), 1);
+
+        let minute = aiusage_core::alerts::local_minute(now_ms());
+        let clock = |m: u16| format!("{:02}:{:02}", m / 60 % 24, m % 60);
+        hub.patch(&patch(json!({
+            "notifications": "always",
+            "quietHours": {"start": clock(minute + 1440 - 60), "end": clock(minute + 60)}
+        })))
+        .unwrap();
+        hub.store(codex(now + 2, 1.0, now + 6 * hour), true);
+        assert_eq!(notices.lock().unwrap().len(), 1);
+        assert_eq!(
+            hub.lock().snapshots[&ProviderId::Codex].alert,
+            Some(AlertKind::Recovered)
+        );
+    }
+
+    #[test]
+    fn test_data_shows_badges_but_never_notifies() {
+        let (hub, notices) = noticing(None, Some(fixture()));
+        hub.patch(&patch(json!({"notifications": "always"})))
+            .unwrap();
+        hub.refresh();
+        hub.refresh();
+        let ag = hub.snapshot(ProviderId::Antigravity).unwrap();
+        assert_eq!(ag.alert, Some(AlertKind::Limit));
+        assert_eq!(hub.snapshot(ProviderId::Codex).unwrap().alert, None);
+        assert!(notices.lock().unwrap().is_empty());
     }
 
     #[test]

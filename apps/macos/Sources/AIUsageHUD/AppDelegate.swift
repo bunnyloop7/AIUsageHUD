@@ -34,6 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         store.bridge = bridge
+        store.notices = Notices(sink: SystemNotifier.available())
         store.systemDark = Self.isDark()
         store.accessibility = Self.readAccessibility()
         store.reload()
@@ -45,6 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hud.openSettings = { [weak settings] in settings?.open() }
         menu.openSettings = { [weak settings] in settings?.open() }
         hud.onVisibilityChange = { [weak menu] in menu?.update() }
+        store.hudVisible = { [weak hud] in hud?.isVisible ?? true }
         self.hud = hud
         self.settings = settings
         self.menu = menu

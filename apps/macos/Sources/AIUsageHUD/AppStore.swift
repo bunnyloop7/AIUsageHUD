@@ -50,6 +50,8 @@ final class AppStore: ObservableObject {
     let material = Material.requested()
     let osLang = Lang.fromLocale(Locale.preferredLanguages.first ?? "")
     var bridge: FFIBridge?
+    var notices = Notices()
+    var hudVisible: () -> Bool = { true }
     private var minuteTimer: Timer?
     private var feedbackTimer: Timer?
     static let feedbackOk: TimeInterval = 1.5
@@ -96,7 +98,9 @@ final class AppStore: ObservableObject {
 
     func handle(_ json: String) {
         guard let event = try? JSONDecoder().decode(HubEventPayload.self, from: Data(json.utf8)) else { return }
-        if event.kind == "snapshot", let snap = event.snapshot {
+        if event.kind == "notify" {
+            notices.deliver(event, lang, hudVisible: hudVisible())
+        } else if event.kind == "snapshot", let snap = event.snapshot {
             var next = snapshots
             next[snap.provider] = snap
             snapshots = syncRecommended(next, event.snapshots)
@@ -116,8 +120,10 @@ final class AppStore: ObservableObject {
             return PatchResult(ok: false, rejected: ["shortcut": "shortcut"])
         }
         guard let bridge else { return PatchResult(ok: false, error: "the usage hub is not running") }
+        let before = config.notifications
         let result = bridge.patch(fields)
         reload()
+        if result.ok { notices.chose(fields, before: before, after: config.notifications) }
         return result
     }
 
@@ -143,6 +149,11 @@ final class AppStore: ObservableObject {
         let next = expandedProvider == provider ? nil : provider
         collapseDetail()
         expandedProvider = next
+        if snapshots[provider]?.alert != nil { acknowledge(provider) }
+    }
+
+    func acknowledge(_ provider: String?) {
+        _ = patch(["acknowledge": provider.map { $0 as Any } ?? NSNull()])
     }
 
     func collapseDetail() {

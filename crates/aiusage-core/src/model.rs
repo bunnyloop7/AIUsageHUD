@@ -1,3 +1,4 @@
+use crate::alerts::AlertKind;
 use crate::headline::Headline;
 use serde::{Deserialize, Serialize};
 
@@ -66,7 +67,7 @@ pub struct Amount {
     pub total: f64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageWindow {
     pub used_percent: f64,
@@ -78,6 +79,26 @@ pub struct UsageWindow {
     pub amount: Option<Amount>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reset_seen_at: Option<i64>,
+    #[serde(skip)]
+    pub source_expired: bool,
+}
+
+impl PartialEq for UsageWindow {
+    fn eq(&self, other: &UsageWindow) -> bool {
+        let UsageWindow {
+            used_percent,
+            resets_at,
+            label,
+            amount,
+            reset_seen_at,
+            source_expired: _,
+        } = self;
+        *used_percent == other.used_percent
+            && *resets_at == other.resets_at
+            && *label == other.label
+            && *amount == other.amount
+            && *reset_seen_at == other.reset_seen_at
+    }
 }
 
 impl UsageWindow {
@@ -88,6 +109,7 @@ impl UsageWindow {
             label: None,
             amount: None,
             reset_seen_at: None,
+            source_expired: false,
         }
     }
 
@@ -102,6 +124,7 @@ impl UsageWindow {
             self.used_percent = 0.0;
             self.resets_at = None;
             self.amount = None;
+            self.source_expired = true;
         }
         self
     }
@@ -181,6 +204,8 @@ pub struct SnapshotDTO {
     pub active_group: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub details: Vec<Headline>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alert: Option<AlertKind>,
 }
 
 pub(crate) fn is_false(value: &bool) -> bool {
@@ -254,6 +279,7 @@ impl SnapshotDTO {
             blocked_by: None,
             active_group: None,
             details: Vec::new(),
+            alert: None,
         }
     }
 
@@ -470,6 +496,7 @@ pub fn merge_snapshot(previous: Option<&SnapshotDTO>, fresh: SnapshotDTO, now: i
         blocked_by: None,
         active_group: None,
         details: Vec::new(),
+        alert: None,
     }
 }
 

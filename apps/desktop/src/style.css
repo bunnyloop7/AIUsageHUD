@@ -439,6 +439,24 @@ body {
   cursor: pointer;
 }
 
+.alert-limit {
+  --alert: var(--danger-fill);
+}
+
+.alert-recovered {
+  --alert: var(--reset-fill);
+}
+
+.row.alert-limit,
+.row.alert-recovered {
+  box-shadow: inset 3px 0 0 var(--alert);
+}
+
+.pill.alert-limit,
+.pill.alert-recovered {
+  box-shadow: inset 0 0 0 1.5px var(--alert);
+}
+
 .row[aria-expanded="true"] {
   background: var(--hover);
 }
@@ -722,6 +740,16 @@ body {
 
   .row.head {
     border-bottom-color: CanvasText;
+  }
+
+  .row.alert-limit,
+  .row.alert-recovered {
+    outline: 1px solid Highlight;
+  }
+
+  .pill.alert-limit,
+  .pill.alert-recovered {
+    border-color: Highlight;
   }
 
   .rows > .row:not(.head) + .row:not(.cont)::before,

@@ -31,6 +31,7 @@ public struct DataRow: Equatable, Sendable {
     public var trouble: String?
     public var hint: Hint?
     public var cont: Bool
+    public var alert: AlertKind?
 }
 
 public struct NoteRow: Equatable, Sendable {
@@ -40,6 +41,7 @@ public struct NoteRow: Equatable, Sendable {
     public var reason: String
     public var trouble: String?
     public var hint: Hint?
+    public var alert: AlertKind?
 }
 
 public enum Row: Equatable, Sendable {
@@ -71,6 +73,8 @@ public enum Row: Equatable, Sendable {
     }
 
     public var cont: Bool { data?.cont ?? false }
+
+    public var alert: AlertKind? { data?.alert ?? note?.alert }
 }
 
 public enum Tone: String, Equatable, Sendable {
@@ -90,6 +94,7 @@ public struct PillItem: Equatable, Sendable {
     public var urgent: Bool
     public var stale: Bool
     public var title: String
+    public var alert: AlertKind?
 }
 
 public struct PillFit: Equatable, Sendable {
@@ -216,7 +221,8 @@ public func buildRows(_ snaps: [Snapshot], _ order: [String], _ mode: Layout = .
                     observedAt: s.observedAt,
                     trouble: s.trouble,
                     hint: hint,
-                    cont: i > 0
+                    cont: i > 0,
+                    alert: s.alert
                 )))
             }
         } else {
@@ -228,7 +234,8 @@ public func buildRows(_ snaps: [Snapshot], _ order: [String], _ mode: Layout = .
                 short: short,
                 reason: reasonOf(s),
                 trouble: s.trouble,
-                hint: hintOf(s)
+                hint: hintOf(s),
+                alert: s.alert
             )))
         }
     }
@@ -319,7 +326,8 @@ public func pillItems(_ lang: Lang, _ rows: [Row], _ display: DisplayMode, _ now
                 span: nil,
                 urgent: false,
                 stale: false,
-                title: "\(r.name) \(text(lang, r.reason))"
+                title: ["\(r.name) \(text(lang, r.reason))", alertNote(lang, r.alert)].filter { !$0.isEmpty }.joined(separator: " "),
+                alert: r.alert
             )
         case .data(let r):
             let shown = formatPercent(shownPercent(r.percent, display))
@@ -335,7 +343,8 @@ public func pillItems(_ lang: Lang, _ rows: [Row], _ display: DisplayMode, _ now
                 span: spanOf(r.window),
                 urgent: urgent,
                 stale: r.stale,
-                title: ["\(r.name) \(r.label) \(amount)", toneWord(lang, tone), soon].filter { !$0.isEmpty }.joined(separator: " ")
+                title: ["\(r.name) \(r.label) \(amount)", toneWord(lang, tone), soon, alertNote(lang, r.alert)].filter { !$0.isEmpty }.joined(separator: " "),
+                alert: r.alert
             )
         }
     }
@@ -503,6 +512,7 @@ public func rowTitle(
     let stop = row.cont ? "" : blockedNote(lang, blocked, now, timeZone)
     let parts: [String] = [
         "\(row.name) \(row.label) \(amount)",
+        row.cont ? "" : alertNote(lang, row.alert),
         row.recommendedNext ? text(lang, "ui.recommended") : "",
         toneWord(lang, tone),
         stop,
@@ -518,7 +528,7 @@ public func rowTitle(
 }
 
 public func noteTitle(_ lang: Lang, _ row: NoteRow) -> String {
-    [row.name, text(lang, row.reason), hintText(lang, row.hint), row.trouble ?? ""]
+    [row.name, alertNote(lang, row.alert), text(lang, row.reason), hintText(lang, row.hint), row.trouble ?? ""]
         .filter { !$0.isEmpty }
         .joined(separator: " · ")
 }
@@ -535,9 +545,11 @@ public func updatedText(_ lang: Lang, _ snaps: [Snapshot], _ now: Int64) -> Stri
 public func traySummary(_ lang: Lang, _ snaps: [Snapshot]) -> (top: Double?, tip: String) {
     var top: Double?
     var lines = ["AIUsageHUD"]
-    for h in snaps.compactMap(\.headline) {
+    for s in snaps {
+        guard let h = s.headline else { continue }
         if top == nil || h.percent > top! { top = h.percent }
-        lines.append("\(h.name) \(h.label) \(String(format: "%.0f", h.percent))%")
+        let mark = s.alert.map { " · \(text(lang, "tray.alert.\($0.rawValue)"))" } ?? ""
+        lines.append("\(h.name) \(h.label) \(String(format: "%.0f", h.percent))%\(mark)")
     }
     if top == nil { lines.append(text(lang, "tray.empty")) }
     return (top, lines.joined(separator: "\n"))

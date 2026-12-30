@@ -102,7 +102,7 @@ pub fn kind_label(kind: WindowKind) -> &'static str {
     }
 }
 
-fn group_name(group: &str) -> &'static str {
+pub fn group_name(group: &str) -> &'static str {
     if group.to_lowercase().contains("gemini") {
         "AG·Gem"
     } else {

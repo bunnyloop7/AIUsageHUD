@@ -11,6 +11,8 @@ import {
   statusOf,
   toggled,
   type KeyPress,
+  QUIET_DEFAULT,
+  quietEdit,
 } from "./settings-model.ts";
 import type { Headline, ProviderEntry, Snapshot } from "./view.ts";
 
@@ -124,4 +126,13 @@ test("the statusLine cache path follows the data folder", () => {
     assert.ok(strings[lang]["settings.claude.statusLine"].length > 0);
     assert.ok(strings[lang]["settings.claude.statusLine.note"].includes("{t}"));
   }
+});
+
+test("quiet hours edits keep a valid pair and report equal ends", () => {
+  assert.deepEqual(QUIET_DEFAULT, { start: "22:00", end: "07:00" });
+  assert.deepEqual(quietEdit(QUIET_DEFAULT, "start", "23:30"), { start: "23:30", end: "07:00" });
+  assert.deepEqual(quietEdit(QUIET_DEFAULT, "end", "06:05:00"), { start: "22:00", end: "06:05" });
+  assert.equal(quietEdit(QUIET_DEFAULT, "end", "22:00"), "same");
+  assert.equal(quietEdit(QUIET_DEFAULT, "start", ""), null);
+  assert.equal(quietEdit(QUIET_DEFAULT, "start", "24:00"), null);
 });

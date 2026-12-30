@@ -64,6 +64,10 @@ struct Palette {
         return p
     }
 
+    func alert(_ alert: AlertKind) -> Color {
+        alert == .limit ? dangerFill : resetFill
+    }
+
     func span(_ span: Span) -> Color {
         span == .short ? short : long
     }
@@ -328,6 +332,17 @@ struct PanelContent {
 }
 
 extension View {
+    func alertEdge(_ color: Color?, radius: Double) -> some View {
+        overlay {
+            if let color {
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .fill(color)
+                    .mask(alignment: .leading) { Rectangle().frame(width: 3) }
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
     func hudDrag(_ actions: HudActions, tap: (() -> Void)? = nil) -> some View {
         gesture(
             DragGesture(minimumDistance: 0, coordinateSpace: .global)
@@ -714,6 +729,7 @@ struct DataRowView: View {
         }
         .monospacedDigit()
         .saturation(row.stale && !store.theme.contrast ? 0.25 : 1)
+        .alertEdge(row.alert.map(palette.alert), radius: HudGeometry.innerRadius(native: store.native))
         .help(title)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
@@ -744,6 +760,7 @@ struct NoteRowView: View {
             .padding(.trailing, 6)
             .frame(height: HudGeometry.rowHeight)
         }
+        .alertEdge(row.alert.map(palette.alert), radius: HudGeometry.innerRadius(native: store.native))
         .help(title)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
@@ -864,6 +881,11 @@ struct PillView: View {
         .background(Capsule().fill(palette.surface))
         .overlay(Capsule().fill(overlay))
         .overlay(Capsule().strokeBorder(store.native ? Color.clear : palette.hairline, lineWidth: 1))
+        .overlay {
+            if let alert = alertOf(buildRows(Array(store.snapshots.values), store.providers)) {
+                Capsule().strokeBorder(palette.alert(alert), lineWidth: 1.5)
+            }
+        }
         .clipShape(Capsule())
         .contentShape(Capsule())
         .gesture(

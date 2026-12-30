@@ -4,6 +4,8 @@ use aiusage_core::config::Offset;
 use aiusage_core::headline::tool_name;
 use aiusage_core::{ProviderId, SnapshotDTO, Store};
 use aiusage_shell::hub::{self, Cause, Hub};
+use aiusage_shell::i18n::Lang;
+use aiusage_shell::notice::Notification;
 use aiusage_shell::{donut, i18n};
 use serde_json::{Value, json};
 use std::ffi::{CStr, CString, c_char, c_void};
@@ -59,6 +61,23 @@ fn event(snap: Option<&SnapshotDTO>, providers: &[ProviderId], all: &[SnapshotDT
     })
 }
 
+fn notice_event(notice: &Notification) -> Value {
+    let text = |lang| {
+        let (title, body) = notice.message(lang);
+        json!({"title": title, "body": body})
+    };
+    let mut providers: Vec<ProviderId> = notice.alerts.iter().map(|a| a.provider).collect();
+    providers.dedup();
+    json!({
+        "kind": "notify",
+        "snapshot": null,
+        "providers": providers,
+        "snapshots": [],
+        "onlyHidden": notice.only_hidden,
+        "notice": {"ko": text(Lang::Ko), "en": text(Lang::En)},
+    })
+}
+
 fn failure(error: &str) -> *mut c_char {
     owned(&json!({"ok": false, "error": error}))
 }
@@ -95,12 +114,12 @@ pub unsafe extern "C" fn aiusage_hub_create(
         };
         let gate = Arc::new(Mutex::new(false));
         let open = Arc::clone(&gate);
-        let hub = Arc::new(Hub::new(fixture, store, move |snap, providers, all| {
+        let send = Arc::new(move |value: &dyn Fn() -> Value| {
             let Some(cb) = cb else {
                 return;
             };
             let _ = panic::catch_unwind(AssertUnwindSafe(|| {
-                let Ok(body) = CString::new(event(snap, providers, all).to_string()) else {
+                let Ok(body) = CString::new(value().to_string()) else {
                     return;
                 };
                 let closed = open.lock().unwrap_or_else(|e| e.into_inner());
@@ -108,7 +127,14 @@ pub unsafe extern "C" fn aiusage_hub_create(
                     cb(userdata.get(), body.as_ptr());
                 }
             }));
-        }));
+        });
+        let events = Arc::clone(&send);
+        let hub = Arc::new(
+            Hub::new(fixture, store, move |snap, providers, all| {
+                events(&|| event(snap, providers, all));
+            })
+            .notifying(move |notice| send(&|| notice_event(notice))),
+        );
         hub.start();
         Box::into_raw(Box::new(AiusageHub { hub, gate }))
     })
@@ -177,13 +203,23 @@ pub unsafe extern "C" fn aiusage_hub_patch_config(
             Ok(_) => return failure("the patch must be a JSON object"),
             Err(e) => return failure(&e.to_string()),
         };
-        match h.hub.patch(&map) {
-            Ok(change) => owned(&json!({
+        let applied = |config| {
+            owned(&json!({
                 "ok": true,
-                "config": change.after,
+                "config": config,
                 "providers": h.hub.providers(),
                 "snapshots": h.hub.snapshots(),
-            })),
+            }))
+        };
+        if let (1, Some(seen)) = (map.len(), map.get("acknowledge")) {
+            let Ok(provider) = serde_json::from_value::<Option<ProviderId>>(seen.clone()) else {
+                return failure("unknown tool");
+            };
+            h.hub.acknowledge(provider);
+            return applied(h.hub.config());
+        }
+        match h.hub.patch(&map) {
+            Ok(change) => applied(change.after),
             Err(rejected) => owned(&json!({"ok": false, "rejected": rejected})),
         }
     })
@@ -585,6 +621,66 @@ mod tests {
         thread::sleep(Duration::from_millis(50));
         assert_eq!(probe.events.load(Ordering::SeqCst), after);
         assert_eq!(probe.late.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn badges_are_dismissed_through_the_config_patch_without_a_new_export() {
+        let probe = Arc::new(Probe::default());
+        let hub = create(&probe);
+        let until = Instant::now() + Duration::from_secs(10);
+        while probe.events.load(Ordering::SeqCst) < 5 && Instant::now() < until {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let alert = |v: &Value| {
+            v["snapshots"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["provider"] == "antigravity")
+                .map(|s| s["alert"].clone())
+                .unwrap()
+        };
+        assert_eq!(alert(&state(hub)), "limit");
+        let bad = patch(hub, r#"{"acknowledge": "nope"}"#);
+        assert_eq!(bad["ok"], false);
+        assert_eq!(alert(&state(hub)), "limit");
+        let done = patch(hub, r#"{"acknowledge": "antigravity"}"#);
+        assert_eq!(done["ok"], true);
+        assert_eq!(alert(&done), Value::Null);
+        assert_eq!(alert(&state(hub)), Value::Null);
+        assert_eq!(patch(hub, r#"{"acknowledge": null}"#)["ok"], true);
+        assert_eq!(state(hub)["config"]["notifications"], "off");
+        unsafe { aiusage_hub_destroy(hub) };
+    }
+
+    #[test]
+    fn notice_events_carry_both_languages_and_the_hidden_rule() {
+        let notice = Notification {
+            only_hidden: true,
+            alerts: vec![aiusage_core::Alert {
+                provider: ProviderId::Codex,
+                group: String::new(),
+                window: aiusage_core::WindowKind::SevenDay,
+                kind: aiusage_core::AlertKind::Recovered,
+                percent: 1.0,
+            }],
+        };
+        let v = notice_event(&notice);
+        assert_eq!(
+            (v["kind"].as_str(), v["onlyHidden"].as_bool()),
+            (Some("notify"), Some(true))
+        );
+        assert!(v["snapshot"].is_null() && v["snapshots"].is_array());
+        assert_eq!(v["providers"], json!(["codex"]));
+        assert_eq!(v["notice"]["en"]["title"], "AIUsageHUD");
+        assert_eq!(
+            v["notice"]["en"]["body"],
+            "Codex 7d limit reset · ready to use"
+        );
+        assert_eq!(
+            v["notice"]["ko"]["body"],
+            "Codex 7d 한도 리셋 · 다시 사용 가능"
+        );
     }
 
     #[test]

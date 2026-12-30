@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 import strings from "./strings.json" with { type: "json" };
 import {
   JUST_RESET,
+  alertNote,
+  alertOf,
   blockedNote,
   buildRows,
   detailOf,
@@ -643,4 +645,27 @@ test("detail trouble follows the error grade and offers the matching actions", (
   assert.ok(!locked.settings && !locked.signIn);
   const quiet = detailOf("en", { ...base, status: "ok", installed: true, troubleSeverity: undefined, trouble: "  " }, "used", "countdown", now);
   assert.ok(quiet.troubled && quiet.trouble?.detail === "");
+});
+
+test("alerts mark every row and the pill entry of a tool and explain how to dismiss", () => {
+  const marked = fixture.map((s) => (s.provider === "claude" ? { ...s, alert: "limit" as const } : s));
+  const rows = buildRows(marked, ORDER, "dual2Line");
+  const claude = rows.filter((r) => r.provider === "claude");
+  assert.ok(claude.length > 1);
+  assert.ok(claude.every((r) => r.alert === "limit"));
+  assert.ok(rows.filter((r) => r.provider !== "claude").every((r) => r.alert === null));
+  const note = buildRows([{ provider: "kiro", status: "error", installed: true, stale: false, alert: "recovered" }], ORDER);
+  assert.equal(note[0].alert, "recovered");
+
+  const items = pillItems("en", rows, "used", 0);
+  const item = items.find((i) => i.provider === "claude");
+  assert.equal(item?.alert, "limit");
+  assert.ok(item?.title.includes("Reached the danger level"), item?.title);
+  assert.equal(items.find((i) => i.provider === "codex")?.alert, null);
+
+  assert.equal(alertOf(rows), "limit");
+  assert.equal(alertOf(note), "recovered");
+  assert.equal(alertOf(buildRows(fixture, ORDER)), null);
+  assert.equal(alertNote("ko", "recovered"), "리셋되어 다시 사용 가능 · 클릭하면 표시 해제");
+  assert.equal(alertNote("en", null), "");
 });

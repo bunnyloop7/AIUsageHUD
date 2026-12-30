@@ -131,11 +131,12 @@ final class FFIBridge {
         retained = nil
     }
 
-    static func renderDonutImage(percent: Double?) -> NSImage {
+    static func renderDonutImage(percent: Double?, badge: Bool = false) -> NSImage {
         let side = Int(AIUSAGE_DONUT_SIZE)
         var rgba = [UInt8](repeating: 0, count: side * side * 4)
         let drawn = rgba.withUnsafeMutableBufferPointer { aiusage_render_donut(percent ?? -1, $0.baseAddress, $0.count) }
         let size = NSSize(width: 16, height: 16)
+        if drawn && badge { punchBadge(&rgba, side: side) }
         guard drawn,
               let provider = CGDataProvider(data: Data(rgba) as CFData),
               let cg = CGImage(

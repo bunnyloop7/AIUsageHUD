@@ -2,6 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { applyAccessibility, applyTheme, type Accessibility } from "./theme.ts";
 import {
+  alertNote,
+  alertOf,
   blockedNote,
   buildRows,
   canDrag,
@@ -98,6 +100,7 @@ let minuteTimer: number | undefined;
 let leaveTimer: number | undefined;
 let inside = false;
 let expanded: string | null = null;
+let seen: string | null = null;
 let feedback: { provider: string; text: string; error: boolean } | null = null;
 let feedbackTimer: number | undefined;
 
@@ -166,7 +169,7 @@ function dataRow(row: DataRow, now: number): HTMLElement {
   const urgent = shows && isUrgent(row.outlook, row.runsOutAt, row.urgentAt, now);
   const outlook = shows ? ` outlook-${liveOutlook(row.outlook, row.runsOutAt, now)}` : "";
   el.dataset.provider = row.provider;
-  el.className = `row data tone-${tone} span-${spanOf(row.window)}${row.stale ? " stale" : ""}${row.cont ? " cont" : ""}${outlook}${urgent ? " urgent" : ""}`;
+  el.className = `row data tone-${tone} span-${spanOf(row.window)}${row.stale ? " stale" : ""}${row.cont ? " cont" : ""}${outlook}${urgent ? " urgent" : ""}${row.alert ? ` alert-${row.alert}` : ""}`;
   el.setAttribute("role", "row");
   const mark = cell("mark");
   if (tone !== "normal") mark.append(icon(tone));
@@ -213,6 +216,7 @@ function dataRow(row: DataRow, now: number): HTMLElement {
         : t("ui.resets", formatCountdown(future - now));
   const parts = [
     `${row.name} ${row.label} ${amount}`,
+    row.cont ? "" : alertNote(lang(), row.alert),
     row.recommendedNext ? t("ui.recommended") : "",
     toneWord(lang(), tone),
     row.cont ? "" : blockedNote(lang(), snaps.get(row.provider)?.blockedBy, now),
@@ -239,13 +243,13 @@ function showFill(fill: HTMLElement, key: string, shown: number): void {
 
 function noteRow(row: NoteRow): HTMLElement {
   const el = document.createElement("div");
-  el.className = "row note";
+  el.className = `row note${row.alert ? ` alert-${row.alert}` : ""}`;
   el.dataset.provider = row.provider;
   el.setAttribute("role", "row");
   const mark = cell("mark");
   mark.append(icon("note"));
   el.append(mark, cell("name", row.name), cell("reason", t(row.reason)));
-  el.title = [row.name, t(row.reason), hintText(lang(), row.hint), row.trouble ?? ""]
+  el.title = [row.name, alertNote(lang(), row.alert), t(row.reason), hintText(lang(), row.hint), row.trouble ?? ""]
     .filter(Boolean)
     .join(" · ");
   el.setAttribute("aria-label", el.title);
@@ -435,7 +439,7 @@ function render(): void {
 }
 
 function pillItem(item: PillItem): HTMLElement {
-  const el = span(`pill-item${item.tone ? ` tone-${item.tone}` : " none"}${item.span ? ` span-${item.span}` : ""}${item.stale ? " stale" : ""}${item.urgent ? " urgent" : ""}`);
+  const el = span(`pill-item${item.tone ? ` tone-${item.tone}` : " none"}${item.span ? ` span-${item.span}` : ""}${item.stale ? " stale" : ""}${item.urgent ? " urgent" : ""}${item.alert ? ` alert-${item.alert}` : ""}`);
   if (item.tone && item.tone !== "normal") el.append(icon(item.tone));
   if (item.span) {
     const label = span("pill-text");
@@ -459,7 +463,11 @@ function joined(items: HTMLElement[]): HTMLElement[] {
 
 function renderPill(now: number): void {
   const display = hud?.config.display ?? "used";
-  const items = pillItems(lang(), buildRows([...snaps.values()], order ?? []), display, now);
+  const rows = buildRows([...snaps.values()], order ?? []);
+  const items = pillItems(lang(), rows, display, now);
+  const alert = alertOf(rows);
+  pillEl.classList.toggle("alert-limit", alert === "limit");
+  pillEl.classList.toggle("alert-recovered", alert === "recovered");
   const parts = items.length > 0 ? items.map(pillItem) : [span("pill-item", "—")];
   const more = span("pill-item more", `+${Math.max(1, parts.length - 1)}`);
   pillEl.style.width = "";
@@ -490,9 +498,11 @@ function syncSize(force = false): void {
   const width = isPill ? pillWidth : HUD_WIDTH;
   const height = isPill ? PILL_HEIGHT : Math.ceil(panelEl.getBoundingClientRect().height);
   const key = `${width}x${height}:${band ?? ""}`;
-  if ((!force && key === sentSize) || height <= 0 || width <= 0) return;
+  if ((!force && seen === null && key === sentSize) || height <= 0 || width <= 0) return;
   sentSize = key;
-  resized = invoke<number>("resize_hud", { width, height }).then((limit) => {
+  const dismissed = seen;
+  seen = null;
+  resized = invoke<number>("resize_hud", { width, height, seen: dismissed }).then((limit) => {
     if (limit === room) return;
     room = limit;
     if (pill()) render();
@@ -658,6 +668,7 @@ function wire(): void {
     if (!target || target.closest(".detail")) return;
     const provider = (target.closest(".row.data, .row.note") as HTMLElement | null)?.dataset.provider;
     if (!provider || dragging) return;
+    if (snaps.get(provider)?.alert) seen = provider;
     const next = expanded === provider ? null : provider;
     collapse();
     expanded = next;

@@ -9,6 +9,7 @@ import {
   type Key,
   type Lang,
   type ProviderEntry,
+  type QuietHours,
   type Snapshot,
 } from "./view.ts";
 
@@ -35,6 +36,16 @@ export interface Status {
 type Windows = Pick<Snapshot, "fiveHour" | "sevenDay" | "monthly">;
 
 export const STATUS_LINE_FILE = "claude-statusline.json";
+
+export const QUIET_DEFAULT: QuietHours = { start: "22:00", end: "07:00" };
+
+const CLOCK = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/;
+
+export function quietEdit(current: QuietHours, edge: keyof QuietHours, value: string): QuietHours | "same" | null {
+  if (!CLOCK.test(value)) return null;
+  const next = { ...current, [edge]: value.slice(0, 5) };
+  return next.start === next.end ? "same" : next;
+}
 
 export function statusLinePath(dataDir: string | null): string {
   if (!dataDir) return STATUS_LINE_FILE;

@@ -53,6 +53,14 @@ final class SettingsModel: ObservableObject {
         patch([key: value])
     }
 
+    func commitQuiet(_ edge: QuietEdge, _ value: String) {
+        switch quietEdit(store.config.quietHours ?? .standard, edge, value) {
+        case .next(let hours): patch(["quietHours": hours.patch])
+        case .same: errors["quietHours"] = store.t("settings.quiet.same")
+        case .invalid: errors["quietHours"] = invalidText(lang, "range")
+        }
+    }
+
     func setAutostart(_ on: Bool) {
         errors["autostart"] = nil
         do {
@@ -179,6 +187,11 @@ struct SettingsView: View {
         "resetFormat": [("countdown", "settings.resetFormat.countdown"), ("datetime", "settings.resetFormat.datetime")],
         "appearance": [("auto", "settings.appearance.auto"), ("light", "settings.appearance.light"), ("dark", "settings.appearance.dark")],
         "language": [("auto", "settings.language.auto"), ("ko", "settings.language.ko"), ("en", "settings.language.en")],
+        "notifications": [
+            ("off", "settings.notifications.off"),
+            ("whenHidden", "settings.notifications.whenHidden"),
+            ("always", "settings.notifications.always"),
+        ],
     ]
 
     static let windows: [(CompactWindow, String)] = [
@@ -219,6 +232,12 @@ struct SettingsView: View {
                     number("critAt", "settings.critAt", store.config.critAt)
                     select("language", "settings.language")
                     number("topOffset", "settings.topOffset", store.config.topOffset)
+                }
+                section("settings.notifications") {
+                    note(store.t("settings.notifications.note"))
+                    select("notifications", "settings.notifications.mode")
+                    note(store.t("settings.notifications.macos"))
+                    quietHours
                 }
                 section("settings.window") {
                     check("pinned", "settings.pinned", store.config.pinned)
@@ -282,6 +301,7 @@ struct SettingsView: View {
         case "display": return c.display.rawValue
         case "resetFormat": return c.resetFormat.rawValue
         case "appearance": return c.appearance.rawValue
+        case "notifications": return c.notifications.rawValue
         default: return c.language.rawValue
         }
     }
@@ -326,6 +346,36 @@ struct SettingsView: View {
             }
             errorSlot(key)
         }
+    }
+
+    private var quietHours: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle(store.t("settings.quiet"), isOn: Binding(
+                get: { store.config.quietHours != nil },
+                set: { model.patch(["quietHours": $0 ? QuietHours.standard.patch : NSNull()]) }
+            ))
+            .toggleStyle(.checkbox)
+            HStack(spacing: 12) {
+                quietTime(.start, "settings.quiet.start")
+                quietTime(.end, "settings.quiet.end")
+            }
+            .disabled(store.config.quietHours == nil)
+            errorSlot("quietHours")
+        }
+    }
+
+    private func quietTime(_ edge: QuietEdge, _ label: String) -> some View {
+        let hours = store.config.quietHours ?? .standard
+        return DatePicker(
+            store.t(label),
+            selection: Binding(
+                get: { clockDate(edge == .start ? hours.start : hours.end) },
+                set: { model.commitQuiet(edge, clockText($0)) }
+            ),
+            displayedComponents: .hourAndMinute
+        )
+        .environment(\.timeZone, TimeZone(secondsFromGMT: 0)!)
+        .fixedSize()
     }
 
     private var shortcutField: some View {

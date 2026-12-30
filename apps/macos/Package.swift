@@ -18,6 +18,7 @@ let package = Package(
                 .linkedFramework("Carbon"),
                 .linkedFramework("Combine"),
                 .linkedFramework("SwiftUI"),
+                .linkedFramework("UserNotifications"),
                 .unsafeFlags(["-Xlinker", "-undefined", "-Xlinker", "dynamic_lookup"], .when(configuration: .debug)),
             ]
         ),

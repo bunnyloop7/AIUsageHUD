@@ -94,6 +94,7 @@ pub fn credits_window(c: Credits, now: i64) -> UsageWindow {
             total: c.total,
         }),
         reset_seen_at: None,
+        source_expired: c.resets_at <= now,
     }
 }
 

@@ -6,6 +6,7 @@ use aiusage_core::providers::login_command;
 use aiusage_core::{HudConfig, ProviderId, SnapshotDTO};
 use aiusage_shell::hub::{Cause, Change, Hub};
 use aiusage_shell::i18n::Lang;
+use aiusage_shell::notice::Notification;
 use aiusage_shell::placement::{self, Anchor, Rect, Screen, Side};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -332,6 +333,26 @@ pub fn publish(
     }
 }
 
+pub fn notify(app: &AppHandle, notice: &Notification) {
+    let (handle, notice) = (app.clone(), notice.clone());
+    let _ = app.run_on_main_thread(move || {
+        let visible = window(&handle).is_some_and(|w| platform::is_visible(&w));
+        if !notice.due(visible) {
+            return;
+        }
+        if let (Some(tray), Some(shell), Some(hub)) = (
+            handle.try_state::<Tray>(),
+            handle.try_state::<Shell>(),
+            hub(&handle),
+        ) {
+            let (title, body) = notice.message(shell.lang(&hub.config()));
+            if !tray.notify(&title, &body) {
+                eprintln!("an OS notification could not be shown; the badges remain");
+            }
+        }
+    });
+}
+
 pub fn announce(app: &AppHandle, config: &HudConfig) {
     let Some(shell) = app.try_state::<Shell>() else {
         return;
@@ -487,6 +508,11 @@ pub fn menu_action(app: &AppHandle, id: &str) {
             }
         }
         "reset" => reset_position(app),
+        "clearAlerts" => {
+            if let Some(hub) = hub(app) {
+                hub.acknowledge(None);
+            }
+        }
         "quit" => app.exit(0),
         _ => {}
     }
@@ -575,7 +601,11 @@ pub fn resize_hud(
     hub: State<'_, Arc<Hub>>,
     width: f64,
     height: f64,
+    seen: Option<ProviderId>,
 ) -> f64 {
+    if seen.is_some() {
+        hub.acknowledge(seen);
+    }
     let unit = platform::unit(&window);
     let frame = {
         let mut f = shell.frame();

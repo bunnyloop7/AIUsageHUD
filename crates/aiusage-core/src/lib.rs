@@ -1,4 +1,5 @@
 pub mod activity;
+pub mod alerts;
 pub mod cache;
 pub mod config;
 pub mod discover;
@@ -14,8 +15,9 @@ pub mod runner;
 pub mod store;
 pub mod summary;
 
+pub use alerts::{Alert, AlertKind, Alerts};
 pub use cache::Cache;
-pub use config::{HudConfig, LoadedConfig, load_config, save_config};
+pub use config::{HudConfig, LoadedConfig, NotifyMode, QuietHours, load_config, save_config};
 pub use headline::{Headline, Level, Look, Thresholds, decorate};
 pub use locks::{is_locked, lock_outdated, persist_locks};
 pub use model::{

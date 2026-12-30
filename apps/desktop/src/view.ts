@@ -10,6 +10,13 @@ export type DisplayMode = "used" | "remaining";
 export type ResetFormat = "countdown" | "datetime";
 export type Appearance = "auto" | "light" | "dark";
 export type Side = "below" | "above";
+export type AlertKind = "limit" | "recovered";
+export type NotifyMode = "off" | "whenHidden" | "always";
+
+export interface QuietHours {
+  start: string;
+  end: string;
+}
 
 export interface Amount {
   used: number;
@@ -76,6 +83,7 @@ export interface Snapshot {
   blockedBy?: BlockedBy;
   activeGroup?: string;
   details?: Headline[];
+  alert?: AlertKind;
 }
 
 export interface ProviderEntry {
@@ -104,6 +112,8 @@ export interface Config {
   shortcut: string | null;
   claudeStatusLine: boolean;
   antigravityGroup: string | null;
+  notifications: NotifyMode;
+  quietHours: QuietHours | null;
 }
 
 export interface DataRow {
@@ -128,6 +138,7 @@ export interface DataRow {
   trouble: string | null;
   hint: Hint | null;
   cont: boolean;
+  alert: AlertKind | null;
 }
 
 export interface NoteRow {
@@ -138,6 +149,7 @@ export interface NoteRow {
   reason: Key;
   trouble: string | null;
   hint: Hint | null;
+  alert: AlertKind | null;
 }
 
 export type Row = DataRow | NoteRow;
@@ -221,6 +233,7 @@ export function buildRows(snaps: Snapshot[], order: string[], mode: Layout = "co
           trouble: s.trouble ?? null,
           hint,
           cont: i > 0,
+          alert: s.alert ?? null,
         }),
       );
     } else {
@@ -232,10 +245,20 @@ export function buildRows(snaps: Snapshot[], order: string[], mode: Layout = "co
         reason: reasonOf(s),
         trouble: s.trouble ?? null,
         hint: hintOf(s),
+        alert: s.alert ?? null,
       });
     }
   }
   return rows;
+}
+
+export function alertNote(lang: Lang, alert: AlertKind | null): string {
+  return alert ? text(lang, `alert.${alert}` as Key) : "";
+}
+
+export function alertOf(rows: Row[]): AlertKind | null {
+  if (rows.some((r) => r.alert === "limit")) return "limit";
+  return rows.some((r) => r.alert === "recovered") ? "recovered" : null;
 }
 
 export function shownPercent(used: number, display: DisplayMode): number {
@@ -292,6 +315,7 @@ export interface PillItem {
   urgent: boolean;
   stale: boolean;
   title: string;
+  alert: AlertKind | null;
 }
 
 export function pillItems(lang: Lang, rows: Row[], display: DisplayMode, now: number): PillItem[] {
@@ -307,7 +331,8 @@ export function pillItems(lang: Lang, rows: Row[], display: DisplayMode, now: nu
           span: null,
           urgent: false,
           stale: false,
-          title: `${r.name} ${text(lang, r.reason)}`,
+          title: [`${r.name} ${text(lang, r.reason)}`, alertNote(lang, r.alert)].filter(Boolean).join(" "),
+          alert: r.alert,
         };
       }
       const shown = formatPercent(shownPercent(r.percent, display));
@@ -323,7 +348,8 @@ export function pillItems(lang: Lang, rows: Row[], display: DisplayMode, now: nu
         span: spanOf(r.window),
         urgent,
         stale: r.stale,
-        title: [`${r.name} ${r.label} ${amount}`, toneWord(lang, tone), soon].filter(Boolean).join(" "),
+        title: [`${r.name} ${r.label} ${amount}`, toneWord(lang, tone), soon, alertNote(lang, r.alert)].filter(Boolean).join(" "),
+        alert: r.alert,
       };
     });
 }
