@@ -163,7 +163,7 @@
 | 프로바이더 | 조회 명령 및 방식 | PTY 필요 | Windows 탐색 경로 (`.exe` 직접, `.cmd` 회피) | macOS 탐색 경로 | 인증 주체 | 0-토큰 근거 | 검증 상태 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | **Claude Code** | `claude -p /usage --output-format stream-json --verbose --model haiku --effort low --tools "" --strict-mcp-config --setting-sources project --no-session-persistence` (`CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, `DISABLE_AUTOUPDATER=1`). 미보고 구버전 CLI에서만 수동 갱신 시 단발 Haiku 폴백(백그라운드 자동 갱신은 `/usage` 전용). 선택적 status line 캐시. | 불필요 | `claude.exe`, `%USERPROFILE%\.local\bin\claude.exe` | `~/.local/bin/claude`, `/opt/homebrew/bin/claude`, `/usr/local/bin/claude`, `PATH` | `claude` CLI 자체 로그인(앱이 키체인 직접 미접근) | 내장 `/usage` 리포트는 모델 호출 없이 `usage_report` 반환 | M0 양 OS 실측 필요 |
-| **Codex (OpenAI)** | ① 원샷 `codex app-server` (stdio JSON-RPC: `initialize` → `initialized` → `account/rateLimits/read` → stdin 종료) ② `%USERPROFILE%\.codex\sessions` / `~/.codex/sessions`의 `rollout-*.jsonl` tail(512 KB) 파싱(Windows 오픈 파일 mtime 지연을 피하기 위해 이벤트 JSON `timestamp` 우선). 둘 중 최신값 채택. | 불필요 | `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe`, `codex.exe`, `%APPDATA%\npm\node_modules\@openai\codex\node_modules\@openai\codex-win32-<arch>\vendor\<triple>\bin\codex.exe` | `~/.local/bin/codex`, `/opt/homebrew/bin/codex`, `/usr/local/bin/codex`, `PATH` | `codex` CLI 자체 로그인 + 로컬 세션 로그 | `account/rateLimits/read` RPC 및 로컬 로그 읽기(모델 호출 없음) | M0 양 OS 실측 필요 |
+| **Codex (OpenAI)** | ① 원샷 `codex app-server` (stdio JSON-RPC: `initialize` → `initialized` → `account/rateLimits/read` → stdin 종료) ② `%USERPROFILE%\.codex\sessions` / `~/.codex/sessions`의 `rollout-*.jsonl` tail(512 KB) 파싱(Windows 오픈 파일 mtime 지연을 피하기 위해 이벤트 JSON `timestamp` 우선). ① 성공 시 즉시 사용하고, 실패하거나 CLI가 없을 때만 ②를 읽습니다. 미래 시각을 제외하고 파일별 마지막 유효 기록 중 가장 최근 값을 고릅니다. | 불필요 | `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe`, `codex.exe`, `%APPDATA%\npm\node_modules\@openai\codex\node_modules\@openai\codex-win32-<arch>\vendor\<triple>\bin\codex.exe` | `~/.local/bin/codex`, `/opt/homebrew/bin/codex`, `/usr/local/bin/codex`, `PATH` | `codex` CLI 자체 로그인 + 로컬 세션 로그 | `account/rateLimits/read` RPC 및 로컬 로그 읽기(모델 호출 없음) | M0 양 OS 실측 필요 |
 | **Antigravity** | `agy usage --json` (`AGY_CLI_DISABLE_AUTO_UPDATE=true`), 구버전 CLI에서 미지원 오류 시 `agy --print /usage --print-timeout 20s --output-format json` 폴백. | 불필요 | `ANTIGRAVITY_CLI_PATH`, `%LOCALAPPDATA%\agy\bin\agy.exe`, `agy.exe` | `ANTIGRAVITY_CLI_PATH`, `~/.local/bin/agy`, `/opt/homebrew/bin/agy`, `/usr/local/bin/agy`, `PATH` | `agy` CLI 자체 로그인 | 내장 usage 명령 JSON 응답(모델 호출 없음) | M0 양 OS 실측 필요 |
 | **Kiro** | `kiro-cli whoami`로 로그인 확인 후 `kiro-cli chat --no-interactive --v2 /usage` (`--v2` 미지원 시 `--v2` 제외 재시도). 사용량 테이블 정규식 일치 시에만 성공 처리하며, 미인식 응답/타임아웃 시 크레딧 오소모를 막기 위해 수동 새로고침 전까지 자동 재시도 잠금(safety lock). | 불필요 | `%LOCALAPPDATA%\Kiro-Cli\kiro-cli.exe`, `kiro-cli.exe` | `~/.local/bin/kiro-cli`, `/opt/homebrew/bin/kiro-cli`, `/usr/local/bin/kiro-cli`, `PATH` | `kiro-cli` 자체 로그인 | `--no-interactive --v2 /usage` 내장 크레딧 테이블(모델 호출 0 크레딧) | M0 양 OS 실측 필요 |
 | **OpenCode Go** | `opencode --version`(v2+ 확인) → 백그라운드 폴링 시 `opencode service status` 확인(미실행이면 자동 기동 안 함) → `opencode api experimental.usage.limits` JSON 파싱. | 불필요 | `%USERPROFILE%\.opencode\bin\opencode.exe`, `%APPDATA%\npm\node_modules\@opencode\cli\bin\opencode.exe`, `opencode.exe` | `~/.opencode/bin/opencode`, `/opt/homebrew/bin/opencode`, `/usr/local/bin/opencode`, `PATH` | `opencode` CLI 자체 인증(`opencode auth login`) | 로컬 서비스 usage API 조회(모델 호출 없음) | M0 양 OS 실측 필요 |
@@ -185,7 +185,7 @@
    - **절전·화면 잠금 일시중지**:
      - Windows: `WM_POWERBROADCAST`(`PBT_APMSUSPEND`/`PBT_APMRESUMEAUTOMATIC`) + `WTSRegisterSessionNotification`(`WTS_SESSION_LOCK`/`UNLOCK`).
      - macOS: `NSWorkspace.willSleepNotification` / `didWakeNotification` / `screensDidSleepNotification` / `com.apple.screenIsLocked`.
-     - 잠자기·잠금 중에는 백그라운드 폴링을 중단하고, 깨어나거나 잠금이 해제되면 리셋 시각 경과 여부를 확인해 즉시 갱신합니다.
+     - 잠자기·잠금·디스플레이 꺼짐 중에는 새 조회와 주기적인 활동 파일 탐색을 멈춥니다. 마지막 중단 원인이 해제되면 활동을 다시 확인하고 조회는 5초 뒤부터 허용합니다. 복귀만으로 안전 잠금을 풀거나 오류 재시도 시각을 앞당기지 않습니다.
 4. **런타임 데이터 경로, 실패 내성("Never Blank") 및 로컬 연동 계약**:
    - 설정(`config.json`), 캐시(`cache.json`), 안전 잠금(`locks.json`), 페이스 이력(`pace.json`), 알림 메모리(`alerts.json`, M2)는 반드시 OS 표준 로컬 앱 데이터 폴더의 번들 식별자 폴더에 저장합니다. Windows 설치 폴더(`%LOCALAPPDATA%\AIUsageHUD`)와 분리하며, 제거 프로그램의 "앱 데이터 삭제"가 지우는 폴더와 같습니다.
    - **안전 잠금**: CLI 응답이 내장 사용량 보고가 아니라 모델 응답처럼 보이면 그 도구의 자동 조회를 멈추고 재시작 뒤에도 유지합니다. 사용자가 설정에서 다시 시도하거나 CLI 실행 파일이 바뀌면 풀립니다. CLI 형식이 바뀐 직후의 첫 1회 모델 호출은 막을 수 없습니다.
@@ -195,6 +195,8 @@
    - JSON 저장은 임시 파일 작성 후 원자적 `rename`으로 교체합니다.
    - **실패 시 마지막 정상값 유지("Never Blank")**: 백그라운드 CLI 조회가 네트워크 오류·타임아웃·임시 오류로 실패하더라도 직전 정상 스냅샷을 지우지 않고 보존하며 `stale: true`와 직전 관측 시각(`observedAt`)을 유지합니다. UI는 해당 행의 채도를 미세 저하하고 경과 시각(예: `12m 전`)을 표시해 빈 화면이나 깜빡임을 방지합니다.
    - *M2 로컬 읽기 전용 `snapshot.json`*: **폴링으로 스냅샷이 실제 갱신될 때만**(유휴 시 쓰기 0회) 버전(`schemaVersion`, 하위 호환 필드 추가만 허용·삭제/타입 변경 시 메이저 상승)이 명시된 읽기 전용 `snapshot.json`을 앱 데이터 폴더에 원자적으로 기록합니다. Windows에서 외부 리더가 `FILE_SHARE_DELETE` 없이 파일을 열어 `MoveFileEx(REPLACE_EXISTING)` 공유 위반이 발생할 경우 짧은 백오프 재시도(최대 3회: 25/50/100ms) 후 실패하면 HUD 동작을 막지 않고 다음 갱신 주기로 조용히 건너뜁니다. 파일에는 시크릿·토큰·로컬 사용자 경로를 일절 배제해 로컬 스크립트·터미널 상태바가 별도 서버나 중복 CLI 실행 없이 안전하게 읽을 수 있게 합니다.
+   - **세션 로그와 직전 관측(P-17)**. §3.1의 세션 기록은 CLI 실패 시 오래된 값으로 표시하며, CLI가 없으면 관측 후 5분을 넘긴 값에 오래됨 표시를 붙입니다. 더 최근의 정상값이 있으면 그 수치와 시각을 유지하고 새 오류를 표시합니다. 일시 오류는 자동 재시도 간격을 따릅니다. 해당 도구의 미래 관측은 캐시 복원·리셋 판정·알림에서 제외합니다. 저장된 미래 알림 기록은 유효한 관측이 들어올 때 정리합니다.
+   - **상태 표시줄 입력(P-20)**. 직전 관측보다 오래됐거나 아직 유효한 5시간·7일 한도 중 하나라도 빠진 입력은 건너뜁니다. 공유 캐시를 켰다면 먼저 확인한 뒤 필요할 때만 CLI를 실행합니다. 첫 관측에는 한 주기만 있어도 됩니다. 모델별 주간 한도와 추가 사용량은 이 입력에서 제공하지 않습니다.
    - **P-10 로컬 캐시 재사용**. `sharedUsageCache`는 기본 꺼짐입니다. 같은 계정이라는 전제로 홈 아래 `.streamdeck-aiusage`의 도구별 고정 파일 5개만 읽습니다. 계정 일치 여부는 자동 판별하지 않습니다. 지정된 상태 표시줄 입력이 우선이며 수동 조회와 별도 실행 경로 또는 감지된 계정 설정이 있는 도구는 이 캐시를 건너뜁니다.
    - 256 KiB 이하 일반 파일에서 최근 5분 이내의 더 새로운 관측값만 채택합니다. 직전 한도 누락, 링크, 형식·범위 오류, 미래 관측, 이미 지난 리셋 등은 기존 조회 절차로 넘깁니다. 원래 관측 시각과 안전 잠금을 유지하고 외부 파일에 쓰지 않습니다.
 
@@ -228,6 +230,9 @@ flowchart TD
 - Tauri `#[tauri::command]` 핸들러는 입력을 `HudCommand`로 전달하고 `SnapshotDTO`를 직렬화 반환하는 얇은 어댑터로 제한하며, 트레이·메뉴바 동적 아이콘은 스냅샷 수치가 실제 변경될 때만 재생성합니다.
 
 ### 4.2 도메인 로직 명세
+
+- **관측 시각(P-19)**. 수치가 있는 도구의 인라인 상세에 해당 도구가 마지막으로 관측된 뒤 지난 시간과 오래된 값 여부를 표시합니다. 시각이 없거나 미래 또는 음수이면 시각 미상으로 표시합니다. 하단의 전체 갱신 시각은 가장 최근에 관측한 도구를 기준으로 합니다.
+- **한도 경계(P-21)**. 사용률과 잔여율이 0% 초과 1% 미만이면 `<1%`, 99% 초과 100% 미만이면 `>99%`로 표시합니다. 그 외에는 가장 가까운 정수로 반올림하며 정확히 절반이면 올립니다. 게이지와 차단·추천·알림 판정에는 반올림 전 수치를 씁니다.
 
 - **균등 소진 페이스 마크 (`PaceEngine`)**: 현재 윈도우 경과 비율에 해당하는 지점을 게이지 위 세로 마크로 표시.
 - **소진 시점 예측 (`runsOutAt`)**: 7일·월간 한도에만 표시합니다(5시간 한도는 주기가 짧아 표시하지 않음). 7일 한도는 12~36시간 전 표본 중 24시간 전에 가장 가까운 값으로 최근 속도를 재고, 표본이 없거나 최근 사용이 없으면 주기 시작부터의 평균을 씁니다. 월간은 항상 평균입니다. 사용률 10% 미만이거나 주기의 5%가 지나기 전에는 `—`, 리셋보다 주기 길이의 2% 이상 빨리 소진될 예상이면 남은 시간(노랑), 그 시간이 주기 길이의 10% 이하이면 빨강과 `!`, 그 외에는 `여유`를 표시합니다.
@@ -345,6 +350,11 @@ AIUsageHUD/
 | P-14 | MVP | 외부보완 | 구현완료(a50e8fc) | — | Claude Code 공식 `statusLine` JSON 캐시 수신(`claudeStatusLine` 옵트인, `<dataDir>/claude-statusline.json` 5분 이내 0-프로세스 반영, 만료·손상·수동 새로고침 시 `/usage` 자동 폴백) |
 | P-15 | MVP | 외부보완 | 구현완료(9558110) | — | 트레이·메뉴 막대의 현재 게이지에서 오래되거나 잠긴 값 제외, 전체 제외 시 수치 미상 표시 |
 | P-16 | MVP | 외부보완 | 구현완료(c9198e2) | — | 전체 새로고침 진행 표시, 중복 실행 방지와 동작 줄이기 지원 |
+| P-17 | MVP | 외부보완 | 구현완료(aa179e3) | P-15 | 세션 로그의 미래·과거 시각을 걸러 정상 조회를 우선합니다. 가짜 CLI가 71%를 반환하면 미래 로그 99%를 무시하고, 다음 조회 실패 시에도 71%와 기존 관측 시각을 유지합니다. |
+| P-18 | MVP | 외부보완 | 구현완료(b544cde) | — | 중단 중 주기 탐색을 멈춥니다. 잠금과 절전이 겹치면 모두 해제된 뒤에만 대기 중인 요청을 한 번 실행하고 재시도 대기와 안전 잠금을 유지합니다. |
+| P-19 | MVP | 외부보완 | 구현완료(4151800) | P-04 | 인라인 상세의 도구별 관측 경과 시간과 오래됨 표시를 한영으로 검증합니다. 5개 도구 시험 화면은 상세를 닫으면 264×194로 돌아옵니다. |
+| P-20 | MVP | 외부보완 | 구현완료(bb560f7) | P-14 | 이전보다 오래됐거나 유효한 주요 한도가 빠진 상태 표시줄 파일을 거부합니다. 정상 입력과 동일 시각의 동일 입력은 CLI 호출 0회를 유지합니다. |
+| P-21 | MVP | 외부보완 | 구현완료(92fc50b) | P-04·P-06 | 사용률과 잔여율에서 0.4%와 99.6%를 실제 0% 및 100%와 구분합니다. HUD·알약·상세·요약·툴팁·알림을 검사합니다. |
 
 ---
 
@@ -362,3 +372,4 @@ AIUsageHUD/
 | 2026-12-29 | §0 롤백 조건에 따라 순수 Rust 셸(`crates/aiusage-shell`) 추출 및 C-ABI(`crates/aiusage-ffi`) 추가 후 macOS UI 셸을 네이티브 AppKit/SwiftUI `NSPanel`(`apps/macos`, Windows Tauri 동작 불변)로 전환; 실기 검증에서 한글 IME 5단계 전부 유지(`'가나'`) 및 2분 유휴 메모리 21.0 MB(1프로세스·CPU 0.004%) 달성 |
 | 2026-12-29 | 누적 계획 레지스트리(P-01~P-14) 신설 및 M2 핵심 6건 구현 반영: 균등 소진 페이스 마크(P-01), 다음 추천 도구 별표(P-02, Antigravity 표시 그룹 기준 보정), 상위 한도 차단 명시(P-03), 인라인 상세 확장·Kiro 크레딧·Antigravity 모델 그룹 선택·요약 복사·1클릭 로그인(P-04), 클릭 통과 고스트 모드 및 위치 잠금(P-13), Claude Code `statusLine` 0-프로세스 캐시 수신(P-14) |
 | 2026-12-30 | P-05~P-08·P-10·P-11 구현 및 N-01 → P-15, N-02 → P-16 등록. 기존 설정은 유지하며 새 선택 기능은 기본으로 끕니다. P-09와 P-12는 승인 전까지 보류합니다. |
+| 2026-12-30 | 관측 신뢰도와 표시 개선. N-01 → P-17, N-02 → P-18, N-03 → P-19, N-04 → P-20, N-05 → P-21. 전원 상태는 모의 신호로 검증했습니다. P-09와 P-12는 미구현 상태를 유지합니다. |
