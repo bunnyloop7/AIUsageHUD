@@ -737,3 +737,20 @@ private func observed(_ name: String, _ percent: Double, stale: Bool = false) ->
     #expect(traySummary(.ko, [alerted]).tip == "AIUsageHUD\n현재 사용량 미상\nClaude 5h 99% · 오래됨 · 한도 경고")
     #expect(traySummary(.en, []).tip == "AIUsageHUD\nNo usage yet")
 }
+
+@Test func theRefreshButtonFollowsTheHubRefreshEvents() throws {
+    _ = stringsLoaded
+    func event(_ json: String) throws -> HubEventPayload {
+        try JSONDecoder().decode(HubEventPayload.self, from: Data(json.utf8))
+    }
+    let busy = try event(#"{"kind":"refresh","snapshot":null,"providers":["codex"],"snapshots":[]}"#)
+    let idle = try event(#"{"kind":"refresh","snapshot":null,"providers":[],"snapshots":[]}"#)
+    let lineup = try event(#"{"kind":"lineup","snapshot":null,"providers":["codex"],"snapshots":[]}"#)
+    #expect(busy.refreshBusy == true)
+    #expect(idle.refreshBusy == false)
+    #expect(lineup.refreshBusy == nil)
+    #expect(text(.en, refreshKey(false)) == "Refresh")
+    #expect(text(.en, refreshKey(true)) == "Refreshing…")
+    #expect(text(.ko, refreshKey(false)) == "새로고침")
+    #expect(text(.ko, refreshKey(true)) == "새로고침 중…")
+}

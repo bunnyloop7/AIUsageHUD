@@ -95,7 +95,7 @@ struct Palette {
 
 enum Glyph {
     case warn, danger, blocked, reset, note, stale, urgent, star
-    case pin, pill, hide, refresh, settings
+    case pin, pill, hide, refresh, settings, waiting
 
     init(_ tone: Tone) {
         switch tone {
@@ -108,12 +108,12 @@ enum Glyph {
 
     var box: CGFloat {
         switch self {
-        case .pin, .pill, .hide, .refresh, .settings: return 14
+        case .pin, .pill, .hide, .refresh, .settings, .waiting: return 14
         default: return 10
         }
     }
 
-    var filled: Bool { self == .star }
+    var filled: Bool { self == .star || self == .waiting }
 
     func path() -> Path {
         var p = Path()
@@ -175,6 +175,10 @@ enum Glyph {
         case .refresh:
             p.addArc(center: CGPoint(x: 7, y: 7), radius: 4.75, startAngle: .degrees(0), endAngle: .degrees(315), clockwise: false)
             line([(11.75, 1.75), (11.75, 4.25), (9.25, 4.25)])
+        case .waiting:
+            ring(3, 7, 1.25)
+            ring(7, 7, 1.25)
+            ring(11, 7, 1.25)
         case .settings:
             ring(7, 7, 2)
             line([(7, 1.5), (7, 3.25)])
@@ -202,6 +206,21 @@ struct GlyphView: View {
             }
         }
         .frame(width: glyph.box, height: glyph.box)
+    }
+}
+
+struct BusyGlyph: View {
+    let still: Bool
+
+    var body: some View {
+        if still {
+            GlyphView(glyph: .waiting)
+        } else {
+            TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
+                GlyphView(glyph: .refresh)
+                    .rotationEffect(.degrees(context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 0.9) / 0.9 * 360))
+            }
+        }
     }
 }
 
@@ -789,6 +808,7 @@ struct ToolButtonStyle: ButtonStyle {
     let palette: Palette
     let hovered: Bool
     let on: Bool
+    let busy: Bool
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -796,7 +816,7 @@ struct ToolButtonStyle: ButtonStyle {
             .foregroundStyle(hovered || configuration.isPressed ? palette.text : (on ? palette.normal : palette.text2))
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(configuration.isPressed ? palette.active : (hovered ? palette.hover : Color.clear))
+                    .fill(configuration.isPressed || busy ? palette.active : (hovered ? palette.hover : Color.clear))
             )
             .contentShape(Rectangle())
     }
@@ -827,9 +847,17 @@ struct BandView: View {
             }
             HStack(spacing: HudGeometry.toolGap) {
                 ForEach(Array(tools.enumerated()), id: \.offset) { index, tool in
-                    let label = store.t(tool.1)
-                    Button(action: tool.2) { GlyphView(glyph: tool.0) }
-                        .buttonStyle(ToolButtonStyle(palette: palette, hovered: store.hover == .tool(index), on: index == 0 && store.config.pinned))
+                    let busy = tool.0 == .refresh && store.refreshing
+                    let label = store.t(tool.0 == .refresh ? refreshKey(busy) : tool.1)
+                    Button(action: tool.2) {
+                        if busy {
+                            BusyGlyph(still: store.accessibility.reduceMotion)
+                        } else {
+                            GlyphView(glyph: tool.0)
+                        }
+                    }
+                        .buttonStyle(ToolButtonStyle(palette: palette, hovered: !busy && store.hover == .tool(index), on: index == 0 && store.config.pinned, busy: busy))
+                        .disabled(busy)
                         .help(label)
                         .accessibilityLabel(label)
                         .accessibilityValue(index == 0 ? (store.config.pinned ? "1" : "0") : "")

@@ -58,6 +58,7 @@ struct Tool {
     soon: Option<i64>,
     manual: Option<bool>,
     queued: Option<bool>,
+    refreshing: bool,
     last_manual: Option<i64>,
     started: Option<i64>,
     outcome: Option<Outcome>,
@@ -138,6 +139,7 @@ impl Poller {
             t.soon = None;
             t.manual = None;
             t.queued = None;
+            t.refreshing = false;
         }
         t.enabled = on;
     }
@@ -167,6 +169,21 @@ impl Poller {
             t.soon = earliest(t.soon, Some(now));
         }
         true
+    }
+
+    pub fn refresh(&mut self, provider: ProviderId, now: i64) -> bool {
+        let accepted = self.request(provider, false, now);
+        if accepted {
+            self.tool(provider).refreshing = true;
+        }
+        accepted
+    }
+
+    pub fn pending(&self) -> Vec<ProviderId> {
+        ProviderId::ALL
+            .into_iter()
+            .filter(|p| self.tools[p.index()].refreshing)
+            .collect()
     }
 
     pub fn nudge(&mut self, provider: ProviderId, now: i64) {
@@ -230,6 +247,7 @@ impl Poller {
             t.manual = Some(unlock);
             t.soon = Some(now);
         }
+        t.refreshing &= t.manual.is_some();
     }
 
     fn due(&self, provider: ProviderId, now: i64) -> Option<i64> {
@@ -628,5 +646,67 @@ mod tests {
         assert_eq!(p.poll(T0 + 60 * MINUTE), Plan::default());
         p.set_enabled(C, true, T0 + 61 * MINUTE);
         assert_eq!(started(&p.poll(T0 + 61 * MINUTE)), [C]);
+    }
+
+    #[test]
+    fn a_refresh_is_pending_until_every_accepted_tool_answers() {
+        let x = ProviderId::Codex;
+        let mut p = Poller::new();
+        p.set_enabled(C, true, T0);
+        p.set_enabled(x, true, T0);
+        assert!(p.pending().is_empty());
+        assert!(!p.refresh(ProviderId::Kiro, T0));
+        assert!(p.pending().is_empty());
+        assert!(p.refresh(C, T0));
+        assert!(p.refresh(x, T0));
+        assert_eq!(p.pending(), [C, x]);
+        assert_eq!(started(&p.poll(T0)), [C, x]);
+        assert!(!p.refresh(C, T0 + SECOND));
+        assert_eq!(p.pending(), [C, x]);
+        p.finished(C, Outcome::Transient, None, 0.0, T0 + 2 * SECOND);
+        assert_eq!(p.pending(), [x]);
+        p.finished(x, Outcome::Ok, None, 0.0, T0 + 3 * SECOND);
+        assert!(p.pending().is_empty());
+        assert!(!p.refresh(C, T0 + 4 * SECOND));
+        assert!(p.pending().is_empty());
+    }
+
+    #[test]
+    fn a_refresh_behind_a_running_query_waits_for_the_reserved_one() {
+        let mut p = only(C);
+        assert_eq!(started(&p.poll(T0)), [C]);
+        assert!(p.refresh(C, T0 + SECOND));
+        p.finished(C, Outcome::Ok, None, 0.0, T0 + 2 * SECOND);
+        assert_eq!(p.pending(), [C]);
+        assert_eq!(started(&p.poll(T0 + 2 * SECOND)), [C]);
+        assert_eq!(p.pending(), [C]);
+        p.finished(C, Outcome::Problem, None, 0.0, T0 + 3 * SECOND);
+        assert!(p.pending().is_empty());
+        assert_eq!(p.poll(T0 + 3 * SECOND).start, []);
+    }
+
+    #[test]
+    fn switching_a_tool_off_drops_it_from_the_refresh() {
+        let mut p = only(C);
+        assert!(p.refresh(C, T0));
+        assert_eq!(started(&p.poll(T0)), [C]);
+        p.set_enabled(C, false, T0 + SECOND);
+        assert!(p.pending().is_empty());
+        p.set_enabled(C, true, T0 + 2 * SECOND);
+        assert!(p.pending().is_empty());
+        p.finished(C, Outcome::Ok, None, 0.0, T0 + 3 * SECOND);
+        assert!(p.pending().is_empty());
+    }
+
+    #[test]
+    fn retries_and_automatic_queries_are_not_a_refresh() {
+        let mut p = only(C);
+        assert_eq!(started(&p.poll(T0)), [C]);
+        p.finished(C, Outcome::Ok, None, 0.0, T0);
+        assert!(p.request(C, true, T0 + MINUTE));
+        p.nudge(C, T0 + MINUTE);
+        assert!(p.pending().is_empty());
+        assert_eq!(started(&p.poll(T0 + MINUTE)), [C]);
+        assert!(p.pending().is_empty());
     }
 }

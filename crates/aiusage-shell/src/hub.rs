@@ -28,6 +28,7 @@ const STATUS_LINE_ENV: &str = "AIUSAGEHUD_CLAUDE_STATUSLINE";
 
 type Publish = Box<dyn Fn(Option<&SnapshotDTO>, &[ProviderId], &[SnapshotDTO]) + Send + Sync>;
 type Notify = Box<dyn Fn(&Notification) + Send + Sync>;
+type Report = Box<dyn Fn(&[ProviderId]) + Send + Sync>;
 
 pub struct Hub {
     inner: Mutex<Inner>,
@@ -41,6 +42,8 @@ pub struct Hub {
     publishing: AtomicUsize,
     publish: Publish,
     notify: Option<Notify>,
+    report: Option<Report>,
+    reported: Mutex<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -297,6 +300,8 @@ impl Hub {
             publishing: AtomicUsize::new(0),
             publish: Box::new(publish),
             notify: None,
+            report: None,
+            reported: Mutex::new(false),
         }
     }
 
@@ -317,6 +322,36 @@ impl Hub {
     pub fn notifying(mut self, notify: impl Fn(&Notification) + Send + Sync + 'static) -> Hub {
         self.notify = Some(Box::new(notify));
         self
+    }
+
+    pub fn reporting_refresh(
+        mut self,
+        report: impl Fn(&[ProviderId]) + Send + Sync + 'static,
+    ) -> Hub {
+        self.report = Some(Box::new(report));
+        self
+    }
+
+    pub fn republish_refresh(&self) {
+        self.report_refresh(true);
+    }
+
+    fn report_refresh(&self, again: bool) {
+        let Some(report) = &self.report else {
+            return;
+        };
+        let mut reported = self.reported.lock().unwrap_or_else(PoisonError::into_inner);
+        let pending = self.lock().poller.pending();
+        let busy = !pending.is_empty();
+        if busy == *reported && !(again && busy) {
+            return;
+        }
+        *reported = busy;
+        self.publishing.fetch_add(1, Ordering::SeqCst);
+        let _busy = Busy(&self.publishing);
+        if !self.closed.load(Ordering::SeqCst) {
+            report(&pending);
+        }
     }
 
     pub fn acknowledge(&self, provider: Option<ProviderId>) {
@@ -586,6 +621,7 @@ impl Hub {
             .finished(provider, outcome, reset, jitter(), now_ms());
         self.running.fetch_sub(1, Ordering::SeqCst);
         self.poke(inner);
+        self.report_refresh(false);
     }
 
     pub fn refresh(&self) {
@@ -596,11 +632,16 @@ impl Hub {
             return;
         }
         let mut inner = self.lock();
+        if !inner.poller.pending().is_empty() {
+            return;
+        }
         let now = now_ms();
         for p in inner.providers() {
-            inner.poller.request(p, false, now);
+            inner.poller.refresh(p, now);
         }
-        self.poke(inner);
+        drop(inner);
+        self.report_refresh(false);
+        self.poke(self.lock());
     }
 
     pub fn retry(&self, provider: ProviderId) {
@@ -651,6 +692,7 @@ impl Hub {
         let (providers, all) = (inner.providers(), inner.ordered());
         self.poke(inner);
         self.emit(None, &providers, &all);
+        self.report_refresh(false);
         Ok(Change { before, after })
     }
 
@@ -759,6 +801,7 @@ mod tests {
     use super::*;
     use aiusage_core::alerts::ALERTS_FILE;
     use aiusage_core::config::CONFIG_FILE;
+    use aiusage_core::poll::SECOND;
     use aiusage_core::{AlertKind, Headline, Level, Look, Outlook, Slot, Status, WindowKind};
     use serde_json::json;
 
@@ -1489,5 +1532,276 @@ mod tests {
         hub.shutdown();
         assert_eq!(seen.load(Ordering::SeqCst), after);
         assert_eq!(hub.snapshots().len(), 5);
+    }
+
+    type Reports = Arc<Mutex<Vec<Vec<ProviderId>>>>;
+
+    fn reporting(hub: Hub) -> (Arc<Hub>, Reports) {
+        let reports: Reports = Arc::default();
+        let sink = Arc::clone(&reports);
+        let hub = hub.reporting_refresh(move |p| sink.lock().unwrap().push(p.to_vec()));
+        (Arc::new(hub), reports)
+    }
+
+    fn switch_on(hub: &Hub, on: &[ProviderId]) {
+        let tools: Vec<Value> = ProviderId::ALL
+            .into_iter()
+            .map(|p| json!({"id": p.as_str(), "enabled": on.contains(&p)}))
+            .collect();
+        hub.patch(&patch(json!({"providers": tools}))).unwrap();
+        for p in ProviderId::ALL {
+            hub.lock().poller.set_enabled(p, on.contains(&p), now_ms());
+        }
+    }
+
+    fn start_due(hub: &Hub) -> Vec<ProviderId> {
+        let plan = hub.lock().poller.poll(now_ms());
+        hub.running.fetch_add(plan.start.len(), Ordering::SeqCst);
+        plan.start.iter().map(|s| s.provider).collect()
+    }
+
+    #[test]
+    fn a_refresh_reports_busy_once_and_idle_after_the_last_answer() {
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let (published, reported) = (Arc::clone(&order), Arc::clone(&order));
+        let hub = Hub::new(None, None, move |s, _, _| {
+            if s.is_some() {
+                published.lock().unwrap().push("snapshot");
+            }
+        })
+        .reporting_refresh(move |p| {
+            reported
+                .lock()
+                .unwrap()
+                .push(if p.is_empty() { "idle" } else { "busy" });
+        });
+        let both = [ProviderId::Codex, ProviderId::Kiro];
+        switch_on(&hub, &both);
+        hub.refresh();
+        hub.refresh();
+        assert_eq!(*order.lock().unwrap(), ["busy"]);
+        assert_eq!(start_due(&hub), both);
+        hub.finish(
+            ProviderId::Codex,
+            SnapshotDTO::failed(
+                ProviderId::Codex,
+                true,
+                aiusage_core::Trouble::transient("Codex timed out"),
+            ),
+        );
+        assert_eq!(*order.lock().unwrap(), ["busy", "snapshot"]);
+        hub.finish(
+            ProviderId::Kiro,
+            SnapshotDTO::ok(ProviderId::Kiro, now_ms()),
+        );
+        assert_eq!(
+            *order.lock().unwrap(),
+            ["busy", "snapshot", "snapshot", "idle"]
+        );
+        hub.refresh();
+        assert_eq!(order.lock().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn a_refresh_with_nothing_to_wait_for_reports_nothing() {
+        let (none, reports) = reporting(Hub::new(None, None, quiet));
+        switch_on(&none, &[]);
+        none.refresh();
+        none.republish_refresh();
+        assert!(reports.lock().unwrap().is_empty());
+
+        let (test_data, reports) = reporting(Hub::new(Some(fixture()), None, quiet));
+        test_data.refresh();
+        test_data.retry(ProviderId::Codex);
+        test_data.republish_refresh();
+        assert!(reports.lock().unwrap().is_empty());
+
+        let (retried, reports) = reporting(Hub::new(None, None, quiet));
+        switch_on(&retried, &[ProviderId::Codex]);
+        retried.retry(ProviderId::Codex);
+        retried.refresh();
+        assert!(reports.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn switching_the_last_target_off_releases_the_refresh() {
+        let (hub, reports) = reporting(Hub::new(None, None, quiet));
+        switch_on(&hub, &[ProviderId::Codex]);
+        hub.refresh();
+        hub.republish_refresh();
+        let busy = vec![ProviderId::Codex];
+        assert_eq!(*reports.lock().unwrap(), [busy.clone(), busy.clone()]);
+        hub.patch(&patch(
+            json!({"providers": [{"id": "codex", "enabled": false}]}),
+        ))
+        .unwrap();
+        assert_eq!(*reports.lock().unwrap(), [busy.clone(), busy, Vec::new()]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_refresh_over_real_processes_stays_busy_through_the_reserved_query() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("refresh-cli").dir().to_path_buf();
+        std::fs::create_dir_all(&dir).unwrap();
+        let answer = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/claude_usage_stream.jsonl");
+        let script = |name: &str, body: String| {
+            let path = dir.join(name);
+            let runs = dir.join(format!("{name}.runs"));
+            let text = format!(
+                "#!/bin/sh\necho run >> '{}'\n/bin/sleep 0.4\n{body}\n",
+                runs.display()
+            );
+            std::fs::write(&path, text).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let claude = script("claude", format!("/bin/cat '{}'", answer.display()));
+        let opencode = script("opencode", "exit 3".into());
+        let (hub, reports) = reporting(Hub::new(None, None, quiet));
+        let on = [ProviderId::Claude, ProviderId::Opencode];
+        switch_on(&hub, &on);
+        hub.patch(&patch(json!({"cliPaths": {
+            "claude": claude, "opencode": opencode
+        }})))
+        .unwrap();
+        let runner = Arc::clone(&hub);
+        let timer = thread::spawn(move || runner.run());
+        let wait = |done: &dyn Fn() -> bool| {
+            let until = Instant::now() + Duration::from_secs(20);
+            while !done() {
+                assert!(Instant::now() < until, "timed out");
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait(&|| on.iter().all(|&p| hub.lock().poller.is_running(p)));
+        hub.refresh();
+        hub.refresh();
+        assert_eq!(*reports.lock().unwrap(), [on.to_vec()]);
+        wait(&|| reports.lock().unwrap().len() == 2);
+        assert_eq!(*reports.lock().unwrap(), [on.to_vec(), Vec::new()]);
+        for name in ["claude", "opencode"] {
+            let runs = std::fs::read_to_string(dir.join(format!("{name}.runs"))).unwrap();
+            assert_eq!(runs.lines().count(), 2, "{name}");
+        }
+        assert_eq!(hub.snapshot(ProviderId::Claude).unwrap().status, Status::Ok);
+        assert_ne!(
+            hub.snapshot(ProviderId::Opencode).unwrap().status,
+            Status::Ok
+        );
+        hub.shutdown();
+        timer.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn refreshed_earlier(hub: &Hub, tools: &[ProviderId]) {
+        let past = now_ms() - 11 * SECOND;
+        for &p in tools {
+            assert!(hub.lock().poller.refresh(p, past));
+        }
+    }
+
+    fn answer(hub: &Hub, provider: ProviderId) {
+        hub.finish(provider, SnapshotDTO::ok(provider, now_ms()));
+    }
+
+    #[test]
+    fn a_refresh_still_waiting_after_the_cooldown_ignores_the_next_one() {
+        let (hub, reports) = reporting(Hub::new(None, None, quiet));
+        let (codex, kiro) = (ProviderId::Codex, ProviderId::Kiro);
+        switch_on(&hub, &[codex, kiro]);
+        refreshed_earlier(&hub, &[codex, kiro]);
+        assert_eq!(start_due(&hub), [codex, kiro]);
+        answer(&hub, codex);
+        hub.refresh();
+        assert_eq!(start_due(&hub), []);
+        assert_eq!(hub.lock().poller.pending(), [kiro]);
+        answer(&hub, kiro);
+        assert_eq!(start_due(&hub), []);
+        assert_eq!(*reports.lock().unwrap(), [vec![kiro], Vec::new()]);
+        hub.refresh();
+        assert_eq!(start_due(&hub), [codex, kiro]);
+    }
+
+    #[test]
+    fn a_retry_or_automatic_query_does_not_hold_back_a_refresh() {
+        let hub = Hub::new(None, None, quiet);
+        let (codex, kiro) = (ProviderId::Codex, ProviderId::Kiro);
+        switch_on(&hub, &[codex, kiro]);
+        assert!(
+            hub.lock()
+                .poller
+                .request(codex, true, now_ms() - 11 * SECOND)
+        );
+        assert_eq!(start_due(&hub), [codex, kiro]);
+        hub.refresh();
+        assert_eq!(hub.lock().poller.pending(), [codex, kiro]);
+        answer(&hub, codex);
+        answer(&hub, kiro);
+        assert_eq!(start_due(&hub), [codex, kiro]);
+        answer(&hub, codex);
+        answer(&hub, kiro);
+        hub.refresh();
+        assert!(hub.lock().poller.pending().is_empty());
+        assert_eq!(start_due(&hub), []);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_long_refresh_over_real_processes_queries_each_tool_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("long-refresh-cli").dir().to_path_buf();
+        std::fs::create_dir_all(&dir).unwrap();
+        let answer = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/claude_usage_stream.jsonl");
+        let release = dir.join("release");
+        let script = |name: &str, body: String| {
+            let path = dir.join(name);
+            let runs = dir.join(format!("{name}.runs"));
+            let text = format!("#!/bin/sh\necho run >> '{}'\n{body}\n", runs.display());
+            std::fs::write(&path, text).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let claude = script("claude", format!("/bin/cat '{}'", answer.display()));
+        let opencode = script(
+            "opencode",
+            format!(
+                "i=0\nwhile [ ! -f '{}' ] && [ $i -lt 1000 ]; do /bin/sleep 0.01; i=$((i+1)); done\nexit 3",
+                release.display()
+            ),
+        );
+        let hub = Arc::new(Hub::new(None, None, quiet));
+        let on = [ProviderId::Claude, ProviderId::Opencode];
+        switch_on(&hub, &on);
+        hub.patch(&patch(json!({"cliPaths": {
+            "claude": claude, "opencode": opencode
+        }})))
+        .unwrap();
+        refreshed_earlier(&hub, &on);
+        let runner = Arc::clone(&hub);
+        let timer = thread::spawn(move || runner.run());
+        let wait = |done: &dyn Fn() -> bool| {
+            let until = Instant::now() + Duration::from_secs(20);
+            while !done() {
+                assert!(Instant::now() < until, "timed out");
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait(&|| hub.lock().poller.pending() == [ProviderId::Opencode]);
+        hub.refresh();
+        std::fs::write(&release, "").unwrap();
+        wait(&|| {
+            let inner = hub.lock();
+            inner.poller.pending().is_empty() && !on.iter().any(|&p| inner.poller.is_running(p))
+        });
+        for name in ["claude", "opencode"] {
+            let runs = std::fs::read_to_string(dir.join(format!("{name}.runs"))).unwrap();
+            assert_eq!(runs.lines().count(), 1, "{name}");
+        }
+        hub.shutdown();
+        timer.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

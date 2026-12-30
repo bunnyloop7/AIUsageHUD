@@ -102,7 +102,10 @@ final class HudPanelController {
             },
             collapse: { [weak self] in self?.store.setPill(true) },
             hide: { [weak self] in self?.hide() },
-            refresh: { [weak self] in self?.store.refresh() },
+            refresh: { [weak self] in
+                guard let self, !self.store.refreshing else { return }
+                self.store.refresh()
+            },
             settings: { [weak self] in self?.openSettings() },
             room: { [weak self] in self?.room() ?? HudPanelController.maxSide }
         )

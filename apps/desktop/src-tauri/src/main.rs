@@ -85,11 +85,13 @@ fn main() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             let handle = app.handle().clone();
             let notified = app.handle().clone();
+            let refreshed = app.handle().clone();
             let hub = Arc::new(
                 Hub::new(fixture, store, move |snap, providers, all| {
                     hud::publish(&handle, snap, providers, all);
                 })
-                .notifying(move |notice| hud::notify(&notified, notice)),
+                .notifying(move |notice| hud::notify(&notified, notice))
+                .reporting_refresh(move |pending| hud::publish_refresh(&refreshed, pending)),
             );
             app.manage(Arc::clone(&hub));
             let config = hub.config();

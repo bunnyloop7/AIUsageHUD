@@ -28,6 +28,7 @@ import {
   outlookNote,
   paceNote,
   pillItems,
+  refreshControl,
   shownPaceMark,
   shownPercent,
   spanOf,
@@ -668,4 +669,11 @@ test("alerts mark every row and the pill entry of a tool and explain how to dism
   assert.equal(alertOf(buildRows(fixture, ORDER)), null);
   assert.equal(alertNote("ko", "recovered"), "리셋되어 다시 사용 가능 · 클릭하면 표시 해제");
   assert.equal(alertNote("en", null), "");
+});
+
+test("the refresh button names the running refresh in both languages", () => {
+  assert.deepEqual(refreshControl("en", false), { label: "Refresh", busy: false });
+  assert.deepEqual(refreshControl("en", true), { label: "Refreshing…", busy: true });
+  assert.deepEqual(refreshControl("ko", false), { label: "새로고침", busy: false });
+  assert.deepEqual(refreshControl("ko", true), { label: "새로고침 중…", busy: true });
 });

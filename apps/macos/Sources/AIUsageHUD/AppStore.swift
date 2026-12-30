@@ -46,6 +46,7 @@ final class AppStore: ObservableObject {
     @Published var nowMs: Int64 = AppStore.clock()
     @Published var expandedProvider: String?
     @Published var detailFeedback: DetailFeedback?
+    @Published var refreshing = false
 
     let material = Material.requested()
     let osLang = Lang.fromLocale(Locale.preferredLanguages.first ?? "")
@@ -98,7 +99,9 @@ final class AppStore: ObservableObject {
 
     func handle(_ json: String) {
         guard let event = try? JSONDecoder().decode(HubEventPayload.self, from: Data(json.utf8)) else { return }
-        if event.kind == "notify" {
+        if let busy = event.refreshBusy {
+            refreshing = busy
+        } else if event.kind == "notify" {
             notices.deliver(event, lang, hudVisible: hudVisible())
         } else if event.kind == "snapshot", let snap = event.snapshot {
             var next = snapshots

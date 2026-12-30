@@ -482,6 +482,10 @@ export function wantsHover(inside: boolean, band: Side | null, dragging: boolean
   return inside && band === null && !dragging && !pill && !ghost;
 }
 
+export function refreshControl(lang: Lang, busy: boolean): { label: string; busy: boolean } {
+  return { label: text(lang, busy ? "ui.refreshing" : "ui.refresh"), busy };
+}
+
 export function canDrag(config: Pick<Config, "clickThrough" | "lockPosition"> | null | undefined): boolean {
   return !config?.clickThrough && !config?.lockPosition;
 }

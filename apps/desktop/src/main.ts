@@ -23,6 +23,7 @@ import {
   outlookNote,
   paceNote,
   pillItems,
+  refreshControl,
   shownPaceMark,
   shownPercent,
   spanOf,
@@ -103,6 +104,7 @@ let expanded: string | null = null;
 let seen: string | null = null;
 let feedback: { provider: string; text: string; error: boolean } | null = null;
 let feedbackTimer: number | undefined;
+let refreshing = false;
 
 function lang(): Lang {
   return hud?.lang ?? "en";
@@ -538,7 +540,6 @@ function labelButtons(platform: HudState["platform"]): void {
     ["b-pin", "ui.pin"],
     ["b-pill", "ui.pill"],
     ["b-hide", platform === "macos" ? "ui.hide.menubar" : "ui.hide.tray"],
-    ["b-refresh", "ui.refresh"],
     ["b-settings", "ui.settings"],
   ];
   for (const [id, key] of labels) {
@@ -547,6 +548,16 @@ function labelButtons(platform: HudState["platform"]): void {
     btn.setAttribute("aria-label", t(key));
   }
   rowsEl.setAttribute("aria-label", t("ui.table"));
+  showRefresh();
+}
+
+function showRefresh(): void {
+  const btn = byId<HTMLButtonElement>("b-refresh");
+  const { label, busy } = refreshControl(lang(), refreshing);
+  btn.title = label;
+  btn.setAttribute("aria-label", label);
+  btn.setAttribute("aria-busy", String(busy));
+  btn.setAttribute("aria-disabled", String(busy));
 }
 
 function applyConfig(next: Config, nextLang: Lang): void {
@@ -660,7 +671,9 @@ function wire(): void {
   pinBtn.addEventListener("click", () => void invoke("set_pinned", { pinned: !(hud?.config.pinned ?? true) }));
   byId("b-pill").addEventListener("click", () => void invoke("set_pill", { pill: true }));
   byId("b-hide").addEventListener("click", () => void invoke("hide_hud"));
-  byId("b-refresh").addEventListener("click", () => void invoke("refresh"));
+  byId("b-refresh").addEventListener("click", () => {
+    if (!refreshing) void invoke("refresh");
+  });
   byId("b-settings").addEventListener("click", () => void invoke("open_settings"));
   pillEl.addEventListener("click", () => void invoke("set_pill", { pill: false }));
   rowsEl.addEventListener("click", (e) => {
@@ -691,6 +704,10 @@ async function start(): Promise<void> {
     render();
   });
   await listen<{ lang: Lang; config: Config }>("config", (e) => applyConfig(e.payload.config, e.payload.lang));
+  await listen<boolean>("refreshing", (e) => {
+    refreshing = e.payload;
+    showRefresh();
+  });
   await listen<Accessibility>("accessibility", (e) => applyAccessibility(e.payload));
   await listen<boolean>("native-hover", (e) => (e.payload ? onHoverEnter() : onHoverLeave()));
   await listen("hidden", () => {

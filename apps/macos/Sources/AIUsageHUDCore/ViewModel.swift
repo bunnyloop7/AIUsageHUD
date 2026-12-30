@@ -460,6 +460,10 @@ public func wantsHover(_ inside: Bool, _ band: Side?, _ dragging: Bool, _ pill: 
     inside && band == nil && !dragging && !pill && !ghost
 }
 
+public func refreshKey(_ busy: Bool) -> String {
+    busy ? "ui.refreshing" : "ui.refresh"
+}
+
 public func canDrag(_ config: Config) -> Bool {
     !config.clickThrough && !config.lockPosition
 }

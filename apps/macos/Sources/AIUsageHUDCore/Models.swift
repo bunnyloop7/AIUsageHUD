@@ -495,6 +495,10 @@ public struct HubEventPayload: Decodable, Equatable, Sendable {
     public var snapshots: [Snapshot]
     public var onlyHidden: Bool?
     public var notice: [String: NoticeText]?
+
+    public var refreshBusy: Bool? {
+        kind == "refresh" ? !providers.isEmpty : nil
+    }
 }
 
 public struct PatchResult: Decodable, Equatable, Sendable {

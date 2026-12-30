@@ -78,6 +78,15 @@ fn notice_event(notice: &Notification) -> Value {
     })
 }
 
+fn refresh_event(pending: &[ProviderId]) -> Value {
+    json!({
+        "kind": "refresh",
+        "snapshot": null,
+        "providers": pending,
+        "snapshots": [],
+    })
+}
+
 fn failure(error: &str) -> *mut c_char {
     owned(&json!({"ok": false, "error": error}))
 }
@@ -129,11 +138,13 @@ pub unsafe extern "C" fn aiusage_hub_create(
             }));
         });
         let events = Arc::clone(&send);
+        let refreshes = Arc::clone(&send);
         let hub = Arc::new(
             Hub::new(fixture, store, move |snap, providers, all| {
                 events(&|| event(snap, providers, all));
             })
-            .notifying(move |notice| send(&|| notice_event(notice))),
+            .notifying(move |notice| send(&|| notice_event(notice)))
+            .reporting_refresh(move |pending| refreshes(&|| refresh_event(pending))),
         );
         hub.start();
         Box::into_raw(Box::new(AiusageHub { hub, gate }))
@@ -681,6 +692,16 @@ mod tests {
             v["notice"]["ko"]["body"],
             "Codex 7d 한도 리셋 · 다시 사용 가능"
         );
+    }
+
+    #[test]
+    fn refresh_events_reuse_the_existing_event_shape() {
+        let busy = refresh_event(&[ProviderId::Codex]);
+        assert_eq!(
+            busy,
+            json!({"kind": "refresh", "snapshot": null, "providers": ["codex"], "snapshots": []})
+        );
+        assert_eq!(refresh_event(&[])["providers"], json!([]));
     }
 
     #[test]

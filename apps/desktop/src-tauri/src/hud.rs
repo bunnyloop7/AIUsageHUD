@@ -333,6 +333,10 @@ pub fn publish(
     }
 }
 
+pub fn publish_refresh(app: &AppHandle, pending: &[ProviderId]) {
+    let _ = app.emit("refreshing", !pending.is_empty());
+}
+
 pub fn notify(app: &AppHandle, notice: &Notification) {
     let (handle, notice) = (app.clone(), notice.clone());
     let _ = app.run_on_main_thread(move || {
@@ -521,6 +525,7 @@ pub fn menu_action(app: &AppHandle, id: &str) {
 #[tauri::command]
 pub fn hud_state(shell: State<'_, Shell>, hub: State<'_, Arc<Hub>>) -> HudState {
     let config = hub.config();
+    hub.republish_refresh();
     HudState {
         lang: shell.lang(&config),
         material: shell.material,
