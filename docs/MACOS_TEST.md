@@ -1,6 +1,6 @@
 # macOS 실기 테스트 안내
 
-Windows에서는 확인했지만 실제 Mac에서는 아직 확인하지 못한 항목을 정리한 문서입니다. Mac에서 새 세션을 열고 아래 요청문을 붙여 넣으면 됩니다. 기준은 [설계 문서](DESIGN.md) 6장의 M0 표입니다.
+설치본에서 확인한 동작과 남은 실기 검증을 정리합니다. 기준은 [설계 문서](DESIGN.md) 6장의 M0 표입니다.
 
 ## 새 세션에 붙여 넣을 요청문
 
@@ -80,15 +80,17 @@ AIUSAGEHUD_FIXTURE="$PWD/tests/fixtures/hud_snapshots.json" AIUSAGEHUD_DATA_DIR=
 | 15 | 잠자기·잠금 | 잠그거나 재운 동안 조회가 멈추고, 깨어나면 값이 새로 고쳐짐 | `미실행(실제 잠금·절전 시 테스트 세션 중단)`: `NSWorkspace`/`DistributedNotificationCenter` → `aiusage_hub_set_power` 연결 및 Rust/Swift 단위 테스트 통과 |
 | 16 | 설치·제거 | `.dmg`에서 `/Applications`로 복사해 실행, 자동 시작 켜기/끄기, 새 버전으로 덮어써도 설정 유지, 앱을 지우면 자동 시작 항목이 남는지 확인 | `실행 통과`: `.dmg`→`/Applications` 복사·`open -n` 실행, 단일 인스턴스, 자동 시작 ON/OFF(`~/Library/LaunchAgents/AIUsageHUD.plist` 생성·삭제), 덮어쓰기 업그레이드 설정 유지 확인(`.app`만 삭제 시 plist는 남음) |
 | 17 | 종료 | 메뉴바에서 종료하면 HUD와 조회용 자식 프로세스가 남지 않음 | `실행 통과`: `Cmd+Q` 및 `SIGTERM` 종료 후 `AIUsageHUD`·자식 프로세스 0개(메뉴바 메뉴 직접 클릭은 #11과 같은 이유로 미실행) |
-| 18 | 메모리·CPU | 설치한 앱을 건드리지 않고 켠 지 10분과 1시간에 측정. 합계 90 MB 이하, CPU 전체 1% 미만 | `미실행(10분·1시간 장시간 대기 미수행; 2분 실측 통과)`: 120초 연속 유휴 실측(`measure-idle.sh --seconds 120`, 5개 실도구, `processes: 1`) **`21.0 MB`**(`phys-footprint`), CPU 전체 **`0.004%`**(1코어 `0.050%`). Tauri `WKWebView`(93.4 MB·5프로세스) 대비 약 77% 절감 |
+| 18 | 메모리·CPU | 설치본 10분·1시간 시점에 메모리 90 MB 이하, CPU 전체 1% 미만 | `실행 통과` 10분 22 MB, CPU 전체 0.0029%(1코어 0.0350%). 1시간 20 MB, CPU 전체 0.0020%(1코어 0.0242%). 설치본 `f954034`의 동일 프로세스에서 측정했습니다. 시작·10분·1시간의 화면 상태는 각각 잠금·해제·잠금이었습니다. 연속 화면 켜짐이나 절전 복귀 검증은 포함하지 않습니다. |
 
 ### macOS 수정에 따라 Windows에서 다시 확인할 항목
 
-이번 작업에서 순수 Rust 셸 로직(`hub`, `placement`, `donut`, `i18n`)을 `crates/aiusage-shell`로 추출하고, macOS만 네이티브 `NSPanel` 앱(`apps/macos` + `crates/aiusage-ffi`)으로 전환했습니다. `apps/desktop`(Windows Tauri 앱)의 동작 로직은 변경하지 않고 import 경로만 `aiusage_shell`로 바꿨습니다. Windows에서는 아래만 재확인하면 됩니다.
+네이티브 셸 전환 뒤 양쪽 앱에 알림, 추세, 스냅, 불투명도, 전체 화면 자동 숨김과 캐시 옵션을 추가했습니다. 공통 로직은 자동 검사로 검증합니다. 전체 화면 감지와 OS 알림 표시는 실제 기기에서 별도로 구분합니다.
 
 - Windows CI(`cargo fmt`/`clippy`/`test`, `npm run typecheck`/`test`, `npm run build`, 포터블 `.zip` 패키징) 통과 여부
 
 ## 5. 메모리·CPU 측정
+
+2026-12-30 측정은 실행 중인 설치본의 PID를 고정하고 시작부터 각 측정 시각까지의 누적 CPU 시간 차이를 실제 경과 시간으로 나눴습니다. 전체 CPU는 논리 코어 12개 기준입니다. 메모리는 `footprint`로 읽었고 세 시점 모두 자식 프로세스가 없었습니다. 측정 도중 종료된 단기 조회 프로세스의 CPU는 포함하지 않았습니다.
 
 최종 빌드를 설치하고 HUD를 켠 뒤, 10분과 1시간이 지났을 때 각각 실행합니다. 중간 빌드에서는 재지 않습니다.
 

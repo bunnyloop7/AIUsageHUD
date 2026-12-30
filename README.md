@@ -15,7 +15,9 @@ Windows 10/11과 macOS 14 이상에서 AI 코딩 도구의 5시간·7일·월간
 - **항상 위 고정 · 클릭 통과 · 위치 잠금**: 실행 시 다른 창 위에 떠 있으며, 핀 버튼·트레이/메뉴바·전역 단축키로 일반 창 수준으로 전환할 수 있습니다. HUD가 뒤 창을 가릴 때는 클릭 통과(고스트 모드)로 마우스 입력을 그대로 넘기고, 실수로 끌리는 것을 막으려면 위치 잠금을 켤 수 있습니다.
 - **작업 방해 최소화**: 기본 위치는 화면 우측 상단에서 살짝 아래로 잡아 최대화한 브라우저나 IDE의 우측 상단 버튼(`— □ ✕`, 툴바, 탭 액션)을 가리지 않습니다. HUD를 클릭하거나 끌어도 현재 작업 창의 입력 포커스와 한글 IME 조합을 뺏지 않습니다.
 - **자유 이동과 2단 최소화**: 드래그로 원하는 모니터와 위치에 둘 수 있고, 모니터별로 위치를 기억합니다. 더 줄이고 싶을 때는 1줄 알약(Compact Pill)으로 접거나 시스템 트레이/메뉴바로 숨길 수 있으며, 화면 공유·캡처 제외 토글(OS 지원 범위 내)도 제공합니다.
-- **공식 CLI · 0-토큰 조회**: 비밀번호나 브라우저 쿠키, 비공개 API를 읽지 않고 각 도구의 공식 CLI와 로컬 세션 로그만 사용합니다. Claude Code는 공식 `statusLine` JSON 캐시 읽기(옵트인)를 켜면 5분 이내 값을 CLI 실행 없이 바로 반영합니다.
+- **로컬 조회**. 기본적으로 각 도구의 공식 CLI와 로컬 세션 기록에서 사용량을 읽습니다. 비밀번호나 브라우저 쿠키는 읽지 않습니다. 기존 `statusLine` 입력 외에 설정의 도구 섹션에서 다른 로컬 도구의 캐시를 재사용할 수 있습니다. 같은 계정을 쓸 때만 켜세요. 5분 이내의 더 새 값만 읽고 수동 새로고침은 CLI로 조회합니다.
+- **추세와 알림**. 도구 행을 열면 기록이 쌓인 한도의 사용 추세와 균등 소진 기준을 비교할 수 있습니다. 위험 수준에 도달하거나 리셋으로 회복되면 배지가 붙습니다. OS 알림은 기본으로 꺼져 있으며 숨긴 동안만 받거나 조용한 시간을 정할 수 있습니다.
+- **화면과 새로고침**. 설정에서 전체 화면 자동 숨김, 배경 불투명도(75~100%), 가장자리 자석 스냅을 조절합니다. Shift를 누르고 끌면 스냅을 잠시 끕니다. 트레이와 메뉴 막대 게이지에서는 오래된 값을 제외합니다. 전체 새로고침 중 다시 눌러도 중복 실행되지 않습니다.
 - **페이스 · 추천 · 인라인 상세**: 한 줄 보기와 알약에 나올 주기(5시간·7일·월간·자동)를 도구마다 따로 고를 수 있습니다. 막대 위 세로 눈금으로 균등 소진 기준을 보여 주고, 7일·월간 한도의 예상 소진 시점, 지금 가장 여유가 큰 다음 추천 도구(`★`), 상위 한도 차단(`blockedBy`), 방금 리셋(15분) 상태를 구분합니다. 도구 행을 클릭하면 아래쪽으로 인라인 상세가 열려 전체 한도, Kiro 크레딧 잔량, Antigravity 모델 그룹 전환, 1클릭 요약 복사, 로그인 실행과 명령 복사를 바로 처리할 수 있습니다.
 
 ### 지원 도구
@@ -41,11 +43,11 @@ Windows 10/11과 macOS 14 이상에서 AI 코딩 도구의 5시간·7일·월간
 
 - [x] Windows·macOS 공용 설계 및 누적 계획 레지스트리 ([docs/DESIGN.md](docs/DESIGN.md))
 - [x] M0 (Windows): 비활성 클릭(한글 IME 유지)·기본 위치·5개 CLI 실측·유휴 메모리/CPU 검증
-- [x] M0 (macOS): 네이티브 `NSPanel` 셸 실기 검증(한글 IME 유지·비활성 호버·멀티모니터·5개 CLI·접근성·캡처 제외·2분 유휴 21.0 MB, [상세 결과](docs/MACOS_TEST.md); 10분/1시간 장시간 대기와 실제 절전·잠금 복귀는 미실행)
+- [x] M0 (macOS) 네이티브 셸 실기 검증과 [유휴 측정](docs/MACOS_TEST.md). 10분에 22 MB, 1시간에 20 MB를 기록했습니다. 측정 중 화면 잠금 상태가 달라졌으며 실제 절전·잠금 복귀 후의 조회 동작은 미확인입니다.
 - [x] M1: 핵심 MVP (5개 도구 폴링, 초소형 HUD, 알약 접기, 트레이/메뉴바 최소화, 자유 이동, 설정 창, 자동 시작)
 - [ ] M2 (진행 중)
-  - 완료: 균등 소진 페이스 마크, 다음 추천 도구(`★`), 상위 한도 차단(`blockedBy`), 인라인 상세 확장(Kiro 크레딧·Antigravity 모델 그룹 전환·요약 복사·1클릭 로그인/명령 복사), 클릭 통과(고스트 모드)·위치 잠금, Claude Code 공식 `statusLine` 캐시
-  - 남음: 엣지·OS 알림, 인라인 스파크라인·페이스 편차 배지, 로컬 `snapshot.json` 공개 스키마, 자석 스냅, 배경 틴트 불투명도, 전체화면 자동 숨김
+  - [x] 페이스·추천·상위 한도 차단, 인라인 상세와 추세, 알림, 클릭 통과·위치 잠금, 스냅·투명도·전체 화면 자동 숨김, 로컬 캐시, 게이지와 새로고침 개선
+  - [ ] 로컬 읽기 전용 `snapshot.json` 공개 스키마
 - [ ] M3: 공개 릴리스와 Homebrew Cask (로컬 설치 파일 생성은 가능)
 
 ### 소스에서 빌드
@@ -84,7 +86,9 @@ A compact desktop HUD for Windows 10/11 and macOS 14+ that keeps 5-hour, 7-day, 
 - **Always on top, click-through, and position lock**: Starts pinned above other windows and can be unpinned anytime from the HUD pin button, tray/menu bar, or a global shortcut. Turn on Click-Through (ghost mode) to let mouse clicks pass straight to windows underneath, or Lock Position to stop accidental drags while keeping clicks and buttons working.
 - **Stays out of your way**: Defaults to the top-right area slightly shifted downward so top-right window controls (`— □ ✕`, browser toolbars, IDE actions) remain clickable. Clicking or dragging the HUD keeps keyboard focus and Korean IME composition intact in the active app.
 - **Free positioning and two-stage minimize**: Drag anywhere across monitors with per-monitor position memory. Collapse in place into a single-line pill or hide into the Windows system tray / macOS menu bar, and toggle best-effort exclusion from screen sharing and captures.
-- **Official CLIs only, zero tokens**: Queries each tool's official CLI or local session logs without scraping browser cookies, reading passwords, or calling private endpoints. For Claude Code, an opt-in official `statusLine` JSON cache refreshes 5-hour and 7-day limits under 5 minutes old without spawning the CLI.
+- **Local usage checks**. By default the HUD reads official CLI output and local session activity without accessing passwords or browser cookies. Alongside the existing `statusLine` option, you can reuse another local tool’s cache under Tools. Enable this only for the same account. Only newer readings up to five minutes old qualify. Manual refresh still uses the CLI.
+- **Trends and alerts**. Open a row to compare recorded usage with the even-use line. A badge marks critical usage or recovery after a reset. OS notifications are off by default. You can limit them to times when the HUD is hidden and set quiet hours.
+- **Display and refresh**. Settings include automatic hiding in full screen, 75–100% background opacity and edge snapping. Hold Shift while dragging to suspend snapping. Tray and menu bar gauges exclude stale readings. Repeated clicks during a full refresh share the same request.
 - **Pacing, recommendations, and inline details**: Choose per tool which limit the one-line view and the pill show (5-hour, 7-day, monthly, or auto). Each bar marks the even-use pace line, 7-day and monthly limits project run-out times, a star (`★`) marks the recommended next tool, and upper-limit blocks (`blockedBy`) and just-reset windows get clear visual cues. Clicking any row expands an inline detail card downward (keeping the top-right corner anchored) with all limits, Kiro credit balance, Antigravity model-group switching, one-click summary copy, and one-click sign-in or command copy.
 
 ### Supported tools
@@ -110,11 +114,11 @@ A compact desktop HUD for Windows 10/11 and macOS 14+ that keeps 5-hour, 7-day, 
 
 - [x] Cross-OS design document and plan registry ([docs/DESIGN.md](docs/DESIGN.md), Korean)
 - [x] M0 (Windows): Non-activating focus/IME check, default position, live 5-CLI verification, idle RAM/CPU benchmarks
-- [x] M0 (macOS): Native `NSPanel` live verification on Mac (IME focus, inactive hover, multi-monitor, live 5-CLI, accessibility, capture exclusion, 2-min idle 21.0 MB; [details](docs/MACOS_TEST.md), Korean; 10-min/1-hr idle and real sleep/lock wake not yet run)
+- [x] M0 (macOS) Native shell checks and [idle measurements](docs/MACOS_TEST.md) of 22 MB at 10 minutes and 20 MB at one hour. Screen lock state changed during sampling. Refresh after sleep or unlock remains unverified.
 - [x] M1: Core MVP (5 providers, compact HUD, pill collapse, tray/menu-bar minimize, drag & per-display positioning, settings window, autostart)
 - [ ] M2 (in progress)
-  - Done: Even-use pace mark, next-tool recommendation (`★`), upper-limit `blockedBy` notice, inline detail card (Kiro credits, Antigravity model-group switcher, summary copy, one-click sign-in and command copy), click-through ghost mode & position lock, Claude Code official `statusLine` cache
-  - Remaining: Edge & OS notifications, inline sparkline & pace delta badge, local read-only `snapshot.json` schema, magnetic edge snap, background tint opacity, fullscreen auto-hide
+  - [x] Pacing, recommendations, upper-limit warnings, inline details and trends, alerts, click-through, position lock, snapping, opacity, full-screen hiding, local caches, gauge and refresh updates
+  - [ ] Public schema for the local read-only `snapshot.json` file
 - [ ] M3: Public release and Homebrew Cask (local installers can already be built)
 
 ### Build from source
