@@ -34,7 +34,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         store.bridge = bridge
-        store.notices = Notices(sink: SystemNotifier.available())
+        let notifier = SystemNotifier.available()
+        store.notices = Notices(sink: notifier)
         store.systemDark = Self.isDark()
         store.accessibility = Self.readAccessibility()
         store.reload()
@@ -51,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.settings = settings
         self.menu = menu
 
+        notifier?.onOpen = { [weak hud] in hud?.show() }
         hotKey.onPress = { [weak hud] in hud?.toggle() }
         registerShortcut(store.config.shortcut)
         store.$config

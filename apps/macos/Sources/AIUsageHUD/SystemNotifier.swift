@@ -3,6 +3,7 @@ import Foundation
 import UserNotifications
 
 final class SystemNotifier: NSObject, NoticeSink, UNUserNotificationCenterDelegate {
+    var onOpen: (@MainActor () -> Void)?
     private let center: UNUserNotificationCenter
 
     override private init() {
@@ -42,5 +43,17 @@ final class SystemNotifier: NSObject, NoticeSink, UNUserNotificationCenterDelega
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
         completionHandler([.banner, .list])
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+            let open = onOpen
+            DispatchQueue.main.async { open?() }
+        }
+        completionHandler()
     }
 }

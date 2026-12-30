@@ -199,6 +199,13 @@ pub fn build(app: &AppHandle, lang: Lang, config: &HudConfig) -> tauri::Result<T
             }
         })
         .build(app)?;
+    #[cfg(windows)]
+    {
+        let handle = app.clone();
+        icon.with_inner_tray_icon(move |icon| {
+            platform::watch_balloon_click(icon.window_handle(), move || hud::show(&handle));
+        })?;
+    }
     Ok(Tray {
         icon,
         pin,

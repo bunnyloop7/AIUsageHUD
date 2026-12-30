@@ -125,8 +125,8 @@ mod windows {
     use windows_sys::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
     use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
     use windows_sys::Win32::UI::Shell::{
-        DefSubclassProc, NIF_INFO, NIIF_INFO, NIIF_RESPECT_QUIET_TIME, NIM_MODIFY, NOTIFYICONDATAW,
-        SetWindowSubclass, Shell_NotifyIconW,
+        DefSubclassProc, NIF_INFO, NIIF_INFO, NIIF_RESPECT_QUIET_TIME, NIM_MODIFY,
+        NIN_BALLOONUSERCLICK, NOTIFYICONDATAW, SetWindowSubclass, Shell_NotifyIconW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DEVICE_NOTIFY_WINDOW_HANDLE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_SYSTEM_FOREGROUND,
@@ -143,6 +143,8 @@ mod windows {
     };
 
     const CAPTURE_EXCLUSION_BUILD: u32 = 19041;
+    /// The callback message `tray-icon` registers for its notification icon.
+    const TRAY_CALLBACK: u32 = 6002;
     const LANG_KOREAN: u16 = 0x12;
     const SUBCLASS_ID: usize = 0x4855_4400;
 
@@ -630,6 +632,28 @@ mod windows {
             unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) != 0 }
         })
     }
+
+    unsafe extern "system" fn tray_subclass(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _id: usize,
+        data: usize,
+    ) -> LRESULT {
+        if msg == TRAY_CALLBACK && lparam as u32 == NIN_BALLOONUSERCLICK && data != 0 {
+            let on = unsafe { &*(data as *const Box<dyn Fn()>) };
+            on();
+        }
+        unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+    }
+
+    pub fn watch_balloon_click(tray: HWND, on: impl Fn() + 'static) {
+        let on: Box<dyn Fn()> = Box::new(on);
+        let data = Box::into_raw(Box::new(on)) as usize;
+        unsafe { SetWindowSubclass(tray, Some(tray_subclass), SUBCLASS_ID, data) };
+    }
+
     pub fn activate(_app: &AppHandle) {}
 
     pub fn copy_text(window: &WebviewWindow, text: &str) -> Result<(), String> {
