@@ -44,7 +44,7 @@ Windows 10/11과 macOS 14 이상에서 AI 코딩 도구의 5시간·7일·월간
 ### 진행 상황
 
 - [x] Windows·macOS 공용 설계 및 누적 계획 레지스트리 ([docs/DESIGN.md](docs/DESIGN.md))
-- [x] M0 (Windows): 비활성 클릭(한글 IME 유지)·기본 위치·5개 CLI 실측·유휴 메모리/CPU 검증
+- [x] M0 (Windows): 비활성 클릭(한글 IME 유지)·기본 위치·5개 CLI 실측·유휴 메모리/CPU 검증. 최근 결과는 [Windows 실기 기록](docs/WINDOWS_TEST.md)에 있습니다.
 - [x] M0 (macOS) 네이티브 셸 실기 검증과 [유휴 측정](docs/MACOS_TEST.md). 10분에 22 MB, 1시간에 20 MB를 기록했습니다. 측정 중 화면 잠금 상태가 달라졌으며 실제 절전·잠금 복귀 후의 조회 동작은 미확인입니다.
 - [x] M1: 핵심 MVP (5개 도구 폴링, 초소형 HUD, 알약 접기, 트레이/메뉴바 최소화, 자유 이동, 설정 창, 자동 시작)
 - [ ] M2 (진행 중)
@@ -63,7 +63,7 @@ npm ci
 npm run build
 ```
 
-설치 파일은 `target/release/bundle/nsis/*-setup.exe`에 생깁니다. 포터블 `.zip`은 `.\scripts\package-portable.ps1 -SkipBuild`로 만들 수 있습니다.
+설치 파일은 `target/release/bundle/nsis/*-setup.exe`에 생깁니다. 포터블 `.zip`은 `.\scripts\package-portable.ps1 -SkipBuild`로 만들 수 있습니다. 실행에는 Microsoft Edge WebView2 런타임이 필요합니다. 포터블판은 런타임이 없으면 설치 안내를 띄우고 종료합니다.
 
 #### macOS
 
@@ -117,7 +117,7 @@ A compact desktop HUD for Windows 10/11 and macOS 14+ that keeps 5-hour, 7-day, 
 ### Status
 
 - [x] Cross-OS design document and plan registry ([docs/DESIGN.md](docs/DESIGN.md), Korean)
-- [x] M0 (Windows): Non-activating focus/IME check, default position, live 5-CLI verification, idle RAM/CPU benchmarks
+- [x] M0 (Windows): Non-activating focus/IME check, default position, live 5-CLI verification, idle RAM/CPU benchmarks. See the latest [Windows test record](docs/WINDOWS_TEST.md) (Korean).
 - [x] M0 (macOS) Native shell checks and [idle measurements](docs/MACOS_TEST.md) of 22 MB at 10 minutes and 20 MB at one hour. Screen lock state changed during sampling. Refresh after sleep or unlock remains unverified.
 - [x] M1: Core MVP (5 providers, compact HUD, pill collapse, tray/menu-bar minimize, drag & per-display positioning, settings window, autostart)
 - [ ] M2 (in progress)
@@ -136,7 +136,7 @@ npm ci
 npm run build
 ```
 
-The installer is written to `target/release/bundle/nsis/*-setup.exe`. Run `.\scripts\package-portable.ps1 -SkipBuild` to package a portable `.zip`.
+The installer is written to `target/release/bundle/nsis/*-setup.exe`. Run `.\scripts\package-portable.ps1 -SkipBuild` to package a portable `.zip`. The app needs the Microsoft Edge WebView2 Runtime. The portable build shows install instructions and exits if the runtime is missing.
 
 #### macOS
 
