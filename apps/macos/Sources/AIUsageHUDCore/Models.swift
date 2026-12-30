@@ -138,6 +138,16 @@ public struct Slot: Codable, Equatable, Sendable {
     }
 }
 
+public struct PacePoint: Codable, Equatable, Sendable {
+    public var elapsed: Double
+    public var used: Double
+
+    public init(elapsed: Double, used: Double) {
+        self.elapsed = elapsed
+        self.used = used
+    }
+}
+
 public struct Headline: Codable, Equatable, Sendable {
     public var name: String
     public var short: String
@@ -152,6 +162,8 @@ public struct Headline: Codable, Equatable, Sendable {
     public var instead: String?
     public var resetSeenAt: Int64?
     public var paceExpectedPercent: Double?
+    public var paceDeltaPercent: Double?
+    public var paceSeries: [PacePoint]?
 
     public init(
         name: String,
@@ -166,7 +178,9 @@ public struct Headline: Codable, Equatable, Sendable {
         urgentAt: Int64? = nil,
         instead: String? = nil,
         resetSeenAt: Int64? = nil,
-        paceExpectedPercent: Double? = nil
+        paceExpectedPercent: Double? = nil,
+        paceDeltaPercent: Double? = nil,
+        paceSeries: [PacePoint]? = nil
     ) {
         self.name = name
         self.short = short
@@ -181,6 +195,8 @@ public struct Headline: Codable, Equatable, Sendable {
         self.instead = instead
         self.resetSeenAt = resetSeenAt
         self.paceExpectedPercent = paceExpectedPercent
+        self.paceDeltaPercent = paceDeltaPercent
+        self.paceSeries = paceSeries
     }
 }
 

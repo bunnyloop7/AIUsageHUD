@@ -740,7 +740,7 @@ impl Hub {
             } else {
                 fresh
             };
-            if merge
+            if (merge || self.fixture.is_some())
                 && inner.pace.record(&merged, now)
                 && let Some(store) = &self.store
                 && let Err(e) = inner.pace.save(store)
@@ -986,6 +986,29 @@ mod tests {
         assert_ne!(again.lock().pace, Pace::default());
         let _ = std::fs::remove_dir_all(store.dir());
     }
+    #[test]
+    fn test_data_with_several_readings_draws_a_trend_without_saving() {
+        let (now, hour) = (now_ms(), 3_600_000);
+        let reading = |at: i64, percent: f64| {
+            let mut s = SnapshotDTO::ok(ProviderId::Codex, at);
+            s.five_hour = Some(UsageWindow::new(percent, Some(now + 3 * hour)));
+            s
+        };
+        let store = scratch("trend");
+        let list = vec![reading(now - hour, 10.0), reading(now, 40.0)];
+        let hub = Hub::new(Some(list), Some(store.clone()), quiet);
+        hub.refresh();
+        let shown = hub.snapshot(ProviderId::Codex).unwrap();
+        let used: Vec<f64> = shown.details[0]
+            .pace_series
+            .iter()
+            .map(|p| p.used)
+            .collect();
+        assert_eq!(used, [10.0, 40.0]);
+        assert_eq!(store.read(PACE_FILE).unwrap(), None);
+        let _ = std::fs::remove_dir_all(store.dir());
+    }
+
     #[test]
     fn each_tool_shows_its_own_window_and_two_line_rows_stay() {
         let hub = Hub::new(None, None, quiet);

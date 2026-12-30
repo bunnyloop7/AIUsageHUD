@@ -72,6 +72,10 @@ pub struct Headline {
     pub reset_seen_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pace_expected_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pace_delta_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pace_series: Vec<pace::Point>,
 }
 
 pub fn tool_name(provider: ProviderId) -> &'static str {
@@ -266,6 +270,8 @@ impl Ctx<'_> {
             (outlook, runs_out_at) = (Outlook::Unknown, None);
         }
         let level = self.look.thresholds.level(percent);
+        let expected = pace::expected_percent(kind, observed_at, w.resets_at);
+        let current = !snap.stale && self.open(w);
         Headline {
             name: group.name.to_string(),
             short: short_name(snap.provider).to_string(),
@@ -283,8 +289,32 @@ impl Ctx<'_> {
             reset_seen_at: w
                 .reset_seen_at
                 .filter(|&at| level == Level::Normal && just_reset(Some(at), self.now)),
-            pace_expected_percent: pace::expected_percent(kind, observed_at, w.resets_at),
+            pace_expected_percent: expected,
+            pace_delta_percent: expected
+                .filter(|_| current)
+                .map(|e| pace::delta_percent(percent, e)),
+            pace_series: Vec::new(),
         }
+    }
+
+    fn open(&self, w: &UsageWindow) -> bool {
+        w.used_percent.is_finite() && w.resets_at.is_some_and(|r| r > self.now)
+    }
+
+    fn detail(&self, group: &Group, limit: Limit) -> Headline {
+        let (kind, w) = limit;
+        let mut line = self.present(group, limit, None);
+        if self.open(w) {
+            line.pace_series = pace::series(
+                kind,
+                self.snap.observed_at.unwrap_or(self.now),
+                w.used_percent,
+                w.resets_at,
+                self.pace
+                    .samples(self.snap.provider, group.id, kind, w.resets_at),
+            );
+        }
+        line
     }
 
     fn compact(&self, groups: &[Group]) -> Option<Headline> {
@@ -356,11 +386,7 @@ pub fn headline(snap: &SnapshotDTO, look: Look, pace: &Pace, now: i64) -> Lines 
         active_group: Some(group.id)
             .filter(|id| !id.is_empty())
             .map(str::to_string),
-        details: group
-            .limits
-            .iter()
-            .map(|&l| ctx.present(group, l, None))
-            .collect(),
+        details: group.limits.iter().map(|&l| ctx.detail(group, l)).collect(),
     }
 }
 
@@ -804,6 +830,78 @@ mod tests {
         assert_eq!(json["paceExpectedPercent"], 20.0);
         let none = serde_json::to_value(&lines(&open, CompactWindow::Auto).rows[0]).unwrap();
         assert!(none.get("paceExpectedPercent").is_none());
+    }
+
+    #[test]
+    fn detail_lines_carry_the_pace_gap_and_the_trend() {
+        let mut snap = SnapshotDTO::ok(ProviderId::Codex, NOW);
+        snap.five_hour = at(50.0, 3 * HOUR);
+        snap.seven_day = at(30.0, 96 * HOUR);
+        snap.monthly = Some(UsageWindow::new(10.0, None));
+        let mut history = Pace::default();
+        let mut earlier = snap.clone();
+        earlier.observed_at = Some(NOW - HOUR);
+        earlier.five_hour = at(20.0, 3 * HOUR);
+        earlier.seven_day = at(25.0, 96 * HOUR);
+        assert!(history.record(&earlier, NOW - HOUR));
+        let got = |snap: &SnapshotDTO, now| headline(snap, Look::default(), &history, now);
+        let gaps = |lines: &[Headline]| -> Vec<Option<f64>> {
+            lines.iter().map(|h| h.pace_delta_percent).collect()
+        };
+        let points = |lines: &[Headline]| -> Vec<usize> {
+            lines.iter().map(|h| h.pace_series.len()).collect()
+        };
+
+        let lines = got(&snap, NOW);
+        assert_eq!(gaps(&lines.details), [Some(10.0), Some(-12.9), None]);
+        assert_eq!(gaps(&lines.rows)[0], Some(10.0));
+        assert_eq!(points(&lines.details), [2, 0, 0]);
+        assert_eq!(points(&lines.rows), [0, 0]);
+        assert!(lines.headline.unwrap().pace_series.is_empty());
+        assert_eq!(lines.details[0].pace_series[0].used, 20.0);
+        assert_eq!(lines.details[0].pace_series[1].used, 50.0);
+        let json = serde_json::to_value(&lines.details[0]).unwrap();
+        assert_eq!(json["paceDeltaPercent"], 10.0);
+        assert_eq!(json["paceSeries"][1]["elapsed"], 40.0);
+        assert_eq!(json["paceSeries"][1]["used"], 50.0);
+        let bare = serde_json::to_value(&lines.details[2]).unwrap();
+        assert!(bare.get("paceDeltaPercent").is_none() && bare.get("paceSeries").is_none());
+
+        let mut stale = snap.clone();
+        stale.stale = true;
+        let old = got(&stale, NOW);
+        assert_eq!(gaps(&old.details), [None, None, None]);
+        assert_eq!(points(&old.details), [2, 0, 0]);
+
+        let past = got(&snap, NOW + 4 * HOUR);
+        assert_eq!(gaps(&past.details)[0], None);
+        assert_eq!(points(&past.details)[0], 0);
+
+        let mut broken = snap.clone();
+        broken.five_hour = at(f64::NAN, 3 * HOUR);
+        let nan = got(&broken, NOW);
+        assert_eq!((gaps(&nan.details)[0], points(&nan.details)[0]), (None, 0));
+
+        let mut ag = SnapshotDTO::ok(ProviderId::Antigravity, NOW);
+        let slot = |group: &str, percent| Slot {
+            group: group.into(),
+            five_hour: at(percent, 3 * HOUR),
+            seven_day: None,
+        };
+        ag.slots = vec![slot("Gemini Models", 60.0), slot("Other", 20.0)];
+        let mut before = ag.clone();
+        before.observed_at = Some(NOW - HOUR);
+        before.slots = vec![slot("Gemini Models", 30.0), slot("Other", 5.0)];
+        let mut groups = Pace::default();
+        assert!(groups.record(&before, NOW - HOUR));
+        for (group, first) in [("Gemini Models", 30.0), ("Other", 5.0)] {
+            let look = Look {
+                group: Some(group.into()),
+                ..Look::default()
+            };
+            let lines = headline(&ag, look, &groups, NOW);
+            assert_eq!(lines.details[0].pace_series[0].used, first, "{group}");
+        }
     }
 
     #[test]

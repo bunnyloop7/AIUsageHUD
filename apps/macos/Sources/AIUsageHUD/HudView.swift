@@ -317,11 +317,23 @@ enum DetailText {
         )
         return max(1, Int((Double(rect.height) / lineHeight - 0.01).rounded(.up)))
     }
+
+    static func width(_ s: String, _ size: Double, _ weight: DetailWeight) -> Double {
+        let font: NSFont.Weight
+        switch weight {
+        case .regular: font = .regular
+        case .medium: font = .medium
+        case .semibold: font = .semibold
+        case .bold: font = .bold
+        }
+        return cellWidth(s, size, font)
+    }
 }
 
 @MainActor
 struct PanelContent {
     var rows: [Row]
+    var columns: RowColumns
     var items: [HudItem]
     var detail: Detail?
     var detailLayout: DetailLayout?
@@ -329,20 +341,23 @@ struct PanelContent {
     static func make(_ store: AppStore) -> PanelContent {
         let config = store.config
         let rows = buildRows(Array(store.snapshots.values), store.providers, config.layout)
+        let columns = HudGeometry.rowColumns(store.lang, rows, config.display, config.resetFormat, store.nowMs, measure: DetailText.width)
         guard !config.pill,
               let provider = store.expandedProvider,
               let snap = store.snapshots[provider],
               rows.contains(where: { $0.provider == provider })
-        else { return PanelContent(rows: rows, items: HudGeometry.items(rows), detail: nil, detailLayout: nil) }
+        else { return PanelContent(rows: rows, columns: columns, items: HudGeometry.items(rows), detail: nil, detailLayout: nil) }
         let detail = detailOf(store.lang, snap, config.display, config.resetFormat, store.nowMs, config.antigravityGroup)
         let layout = HudGeometry.detail(
             detail,
             feedback: store.detailFeedback?.provider == provider,
             native: store.native,
-            lines: DetailText.lines
+            lines: DetailText.lines,
+            measure: DetailText.width
         )
         return PanelContent(
             rows: rows,
+            columns: columns,
             items: HudGeometry.items(rows, detail: (provider, layout.height)),
             detail: detail,
             detailLayout: layout
@@ -410,7 +425,7 @@ struct PanelView: View {
                         .offset(x: inner, y: frame.top)
                 } else {
                     let provider = HudGeometry.rowIndex(items, index).map { content.rows[$0].provider }
-                    item(index: index, items: items, rows: content.rows)
+                    item(index: index, items: items, rows: content.rows, columns: content.columns)
                         .frame(width: rowWidth, height: frame.height)
                         .contentShape(Rectangle())
                         .hudDrag(actions, tap: provider.map { p in { store.toggleExpanded(p) } })
@@ -426,11 +441,11 @@ struct PanelView: View {
     }
 
     @ViewBuilder
-    private func item(index: Int, items: [HudItem], rows: [Row]) -> some View {
+    private func item(index: Int, items: [HudItem], rows: [Row], columns: RowColumns) -> some View {
         let hovered = store.hover == .row(index)
         switch items[index] {
         case .head:
-            HeadRow(cells: headerCells(store.lang, store.config.display), palette: palette, width: HudGeometry.width - 2 * HudGeometry.pad(native: store.native))
+            HeadRow(columns: columns, cells: headerCells(store.lang, store.config.display), palette: palette, width: HudGeometry.width - 2 * HudGeometry.pad(native: store.native))
         case .hint:
             HintRow(text: store.t(emptyHint(store.providers, store.snapshots)), palette: palette, hovered: hovered, native: store.native)
         case .data, .note:
@@ -438,9 +453,9 @@ struct PanelView: View {
                 let row = rows[i]
                 let expanded = store.expandedProvider == row.provider
                 if let data = row.data {
-                    DataRowView(row: data, store: store, palette: palette, hovered: hovered || expanded)
+                    DataRowView(columns: columns, row: data, store: store, palette: palette, hovered: hovered || expanded)
                 } else if let note = row.note {
-                    NoteRowView(row: note, store: store, palette: palette, hovered: hovered || expanded)
+                    NoteRowView(columns: columns, row: note, store: store, palette: palette, hovered: hovered || expanded)
                 }
             }
         case .detail:
@@ -470,31 +485,53 @@ struct DetailButtonStyle: ButtonStyle {
     }
 }
 
+struct SparklineView: View {
+    let trend: DetailTrend
+    let color: Color
+    let guide: Color
+    let width: Double
+
+    var body: some View {
+        let size = CGSize(width: width, height: HudGeometry.detailSpark)
+        let points = trend.points.map { HudGeometry.sparkPoint($0, size) }
+        let ends = [CGPoint(x: 0, y: trend.evenFrom), CGPoint(x: 100, y: trend.evenTo)].map { HudGeometry.sparkPoint($0, size) }
+        ZStack(alignment: .topLeading) {
+            Path { $0.addLines(ends) }
+                .stroke(guide, style: StrokeStyle(lineWidth: 1, lineCap: .butt, dash: [2, 3]))
+            Path { $0.addLines(points) }
+                .stroke(color, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+            if let last = points.last {
+                Circle().fill(color).frame(width: 4, height: 4).offset(x: last.x - 2, y: last.y - 2)
+            }
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+    }
+}
+
 struct DetailWindowView: View {
     let window: DetailWindow
     let palette: Palette
     let width: Double
     let reduceMotion: Bool
+    let wrapped: Bool
 
     var body: some View {
         let spanColor = palette.span(window.span)
         let toneColor = palette.tone(window.tone)
         let outColor: Color = window.outlook == .runsOut ? palette.warn : (window.outlook == .exhausted ? palette.blocked : palette.text2)
         let outWeight: Font.Weight = window.outlook == .exhausted ? .bold : (window.outlook == .runsOut ? .medium : .regular)
-        let parts = [window.label, formatPercent(window.percent), window.reset == "—" ? "" : window.reset, window.outlookText == "—" ? "" : window.outlookText, window.amount ?? ""]
+        let parts = [window.label, formatPercent(window.percent), window.reset == "—" ? "" : window.reset, window.outlookText == "—" ? "" : window.outlookText, window.amount ?? "", window.trend?.note ?? "", window.trend?.label ?? ""]
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 4) {
-                Text(window.label).font(HudFont.swiftUI(11, .semibold)).foregroundStyle(spanColor)
-                    .truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
-                Text(formatPercent(window.percent)).font(HudFont.swiftUI(12, .semibold)).foregroundStyle(toneColor ?? palette.text)
-                    .frame(width: 36, alignment: .trailing)
-                Text(window.reset).font(HudFont.swiftUI(11)).foregroundStyle(palette.text2)
-                    .frame(width: 40, alignment: .trailing)
-                Text(window.outlookText).font(HudFont.swiftUI(11, outWeight)).foregroundStyle(outColor)
-                    .frame(width: 44, alignment: .trailing)
+            HStack(alignment: .top, spacing: HudGeometry.detailColumnGap) {
+                head(spanColor)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                cell(Text(formatPercent(window.percent)).font(HudFont.swiftUI(12, .semibold)).foregroundStyle(toneColor ?? palette.text),
+                     HudGeometry.detailPercent)
+                cell(Text(window.reset).font(HudFont.swiftUI(11)).foregroundStyle(palette.text2), HudGeometry.detailTime)
+                cell(Text(window.outlookText).font(HudFont.swiftUI(11, outWeight)).foregroundStyle(outColor), HudGeometry.detailOut)
             }
             .lineLimit(1)
-            .frame(width: width, height: HudGeometry.detailWindowLine)
+            .frame(width: width, height: HudGeometry.detailWindowLine + (wrapped ? HudGeometry.detailBadge : 0), alignment: .top)
             ZStack(alignment: .topLeading) {
                 ZStack(alignment: .leading) {
                     RoundedRectangle(cornerRadius: 1.5).fill(palette.track)
@@ -516,6 +553,10 @@ struct DetailWindowView: View {
                 }
             }
             .frame(width: width, height: HudGeometry.detailMeter, alignment: .topLeading)
+            if let trend = window.trend, !trend.points.isEmpty {
+                SparklineView(trend: trend, color: palette.fill(window.tone, window.span), guide: palette.text2, width: width)
+                    .padding(.top, HudGeometry.detailSparkGap)
+            }
             if let amount = window.amount {
                 Text(amount).font(HudFont.swiftUI(10)).foregroundStyle(palette.text2).lineLimit(1)
                     .frame(width: width, height: HudGeometry.detailAmount, alignment: .leading)
@@ -524,6 +565,31 @@ struct DetailWindowView: View {
         .monospacedDigit()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(parts.filter { !$0.isEmpty }.joined(separator: " "))
+    }
+
+    private func cell(_ text: some View, _ minimum: Double) -> some View {
+        text.fixedSize().frame(minWidth: minimum, alignment: .trailing).frame(height: HudGeometry.detailWindowLine)
+    }
+
+    @ViewBuilder private func head(_ spanColor: Color) -> some View {
+        let name = Text(window.label).font(HudFont.swiftUI(11, .semibold)).foregroundStyle(spanColor)
+            .truncationMode(.tail)
+        let badge = window.trend.flatMap { trend in
+            trend.badge.isEmpty ? nil : Text(trend.badge).font(HudFont.swiftUI(10, trend.over ? .medium : .regular))
+                .foregroundStyle(trend.over ? palette.warn : palette.text2)
+        }
+        if wrapped {
+            VStack(alignment: .leading, spacing: 0) {
+                name.frame(height: HudGeometry.detailWindowLine)
+                badge.fixedSize().frame(height: HudGeometry.detailBadge)
+            }
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: HudGeometry.detailColumnGap) {
+                name
+                badge.fixedSize()
+            }
+            .frame(height: HudGeometry.detailWindowLine)
+        }
     }
 }
 
@@ -580,8 +646,9 @@ struct DetailCardView: View {
                     .accessibilityElement(children: .contain)
                     .accessibilityLabel(store.t("ui.detail.groups"))
                 }
-                ForEach(Array(detail.windows.enumerated()), id: \.offset) { _, window in
-                    DetailWindowView(window: window, palette: palette, width: inner, reduceMotion: store.accessibility.reduceMotion)
+                ForEach(Array(detail.windows.enumerated()), id: \.offset) { index, window in
+                    DetailWindowView(window: window, palette: palette, width: inner, reduceMotion: store.accessibility.reduceMotion,
+                                     wrapped: layout.wrapped.contains(index))
                         .allowsHitTesting(false)
                 }
                 if let trouble = detail.trouble {
@@ -629,22 +696,23 @@ private func cellWidth(_ s: String, _ size: CGFloat, _ weight: NSFont.Weight) ->
 }
 
 private extension View {
-    func spill(_ width: Double, _ content: Double) -> some View {
-        fixedSize().frame(width: width, alignment: content <= width ? .trailing : .leading)
+    func anchored(_ width: Double) -> some View {
+        fixedSize().frame(width: width, alignment: .trailing)
     }
 }
 
 private struct Columns<A: View, B: View, C: View, D: View, E: View, F: View>: View {
+    let columns: RowColumns
     let mark: A, name: B, label: C, pct: D, time: E, out: F
 
     var body: some View {
         HStack(spacing: 4) {
             mark.frame(width: 10, height: 10)
-            name.frame(width: 68, alignment: .leading)
-            label.frame(width: 24, alignment: .leading)
-            pct.frame(width: 36, alignment: .trailing)
-            time.frame(width: 40, alignment: .trailing)
-            out.frame(width: 44, alignment: .trailing)
+            name.frame(width: columns.name, alignment: .leading)
+            label.frame(width: columns.label, alignment: .leading)
+            pct.anchored(columns.pct)
+            time.anchored(columns.time)
+            out.anchored(columns.out)
         }
         .padding(.leading, 4)
         .padding(.trailing, 6)
@@ -653,6 +721,7 @@ private struct Columns<A: View, B: View, C: View, D: View, E: View, F: View>: Vi
 }
 
 struct HeadRow: View {
+    let columns: RowColumns
     let cells: [String]
     let palette: Palette
     let width: Double
@@ -660,7 +729,7 @@ struct HeadRow: View {
     var body: some View {
         let cell = { (i: Int) in Text(cells[i]).font(HudFont.swiftUI(10)).foregroundStyle(palette.text2).truncationMode(.tail) }
         ZStack(alignment: .bottom) {
-            Columns(mark: Color.clear, name: cell(0), label: cell(1), pct: cell(2), time: cell(3), out: cell(4))
+            Columns(columns: columns, mark: Color.clear, name: cell(0), label: cell(1).fixedSize(), pct: cell(2), time: cell(3), out: cell(4))
                 .frame(width: width, height: HudGeometry.headHeight - 1)
                 .frame(maxHeight: .infinity, alignment: .top)
             Rectangle().fill(palette.hairline).frame(width: width, height: 1)
@@ -670,6 +739,7 @@ struct HeadRow: View {
 }
 
 struct DataRowView: View {
+    let columns: RowColumns
     let row: DataRow
     @ObservedObject var store: AppStore
     let palette: Palette
@@ -693,12 +763,12 @@ struct DataRowView: View {
         let pctText = formatPercent(shown)
         let timeText = rowTime(lang, row, config.resetFormat, now)
         let outText = shows ? outlookCell(lang, row.outlook, row.runsOutAt, now) : ""
-        let outNSWeight: NSFont.Weight = outWeight == .bold ? .bold : (outWeight == .medium ? .medium : .regular)
         ZStack(alignment: .topLeading) {
             if hovered {
                 RoundedRectangle(cornerRadius: HudGeometry.innerRadius(native: store.native), style: .continuous).fill(palette.hover)
             }
             Columns(
+                columns: columns,
                 mark: Group {
                     if tone != .normal {
                         GlyphView(glyph: Glyph(tone))
@@ -715,15 +785,12 @@ struct DataRowView: View {
                     }
                 }.foregroundStyle(palette.text),
                 label: Text(row.label).font(HudFont.swiftUI(11, .semibold)).foregroundStyle(palette.span(span)),
-                pct: Text(pctText).font(HudFont.swiftUI(13, .semibold)).foregroundStyle(palette.tone(tone) ?? palette.text)
-                    .spill(36, cellWidth(pctText, 13, .semibold)),
-                time: Text(timeText).font(HudFont.swiftUI(11)).foregroundStyle(palette.text2)
-                    .spill(40, cellWidth(timeText, 11, .regular)),
+                pct: Text(pctText).font(HudFont.swiftUI(13, .semibold)).foregroundStyle(palette.tone(tone) ?? palette.text),
+                time: Text(timeText).font(HudFont.swiftUI(11)).foregroundStyle(palette.text2),
                 out: HStack(spacing: 2) {
                     if urgent { GlyphView(glyph: .urgent) }
                     if shows { Text(outText).font(HudFont.swiftUI(11, outWeight)) }
                 }.foregroundStyle(outColor)
-                    .spill(44, (urgent ? 12 : 0) + (shows ? cellWidth(outText, 11, outNSWeight) : 0))
             )
             .frame(height: HudGeometry.rowHeight - 5)
             ZStack(alignment: .leading) {
@@ -756,6 +823,7 @@ struct DataRowView: View {
 }
 
 struct NoteRowView: View {
+    let columns: RowColumns
     let row: NoteRow
     @ObservedObject var store: AppStore
     let palette: Palette
@@ -770,7 +838,7 @@ struct NoteRowView: View {
             HStack(spacing: 4) {
                 GlyphView(glyph: .note).foregroundStyle(palette.text2).frame(width: 10, height: 10)
                 Text(row.name).font(HudFont.swiftUI(12, .medium)).foregroundStyle(palette.text)
-                    .truncationMode(.tail).frame(width: 68, alignment: .leading)
+                    .truncationMode(.tail).frame(width: columns.name, alignment: .leading)
                 Text(store.t(row.reason)).font(HudFont.swiftUI(11)).foregroundStyle(palette.text2)
                     .truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
             }

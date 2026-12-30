@@ -218,7 +218,7 @@ body {
 .row {
   position: relative;
   display: grid;
-  grid-template-columns: 10px 68px 24px 36px 40px 1fr;
+  grid-template-columns: 10px var(--col-name, 68px) var(--col-label, 24px) var(--col-pct, 36px) var(--col-time, 40px) 1fr;
   align-items: center;
   column-gap: var(--space-1);
   min-height: 26px;
@@ -247,6 +247,10 @@ body {
   color: var(--text-2);
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.row.head > .label {
+  overflow: visible;
 }
 
 .span-short {
@@ -336,6 +340,12 @@ body {
 .time,
 .out {
   text-align: right;
+}
+
+.row .pct,
+.row .time {
+  display: flex;
+  justify-content: flex-end;
 }
 
 .pct {
@@ -607,14 +617,91 @@ body {
 .detail-win {
   display: flex;
   flex-direction: column;
+  --line: var(--span);
+}
+
+.detail-win.tone-warn {
+  --line: var(--warn-fill);
+}
+
+.detail-win.tone-danger {
+  --line: var(--danger-fill);
+}
+
+.detail-win.tone-blocked {
+  --line: var(--blocked-fill);
+}
+
+.detail-win.tone-reset {
+  --line: var(--reset-fill);
+}
+
+.detail-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--space-1);
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.detail-head .label {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.detail-head .gap {
+  flex: none;
+  line-height: 13px;
+  font-size: var(--font-xs);
+  color: var(--text-2);
+}
+
+.detail-head .gap.over {
+  color: var(--warn);
+  font-weight: 500;
+}
+
+.detail-spark {
+  display: block;
+  flex: none;
+  width: 100%;
+  height: 24px;
+  margin-top: 2px;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.detail-spark path {
+  vector-effect: non-scaling-stroke;
+}
+
+.detail-spark .even {
+  stroke: var(--text-2);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+}
+
+.detail-spark .line {
+  stroke: var(--line);
+  stroke-width: 1.5;
+}
+
+.detail-spark .dot {
+  stroke: var(--line);
+  stroke-width: 4;
 }
 
 .detail-line {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 36px 40px 44px;
-  align-items: center;
+  grid-template-columns: minmax(0, 1fr) minmax(36px, max-content) minmax(40px, max-content) minmax(44px, max-content);
+  align-items: start;
   column-gap: var(--space-1);
-  height: 16px;
+  min-height: 16px;
+  line-height: 16px;
   white-space: nowrap;
 }
 
@@ -831,6 +918,23 @@ body {
   .detail-bar {
     background: GrayText;
     forced-color-adjust: none;
+  }
+
+  .detail-spark {
+    forced-color-adjust: none;
+  }
+
+  .detail-spark .even {
+    stroke: CanvasText;
+  }
+
+  .detail-spark .line,
+  .detail-spark .dot {
+    stroke: Highlight;
+  }
+
+  .detail-head .gap.over {
+    color: CanvasText;
   }
 
   .detail-blocked,

@@ -29,9 +29,11 @@ import {
   paceNote,
   pillItems,
   refreshControl,
+  rowColumns,
   shownPaceMark,
   shownPercent,
   spanOf,
+  sparkPath,
   text,
   themeOf,
   toneOf,
@@ -676,4 +678,121 @@ test("the refresh button names the running refresh in both languages", () => {
   assert.deepEqual(refreshControl("en", true), { label: "Refreshing…", busy: true });
   assert.deepEqual(refreshControl("ko", false), { label: "새로고침", busy: false });
   assert.deepEqual(refreshControl("ko", true), { label: "새로고침 중…", busy: true });
+});
+
+test("the detail view reports the gap from even pace and draws only real readings", () => {
+  const now = Date.UTC(2025, 0, 2, 10, 0);
+  const line = (over: Partial<Headline> = {}): Headline => ({
+    name: "Codex",
+    short: "Cx",
+    kind: "sevenDay",
+    label: "7d",
+    percent: 60,
+    level: "normal",
+    resetsAt: now + 3_600_000,
+    paceDeltaPercent: 18.4,
+    paceSeries: [
+      { elapsed: 10, used: 5 },
+      { elapsed: 40, used: 30 },
+      { elapsed: 50, used: 60 },
+    ],
+    ...over,
+  });
+  const trend = (lang: "ko" | "en", h: Headline, display: "used" | "remaining" = "used", stale = false) => {
+    const snap: Snapshot = { provider: "codex", status: "ok", installed: true, stale, details: [h] };
+    return detailOf(lang, snap, display, "countdown", now).windows[0].trend;
+  };
+  assert.deepEqual(trend("en", line()), {
+    badge: "18 pts over",
+    note: "18 points ahead of even pace",
+    over: true,
+    points: [[10, 5], [40, 30], [50, 60]],
+    even: [0, 100],
+    label: "Trend 5% used → 60% used; dashed line is even pace",
+  });
+  assert.deepEqual(trend("ko", line(), "remaining"), {
+    badge: "18%p 빠름",
+    note: "균등 소진보다 18%p 빠름",
+    over: true,
+    points: [[10, 95], [40, 70], [50, 40]],
+    even: [100, 0],
+    label: "추세 95% 남음 → 40% 남음, 점선은 균등 소진 기준",
+  });
+  assert.equal(trend("en", line({ paceDeltaPercent: -12.5 }))?.badge, "13 pts under");
+  assert.equal(trend("ko", line({ paceDeltaPercent: -12.5 }))?.badge, "13%p 여유");
+  assert.equal(trend("en", line({ paceDeltaPercent: 0.4 }))?.badge, "on pace");
+  assert.equal(trend("en", line({ paceDeltaPercent: -0.4 }))?.over, false);
+
+  const thin = trend("en", line({ paceSeries: [{ elapsed: 10, used: 5 }] }));
+  assert.deepEqual([thin?.badge, thin?.points, thin?.label], ["18 pts over", [], ""]);
+  const broken = [{ elapsed: Number.NaN, used: 1 }, { elapsed: 10, used: 120 }, { elapsed: 20, used: 30 }];
+  assert.deepEqual(trend("en", line({ paceSeries: broken }))?.points, []);
+  const old = trend("en", line(), "used", true);
+  assert.deepEqual([old?.badge, old?.note, old?.points.length], ["", "", 3]);
+  for (const h of [
+    line({ paceDeltaPercent: undefined, paceSeries: undefined }),
+    line({ resetsAt: now }),
+    line({ resetsAt: undefined }),
+  ]) {
+    assert.equal(trend("en", h), undefined);
+  }
+
+  assert.equal(sparkPath([[0, 0], [50, 50], [100, 100]]), "M1 22L50 12L99 2");
+  assert.equal(sparkPath([]), "");
+});
+
+test("the detail card widens its number columns and drops the pace badge below the period name", () => {
+  const css = readFileSync(new URL("./style.css", import.meta.url), "utf8");
+  const rule = (selector: string) => {
+    const start = css.indexOf(`\n${selector} {`);
+    assert.notEqual(start, -1, selector);
+    return css.slice(start, css.indexOf("}", start));
+  };
+  assert.match(
+    rule(".detail-line"),
+    /grid-template-columns: minmax\(0, 1fr\) minmax\(36px, max-content\) minmax\(40px, max-content\) minmax\(44px, max-content\);/,
+  );
+  assert.match(rule(".detail-line"), /min-height: 16px;/);
+  assert.doesNotMatch(rule(".detail-line"), /\n\s+height:/);
+  assert.match(rule(".detail-head"), /flex-wrap: wrap;/);
+  assert.match(rule(".detail-head .label"), /max-width: 100%;/);
+  assert.match(rule(".detail-head .gap"), /line-height: 13px;/);
+});
+
+test("the collapsed list keeps 3 px between numbers and short values keep their places", () => {
+  const base = { name: 68, label: 24, pct: 36, time: 40, out: 44 };
+  assert.deepEqual(rowColumns({ name: 57, label: 15, pct: 30, time: 28, out: 20 }), base);
+  assert.deepEqual(rowColumns({ name: 0, label: 0, pct: 0, time: 0, out: 0 }), base);
+  const system = { name: 61.4, label: 16.7, pct: 38.2, time: 41.3, out: 44 };
+  assert.deepEqual(rowColumns(system), { name: 65, label: 24, pct: 38, time: 41, out: 44 });
+  const wide = { name: 62, label: 18, pct: 44.3, time: 41.8, out: 46.8 };
+  assert.deepEqual(rowColumns(wide), { name: 62, label: 19, pct: 44, time: 41, out: 46 });
+  const stale = { name: 74, label: 18, pct: 44.3, time: 48.7, out: 20 };
+  assert.deepEqual(rowColumns(stale), { name: 58, label: 18, pct: 44, time: 48, out: 44 });
+  for (const content of [system, wide, stale]) {
+    const columns = rowColumns(content);
+    assert.equal(Object.values(columns).reduce((a, b) => a + b, 0), 212);
+    for (const key of ["pct", "time", "out"] as const) assert.ok(4 - Math.max(0, content[key] - columns[key]) >= 3, key);
+  }
+});
+
+test("the collapsed list applies the shared columns to every row and grows numbers to the left", () => {
+  const css = readFileSync(new URL("./style.css", import.meta.url), "utf8");
+  const rule = (selector: string) => {
+    const start = css.indexOf(`\n${selector} {`);
+    assert.notEqual(start, -1, selector);
+    return css.slice(start, css.indexOf("}", start));
+  };
+  assert.match(
+    rule(".row"),
+    /grid-template-columns: 10px var\(--col-name, 68px\) var\(--col-label, 24px\) var\(--col-pct, 36px\) var\(--col-time, 40px\) 1fr;/,
+  );
+  assert.match(rule(".row .pct,\n.row .time"), /display: flex;\s+justify-content: flex-end;/);
+  assert.match(rule(".row.head > .label"), /overflow: visible;/);
+});
+
+test("the HUD script takes the SVG namespace from parsed markup", () => {
+  const source = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /:\/\//);
+  assert.match(source, /createElementNS\(svgNamespace\(\), tag\)/);
 });

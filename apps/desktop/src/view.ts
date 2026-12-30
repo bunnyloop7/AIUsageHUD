@@ -43,6 +43,11 @@ export interface Slot {
   sevenDay?: UsageWindow;
 }
 
+export interface PacePoint {
+  elapsed: number;
+  used: number;
+}
+
 export interface Headline {
   name: string;
   short: string;
@@ -57,6 +62,8 @@ export interface Headline {
   instead?: string;
   resetSeenAt?: number;
   paceExpectedPercent?: number;
+  paceDeltaPercent?: number;
+  paceSeries?: PacePoint[];
 }
 
 export interface Snapshot {
@@ -467,6 +474,27 @@ export function headerCells(lang: Lang, display: DisplayMode): string[] {
   ];
 }
 
+export interface RowColumns {
+  name: number;
+  label: number;
+  pct: number;
+  time: number;
+  out: number;
+}
+
+const ROW_COLUMNS: RowColumns = { name: 68, label: 24, pct: 36, time: 40, out: 44 };
+const ROW_OVERHANG = 1;
+
+export function rowColumns(content: RowColumns): RowColumns {
+  const grown = (key: "pct" | "time" | "out") => Math.max(ROW_COLUMNS[key], Math.ceil(content[key] - ROW_OVERHANG));
+  const spare = (key: "name" | "label") => Math.max(0, ROW_COLUMNS[key] - Math.ceil(content[key]));
+  const [pct, time, out] = [grown("pct"), grown("time"), grown("out")];
+  const need = pct + time + out - (ROW_COLUMNS.pct + ROW_COLUMNS.time + ROW_COLUMNS.out);
+  const fromName = Math.min(need, spare("name"));
+  const fromLabel = Math.min(need - fromName, spare("label"));
+  return { name: ROW_COLUMNS.name - (need - fromLabel), label: ROW_COLUMNS.label - fromLabel, pct, time, out };
+}
+
 export function formatAge(ms: number): string {
   const total = Math.max(0, Math.floor(ms / MINUTE));
   if (total < 60) return `${total}m`;
@@ -537,6 +565,16 @@ export interface DetailWindow {
   outlookText: string;
   pace: number | null;
   amount: string | null;
+  trend?: DetailTrend;
+}
+
+export interface DetailTrend {
+  badge: string;
+  note: string;
+  over: boolean;
+  points: [number, number][];
+  even: [number, number];
+  label: string;
 }
 
 export interface DetailChip {
@@ -590,6 +628,32 @@ function scopedLabel(lang: Lang, kind: Headline["kind"], base: string, w: UsageW
   return scope ? `${base} ${scope}` : base;
 }
 
+function trendOf(lang: Lang, h: Headline, display: DisplayMode, stale: boolean, now: number): DetailTrend | undefined {
+  if (h.resetsAt === undefined || h.resetsAt <= now) return undefined;
+  const inside = (n: number) => Number.isFinite(n) && n >= 0 && n <= 100;
+  const real = (h.paceSeries ?? []).filter((p) => inside(p.elapsed) && inside(p.used));
+  const points = real.length > 1 ? real.map((p): [number, number] => [p.elapsed, shownPercent(p.used, display)]) : [];
+  const delta = stale ? undefined : h.paceDeltaPercent;
+  const gap = delta !== undefined && Number.isFinite(delta) ? Math.sign(delta) * Math.round(Math.abs(delta)) : null;
+  if (gap === null && points.length === 0) return undefined;
+  const way = gap === null ? null : gap > 0 ? "over" : gap < 0 ? "under" : "even";
+  const amount = String(Math.abs(gap ?? 0));
+  const value = (point: [number, number]) => text(lang, display === "remaining" ? "ui.left" : "ui.used", formatPercent(point[1]));
+  return {
+    badge: way === null ? "" : text(lang, `ui.trend.${way}`, amount),
+    note: way === null ? "" : text(lang, `ui.trend.${way}.note`, amount),
+    over: way === "over",
+    points,
+    even: display === "remaining" ? [100, 0] : [0, 100],
+    label: points.length > 0 ? text(lang, "ui.trend.graph", value(points[0]), value(points[points.length - 1])) : "",
+  };
+}
+
+export function sparkPath(points: [number, number][]): string {
+  const at = (n: number) => Math.round(n * 100) / 100;
+  return points.map(([x, y], i) => `${i === 0 ? "M" : "L"}${at(1 + x * 0.98)} ${at(22 - y * 0.2)}`).join("");
+}
+
 export function detailOf(
   lang: Lang,
   s: Snapshot,
@@ -618,6 +682,7 @@ export function detailOf(
     const future = h.resetsAt !== undefined && h.resetsAt > now ? h.resetsAt : null;
     const shows = hasOutlook(h.kind);
     const outlook = shows ? liveOutlook(h.outlook ?? "unknown", h.runsOutAt ?? null, now) : null;
+    const trend = trendOf(lang, h, display, s.stale, now);
     return {
       window: h.kind,
       label: scopedLabel(lang, h.kind, h.label, w),
@@ -629,6 +694,7 @@ export function detailOf(
       outlookText: shows ? outlookCell(lang, h.outlook ?? "unknown", h.runsOutAt ?? null, now) : "",
       pace: shownPaceMark(h.paceExpectedPercent ?? null, display),
       amount: w?.amount ? formatAmount(w.amount) : null,
+      ...(trend ? { trend } : {}),
     };
   });
   const slots = s.provider === "antigravity" ? (s.slots ?? []) : [];

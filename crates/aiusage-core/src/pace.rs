@@ -14,6 +14,8 @@ const MIN_PERCENT: f64 = 10.0;
 const MIN_ELAPSED: f64 = 0.05;
 const MARGIN: f64 = 0.02;
 const URGENT_SHARE: i64 = 10;
+const BUCKETS: usize = 48;
+const MAX_SAMPLES: usize = 336;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,6 +31,12 @@ pub enum Outlook {
 pub struct Sample {
     pub at: i64,
     pub percent: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Point {
+    pub elapsed: f64,
+    pub used: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -60,9 +68,63 @@ fn recent(kind: WindowKind) -> Option<Recent> {
 
 fn spacing(kind: WindowKind) -> Option<(i64, i64)> {
     match kind {
-        WindowKind::SevenDay | WindowKind::ModelWeekly => Some((30 * MINUTE, 36 * HOUR)),
-        WindowKind::FiveHour | WindowKind::Monthly | WindowKind::ExtraUsage => None,
+        WindowKind::FiveHour => Some((5 * MINUTE, 5 * HOUR)),
+        WindowKind::SevenDay | WindowKind::ModelWeekly => Some((30 * MINUTE, SEVEN_DAYS)),
+        WindowKind::Monthly => Some((6 * HOUR, 31 * 24 * HOUR)),
+        WindowKind::ExtraUsage => None,
     }
+}
+
+fn in_period(kind: WindowKind, resets_at: i64, at: i64) -> bool {
+    period(kind, resets_at)
+        .is_some_and(|span| at >= resets_at - span - SAME_RESET && at < resets_at)
+}
+
+fn tenth(value: f64) -> f64 {
+    (value * 10.0).round() / 10.0
+}
+
+pub fn delta_percent(percent: f64, expected: f64) -> f64 {
+    tenth(percent - expected)
+}
+
+pub fn series(
+    kind: WindowKind,
+    observed_at: i64,
+    percent: f64,
+    resets_at: Option<i64>,
+    samples: &[Sample],
+) -> Vec<Point> {
+    let Some((reset, span)) = resets_at.and_then(|r| Some((r, period(kind, r)?))) else {
+        return Vec::new();
+    };
+    let start = reset - span;
+    let current = Sample {
+        at: observed_at,
+        percent,
+    };
+    let mut buckets: BTreeMap<usize, Point> = BTreeMap::new();
+    for s in samples.iter().chain([&current]) {
+        if span <= 0
+            || !s.percent.is_finite()
+            || !(start..reset).contains(&s.at)
+            || s.at > observed_at
+        {
+            continue;
+        }
+        let share = (s.at - start) as f64 / span as f64;
+        buckets.insert(
+            ((share * BUCKETS as f64) as usize).min(BUCKETS - 1),
+            Point {
+                elapsed: tenth(share * 100.0),
+                used: tenth(s.percent.clamp(0.0, 100.0)),
+            },
+        );
+    }
+    if buckets.len() < 2 {
+        return Vec::new();
+    }
+    buckets.into_values().collect()
 }
 
 pub fn month_before(ms: i64) -> Option<i64> {
@@ -179,9 +241,14 @@ fn key(provider: ProviderId, group: &str, kind: WindowKind) -> String {
 }
 
 fn kind_of(key: &str) -> Option<WindowKind> {
-    [WindowKind::SevenDay, WindowKind::ModelWeekly]
-        .into_iter()
-        .find(|&k| key.ends_with(&format!("/{}", kind_key(k))))
+    [
+        WindowKind::FiveHour,
+        WindowKind::SevenDay,
+        WindowKind::ModelWeekly,
+        WindowKind::Monthly,
+    ]
+    .into_iter()
+    .find(|&k| key.ends_with(&format!("/{}", kind_key(k))))
 }
 
 fn same_reset(a: i64, b: i64) -> bool {
@@ -233,10 +300,15 @@ impl Pace {
         let mut changed = false;
         self.tracks.retain(|k, t| {
             let before = t.samples.len();
-            match kind_of(k).and_then(spacing) {
-                Some((_, keep)) => t.samples.retain(|s| s.at <= now && now - s.at <= keep),
+            let reset = t.resets_at;
+            match kind_of(k).and_then(|kind| Some((kind, spacing(kind)?.1))) {
+                Some((kind, keep)) => t
+                    .samples
+                    .retain(|s| s.at <= now && now - s.at <= keep && in_period(kind, reset, s.at)),
                 None => t.samples.clear(),
             }
+            t.samples
+                .drain(..t.samples.len().saturating_sub(MAX_SAMPLES));
             changed |= t.samples.len() != before;
             !t.samples.is_empty()
         });
@@ -250,6 +322,9 @@ impl Pace {
         let Some(reset) = w.resets_at else {
             return self.tracks.remove(&key).is_some();
         };
+        if !w.used_percent.is_finite() || !in_period(kind, reset, at) {
+            return false;
+        }
         let sample = Sample {
             at,
             percent: w.used_percent,
@@ -266,6 +341,8 @@ impl Pace {
                 }
                 t.resets_at = reset;
                 t.samples.push(sample);
+                t.samples
+                    .drain(..t.samples.len().saturating_sub(MAX_SAMPLES));
             }
             _ => {
                 self.tracks.insert(
@@ -289,13 +366,17 @@ impl Pace {
             return changed;
         };
         let top = [
+            ("", WindowKind::FiveHour, &snap.five_hour),
             ("", WindowKind::SevenDay, &snap.seven_day),
             ("", WindowKind::ModelWeekly, &snap.model_weekly),
+            ("", WindowKind::Monthly, &snap.monthly),
         ];
-        let slots = snap
-            .slots
-            .iter()
-            .map(|s| (s.group.as_str(), WindowKind::SevenDay, &s.seven_day));
+        let slots = snap.slots.iter().flat_map(|s| {
+            [
+                (s.group.as_str(), WindowKind::FiveHour, &s.five_hour),
+                (s.group.as_str(), WindowKind::SevenDay, &s.seven_day),
+            ]
+        });
         for (group, kind, w) in top.into_iter().chain(slots) {
             if let Some(w) = w {
                 changed |= self.add(key(snap.provider, group, kind), kind, w, at);
@@ -539,7 +620,8 @@ mod tests {
         let reset = T0 + 100 * HOUR;
         let mut p = Pace::default();
         assert!(p.record(&snap(T0, 10.0, reset), T0));
-        assert!(!p.record(&snap(T0 + 29 * MINUTE, 11.0, reset), T0 + 29 * MINUTE));
+        assert!(p.record(&snap(T0 + 29 * MINUTE, 11.0, reset), T0 + 29 * MINUTE));
+        assert_eq!(weeks(&p, reset), [(0, 10.0)]);
         assert!(p.record(&snap(T0 + 30 * MINUTE, 12.0, reset), T0 + 30 * MINUTE));
         let mut stale = snap(T0 + 40 * MINUTE, 50.0, reset);
         stale.stale = true;
@@ -553,7 +635,10 @@ mod tests {
             [(0, 10.0), (30 * MINUTE, 12.0)]
         );
         assert_eq!(weeks(&p, reset + 11 * MINUTE), []);
-        assert_eq!(p.tracks.keys().collect::<Vec<_>>(), ["codex//sevenDay"]);
+        assert_eq!(
+            p.tracks.keys().collect::<Vec<_>>(),
+            ["codex//fiveHour", "codex//monthly", "codex//sevenDay"]
+        );
 
         assert!(p.record(&snap(T0 + 60 * MINUTE, 11.0, reset), T0 + 60 * MINUTE));
         assert_eq!(weeks(&p, reset), [(60 * MINUTE, 11.0)]);
@@ -563,10 +648,135 @@ mod tests {
         ));
         assert_eq!(weeks(&p, reset + HOUR), [(90 * MINUTE, 20.0)]);
 
-        let late = T0 + 90 * MINUTE + 36 * HOUR + 1;
+        let late = T0 + 90 * MINUTE + 31 * DAY + 1;
         assert!(p.record(&SnapshotDTO::ok(ProviderId::Claude, late), late));
         assert_eq!(p, Pace::default());
         assert!(!p.record(&SnapshotDTO::ok(ProviderId::Claude, late), late));
+    }
+
+    const DAY: i64 = 24 * HOUR;
+
+    fn only(kind: WindowKind, at: i64, percent: f64, reset: i64) -> SnapshotDTO {
+        let mut s = SnapshotDTO::ok(ProviderId::Codex, at);
+        let w = Some(UsageWindow::new(percent, Some(reset)));
+        match kind {
+            WindowKind::FiveHour => s.five_hour = w,
+            WindowKind::SevenDay => s.seven_day = w,
+            WindowKind::ModelWeekly => s.model_weekly = w,
+            WindowKind::ExtraUsage => s.extra_usage = w,
+            WindowKind::Monthly => s.monthly = w,
+        }
+        s
+    }
+
+    fn filled(kind: WindowKind, from: i64, step: i64, count: i64, reset: i64) -> (Pace, usize) {
+        let mut p = Pace::default();
+        for i in 0..count {
+            let at = from + i * step;
+            p.record(&only(kind, at, 0.05 * i as f64, reset), at);
+        }
+        let kept = p.samples(ProviderId::Codex, "", kind, Some(reset)).len();
+        (p, kept)
+    }
+
+    #[test]
+    fn every_limit_with_a_period_keeps_a_bounded_history_of_its_cycle() {
+        use WindowKind::{ExtraUsage, FiveHour, ModelWeekly, Monthly, SevenDay};
+        assert_eq!(filled(FiveHour, T0, MINUTE, 300, T0 + 5 * HOUR).1, 60);
+        for kind in [SevenDay, ModelWeekly] {
+            assert_eq!(filled(kind, T0, 10 * MINUTE, 6 * 144, T0 + 7 * DAY).1, 288);
+        }
+        let (from, reset) = (utc(2027, 1, 2), utc(2027, 2, 1));
+        assert_eq!(filled(Monthly, from, HOUR, 240, reset).1, 40);
+        assert_eq!(filled(ExtraUsage, T0, HOUR, 10, T0 + 7 * DAY).1, 0);
+        for (kind, reset) in [
+            (FiveHour, T0 + 6 * HOUR),
+            (SevenDay, T0 + 8 * DAY),
+            (FiveHour, T0 - HOUR),
+        ] {
+            assert_eq!(filled(kind, T0, HOUR, 1, reset).1, 0, "{kind:?} {reset}");
+        }
+
+        let reset = T0 + 7 * DAY;
+        let crowd: Vec<String> = (0..1_000)
+            .map(|i| {
+                format!(
+                    r#"{{"at": {}, "percent": {}}}"#,
+                    T0 + i * MINUTE,
+                    i as f64 / 100.0
+                )
+            })
+            .collect();
+        let store = scratch("pace-cap");
+        let text = format!(
+            r#"{{"version": 1, "tracks": {{"codex//sevenDay": {{"resetsAt": {reset}, "samples": [{}]}}}}}}"#,
+            crowd.join(",")
+        );
+        store.write(PACE_FILE, text.as_bytes()).unwrap();
+        let loaded = Pace::load(&store, T0 + 1_000 * MINUTE);
+        let kept = loaded.samples(ProviderId::Codex, "", SevenDay, Some(reset));
+        assert_eq!((kept.len(), kept[0].at), (336, T0 + 664 * MINUTE));
+        remove(&store);
+    }
+
+    #[test]
+    fn the_trend_is_made_of_real_readings_in_bounded_time_buckets() {
+        let kind = WindowKind::SevenDay;
+        let reset = Some(T0 + 100 * HOUR);
+        let start = T0 + 100 * HOUR - SEVEN_DAYS;
+        let at = |at, percent| Sample { at, percent };
+        let samples = [
+            at(start - HOUR, 1.0),
+            at(start + HOUR, 5.0),
+            at(start + 2 * HOUR, 8.0),
+            at(T0 - 10 * HOUR, 20.0),
+            at(T0 + HOUR, 99.0),
+        ];
+        let got: Vec<_> = series(kind, T0, 30.0, reset, &samples)
+            .iter()
+            .map(|p| (p.elapsed, p.used))
+            .collect();
+        assert_eq!(got, [(1.2, 8.0), (34.5, 20.0), (40.5, 30.0)]);
+
+        assert!(series(kind, T0, 30.0, reset, &[]).is_empty());
+        assert!(series(kind, T0, 30.0, reset, &[at(T0 - MINUTE, 29.0)]).is_empty());
+        assert!(series(kind, T0, 30.0, None, &samples).is_empty());
+        assert!(series(WindowKind::ExtraUsage, T0, 30.0, reset, &samples).is_empty());
+        assert!(series(kind, T0 + 101 * HOUR, 30.0, reset, &[]).is_empty());
+
+        let many: Vec<Sample> = (0..2_000)
+            .map(|i| at(start + i * 5 * MINUTE, i as f64 / 100.0))
+            .collect();
+        let dense = series(kind, T0, 30.0, reset, &many);
+        assert!((2..=BUCKETS).contains(&dense.len()), "{}", dense.len());
+        assert!(dense.windows(2).all(|p| p[0].elapsed < p[1].elapsed));
+        assert_eq!(dense.last().map(|p| p.used), Some(30.0));
+    }
+
+    #[test]
+    fn a_longer_history_does_not_change_the_weekly_guess() {
+        let reset = T0 + 100 * HOUR;
+        let history = [(60, 1.0), (50, 2.0), (30, 20.0), (23, 40.0), (13, 45.0)];
+        let guess = |p: &Pace| {
+            outlook(&Reading {
+                kind: WindowKind::SevenDay,
+                percent: 60.0,
+                observed_at: T0,
+                resets_at: Some(reset),
+                samples: p.samples(ProviderId::Codex, "", WindowKind::SevenDay, Some(reset)),
+                warn_at: 75.0,
+            })
+        };
+        let build = |longest: i64| {
+            let mut p = Pace::default();
+            for (ago, percent) in history.into_iter().filter(|h| h.0 <= longest) {
+                let at = T0 - ago * HOUR;
+                p.record(&only(WindowKind::SevenDay, at, percent, reset), at);
+            }
+            p
+        };
+        assert_eq!(guess(&build(60)), guess(&build(36)));
+        assert_eq!(guess(&build(60)).0, Outlook::RunsOut);
     }
 
     #[test]
@@ -606,7 +816,20 @@ mod tests {
         assert_eq!(get("Gemini Models"), [30.0]);
         assert_eq!(get("Claude and GPT models"), [70.0]);
         assert!(get("other").is_empty());
-        assert_eq!(p.tracks.len(), 2);
+        let five = |g: &str| {
+            p.samples(
+                ProviderId::Antigravity,
+                g,
+                WindowKind::FiveHour,
+                Some(T0 + HOUR),
+            )
+            .iter()
+            .map(|s| s.percent)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(five("Gemini Models"), [30.0]);
+        assert_eq!(five("Claude and GPT models"), [70.0]);
+        assert_eq!(p.tracks.len(), 4);
     }
 
     #[test]
@@ -619,7 +842,11 @@ mod tests {
         p.save(&store).unwrap();
         assert_eq!(Pace::load(&store, T0 + 31 * MINUTE), p);
         assert_eq!(weeks(&Pace::load(&store, T0 + MINUTE), reset), [(0, 10.0)]);
-        assert_eq!(Pace::load(&store, T0 + 37 * HOUR), Pace::default());
+        assert_eq!(
+            weeks(&Pace::load(&store, T0 + 37 * HOUR), reset),
+            [(0, 10.0), (30 * MINUTE, 15.0)]
+        );
+        assert_eq!(Pace::load(&store, T0 + 32 * DAY), Pace::default());
 
         store.write(PACE_FILE, b"{ broken").unwrap();
         assert_eq!(Pace::load(&store, T0), Pace::default());
@@ -630,7 +857,7 @@ mod tests {
         let track =
             format!(r#"{{"resetsAt": {reset}, "samples": [{{"at": {T0}, "percent": 1}}]}}"#);
         let unknown = format!(
-            r#"{{"version": 1, "tracks": {{"codex//fiveHour": {track}, "codex//monthly": {track}}}}}"#
+            r#"{{"version": 1, "tracks": {{"codex//fiveHour": {track}, "codex//extraUsage": {track}}}}}"#
         );
         store.write(PACE_FILE, unknown.as_bytes()).unwrap();
         assert_eq!(Pace::load(&store, T0), Pace::default());

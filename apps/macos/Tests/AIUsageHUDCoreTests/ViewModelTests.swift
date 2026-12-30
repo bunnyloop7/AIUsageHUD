@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import AIUsageHUDCore
@@ -753,4 +754,201 @@ private func observed(_ name: String, _ percent: Double, stale: Bool = false) ->
     #expect(text(.en, refreshKey(true)) == "Refreshing…")
     #expect(text(.ko, refreshKey(false)) == "새로고침")
     #expect(text(.ko, refreshKey(true)) == "새로고침 중…")
+}
+
+private func trendLine(
+    _ delta: Double? = 18.4,
+    _ series: [PacePoint]? = [PacePoint(elapsed: 10, used: 5), PacePoint(elapsed: 40, used: 30), PacePoint(elapsed: 50, used: 60)],
+    resetsAt: Int64?
+) -> Headline {
+    Headline(
+        name: "Codex", short: "Cx", kind: .sevenDay, label: "7d", percent: 60, resetsAt: resetsAt,
+        paceDeltaPercent: delta, paceSeries: series
+    )
+}
+
+private func trendDetail(_ lang: Lang, _ h: Headline, _ display: DisplayMode = .used, stale: Bool = false, now: Int64) -> Detail {
+    detailOf(lang, Snapshot(provider: "codex", stale: stale, details: [h]), display, .countdown, now)
+}
+
+@Test func detailReportsTheGapFromEvenPaceAndDrawsOnlyRealReadings() {
+    _ = stringsLoaded
+    let now = utc(2025, 1, 2, 10, 0)
+    let reset = now + 60 * m
+    func trend(_ lang: Lang, _ h: Headline, _ display: DisplayMode = .used, stale: Bool = false) -> DetailTrend? {
+        trendDetail(lang, h, display, stale: stale, now: now).windows[0].trend
+    }
+    #expect(trend(.en, trendLine(resetsAt: reset)) == DetailTrend(
+        badge: "18 pts over", note: "18 points ahead of even pace", over: true,
+        points: [CGPoint(x: 10, y: 5), CGPoint(x: 40, y: 30), CGPoint(x: 50, y: 60)],
+        evenFrom: 0, evenTo: 100, label: "Trend 5% used → 60% used; dashed line is even pace"
+    ))
+    #expect(trend(.ko, trendLine(resetsAt: reset), .remaining) == DetailTrend(
+        badge: "18%p 빠름", note: "균등 소진보다 18%p 빠름", over: true,
+        points: [CGPoint(x: 10, y: 95), CGPoint(x: 40, y: 70), CGPoint(x: 50, y: 40)],
+        evenFrom: 100, evenTo: 0, label: "추세 95% 남음 → 40% 남음, 점선은 균등 소진 기준"
+    ))
+    #expect(trend(.en, trendLine(-12.5, resetsAt: reset))?.badge == "13 pts under")
+    #expect(trend(.ko, trendLine(-12.5, resetsAt: reset))?.badge == "13%p 여유")
+    #expect(trend(.en, trendLine(0.4, resetsAt: reset))?.badge == "on pace")
+    #expect(trend(.en, trendLine(-0.4, resetsAt: reset))?.over == false)
+
+    let thin = trend(.en, trendLine(18.4, [PacePoint(elapsed: 10, used: 5)], resetsAt: reset))
+    #expect(thin?.badge == "18 pts over" && thin?.points == [] && thin?.label == "")
+    let broken = [PacePoint(elapsed: .nan, used: 1), PacePoint(elapsed: 10, used: 120), PacePoint(elapsed: 20, used: 30)]
+    #expect(trend(.en, trendLine(18.4, broken, resetsAt: reset))?.points == [])
+    let old = trend(.en, trendLine(resetsAt: reset), stale: true)
+    #expect(old?.badge == "" && old?.note == "" && old?.points.count == 3)
+    #expect(trend(.en, trendLine(nil, nil, resetsAt: reset)) == nil)
+    #expect(trend(.en, trendLine(resetsAt: now)) == nil)
+    #expect(trend(.en, trendLine(resetsAt: nil)) == nil)
+}
+
+@Test func detailMakesRoomForTheTrendGraphOnly() {
+    _ = stringsLoaded
+    let now = utc(2025, 1, 2, 10, 0)
+    let reset = now + 60 * m
+    func height(_ h: Headline) -> Double {
+        HudGeometry.detail(trendDetail(.en, h, now: now), feedback: false, native: false).height
+    }
+    let plain = height(trendLine(nil, nil, resetsAt: reset))
+    #expect(height(trendLine(18.4, nil, resetsAt: reset)) == plain)
+    #expect(height(trendLine(resetsAt: reset)) == plain + 26)
+    #expect(HudGeometry.detailSpark == 24)
+    let size = CGSize(width: 102, height: 24)
+    #expect(HudGeometry.sparkPoint(CGPoint(x: 0, y: 0), size) == CGPoint(x: 1, y: 22))
+    #expect(HudGeometry.sparkPoint(CGPoint(x: 100, y: 100), size) == CGPoint(x: 101, y: 2))
+}
+
+@Test func paceTrendFieldsDecodeAndStayOptional() throws {
+    let json = #"{"name":"Codex","short":"Cx","kind":"sevenDay","label":"7d","percent":60,"level":"normal","paceDeltaPercent":-3.2,"paceSeries":[{"elapsed":1.5,"used":2}]}"#
+    let h = try JSONDecoder().decode(Headline.self, from: Data(json.utf8))
+    #expect(h.paceDeltaPercent == -3.2)
+    #expect(h.paceSeries == [PacePoint(elapsed: 1.5, used: 2)])
+    let old = #"{"name":"Codex","short":"Cx","kind":"sevenDay","label":"7d","percent":60,"level":"normal"}"#
+    let plain = try JSONDecoder().decode(Headline.self, from: Data(old.utf8))
+    #expect(plain.paceDeltaPercent == nil && plain.paceSeries == nil)
+}
+
+private func systemWidth(_ s: String, _ size: Double, _ weight: DetailWeight) -> Double {
+    let weights: [DetailWeight: NSFont.Weight] = [.regular: .regular, .medium: .medium, .semibold: .semibold, .bold: .bold]
+    let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: weights[weight]!)
+    return Double((s as NSString).size(withAttributes: [.font: font]).width)
+}
+
+private func crowded(_ lang: Lang, _ label: String, _ delta: Double, left: Int64, percent: Double = 100) -> Detail {
+    let now = utc(2025, 1, 2, 10, 0)
+    let head = Headline(
+        name: "Codex", short: "Cx", kind: .sevenDay, label: label, percent: percent, resetsAt: now + left,
+        outlook: .runsOut, runsOutAt: now + left - m, paceDeltaPercent: delta
+    )
+    return trendDetail(lang, head, now: now)
+}
+
+@Test func detailColumnsGrowSoNoNumberIsCut() {
+    #expect(HudGeometry.detailColumn(HudGeometry.detailTime, 22) == 40)
+    #expect(HudGeometry.detailColumn(HudGeometry.detailTime, 40.4) == 41)
+    let window = crowded(.en, "Mo", 26, left: (19 * 24 + 23) * 60 * m).windows[0]
+    #expect(window.reset == "19d23h")
+    let time = HudGeometry.detailColumn(HudGeometry.detailTime, systemWidth(window.reset, 11, .regular))
+    #expect(time >= systemWidth(window.reset, 11, .regular))
+    let head = HudGeometry.detailHeadWidth(window, inner: 240, measure: systemWidth)
+    #expect(head <= 240 - 3 * 4 - 36 - time - 44)
+}
+
+@Test func detailMovesThePaceBadgeDownOnlyWhenThePeriodNameLeavesNoRoom() {
+    _ = stringsLoaded
+    let month: Int64 = (30 * 24 + 23) * 60 * m
+    let inner = HudGeometry.detailInner(native: false)
+    for lang in [Lang.ko, .en] {
+        for label in ["5h", "7d", "Mo", "7d Opus"] {
+            for delta in [-100.0, -99, 0, 22, 99, 100] {
+                let window = crowded(lang, label, delta, left: month).windows[0]
+                let head = HudGeometry.detailHeadWidth(window, inner: inner, measure: systemWidth)
+                let name = systemWidth(label, 11, .semibold)
+                let badge = systemWidth(window.trend!.badge, 10, window.trend!.over ? .medium : .regular)
+                let wraps = HudGeometry.detailBadgeWraps(window, inner: inner, measure: systemWidth)
+                #expect(name <= head && badge <= head, "\(label) \(window.trend!.badge)")
+                #expect(wraps || name + 4 + badge <= head, "\(label) \(window.trend!.badge)")
+            }
+        }
+    }
+    let short = crowded(.en, "5h", 22, left: 2 * 60 * m, percent: 82)
+    let full = crowded(.en, "7d Opus", -99, left: month)
+    #expect(!HudGeometry.detailBadgeWraps(short.windows[0], inner: inner, measure: systemWidth))
+    #expect(HudGeometry.detailBadgeWraps(full.windows[0], inner: inner, measure: systemWidth))
+
+    let inline = HudGeometry.detail(full, feedback: false, native: false)
+    let moved = HudGeometry.detail(full, feedback: false, native: false, measure: systemWidth)
+    #expect(inline.wrapped == [])
+    #expect(moved.wrapped == [0])
+    #expect(moved.height == inline.height + HudGeometry.detailBadge)
+    #expect(HudGeometry.detail(short, feedback: false, native: false, measure: systemWidth).wrapped == [])
+}
+
+private func wideWidth(_ s: String, _ size: Double, _ weight: DetailWeight) -> Double {
+    let font = NSFont(name: weight == .regular || weight == .medium ? "Verdana" : "Verdana-Bold", size: size)!
+    return Double((s as NSString).size(withAttributes: [.font: font]).width)
+}
+
+private func listed(_ provider: String, _ name: String, _ percent: Double, left: Int64, outlook: Outlook = .exhausted, runsOut: Int64? = nil, stale: Bool = false, now: Int64) -> Snapshot {
+    let head = Headline(
+        name: name, short: "x", kind: .monthly, label: "Mo", percent: percent, resetsAt: now + left,
+        outlook: outlook, runsOutAt: runsOut.map { now + $0 }
+    )
+    return Snapshot(provider: provider, stale: stale, observedAt: now - 59 * m, headline: head)
+}
+
+@Test func collapsedColumnsKeepThreePointsBetweenNumbersAndShortValuesKeepTheirPlaces() {
+    _ = stringsLoaded
+    let now = utc(2025, 1, 2, 10, 0)
+    let far: Int64 = (30 * 24 + 23) * 60 * m
+    let base = RowColumns(name: 68, label: 24, pct: 36, time: 40, out: 44)
+    #expect(RowColumns.base == base)
+    #expect(HudGeometry.rowColumns(RowColumns(name: 57, label: 15, pct: 30, time: 28, out: 20)) == base)
+    #expect(HudGeometry.rowColumns(RowColumns(name: 61.4, label: 16.7, pct: 38.2, time: 41.3, out: 44)) == RowColumns(name: 65, label: 24, pct: 38, time: 41, out: 44))
+    #expect(HudGeometry.rowColumns(RowColumns(name: 62, label: 18, pct: 44.3, time: 41.8, out: 46.8)) == RowColumns(name: 62, label: 19, pct: 44, time: 41, out: 46))
+    #expect(HudGeometry.rowColumns(RowColumns(name: 74, label: 18, pct: 44.3, time: 48.7, out: 20)) == RowColumns(name: 58, label: 18, pct: 44, time: 48, out: 44))
+
+    let short = buildRows([listed("codex", "Codex", 42, left: 3 * 60 * m, outlook: .safe, now: now)], ["codex"])
+    let long = buildRows([
+        listed("codex", "Codex", 100, left: far, now: now),
+        listed("opencode", "OpenCode", 100, left: far, outlook: .runsOut, runsOut: far - 60 * m, now: now),
+    ], ["codex", "opencode"])
+    for measure in [systemWidth, wideWidth] as [DetailMeasure] {
+        for lang in [Lang.ko, .en] {
+            #expect(HudGeometry.rowColumns(lang, short, .used, .countdown, now, measure: measure) == base)
+            let cols = HudGeometry.rowColumns(lang, long, .used, .countdown, now, measure: measure)
+            #expect(cols.name + cols.label + cols.pct + cols.time + cols.out == 212)
+            #expect(cols.name >= measure("OpenCode", 12, .medium))
+            #expect(cols.label >= measure("Mo", 11, .semibold))
+            for row in long.compactMap(\.data) {
+                #expect(measure("100%", 13, .semibold) - cols.pct <= 1)
+                #expect(measure(rowTime(lang, row, .countdown, now), 11, .regular) - cols.time <= 1)
+                let shown = outlookCell(lang, row.outlook, row.runsOutAt, now)
+                #expect(measure(shown, 11, row.outlook == .exhausted ? .bold : .medium) - cols.out <= 1)
+            }
+        }
+    }
+}
+
+@Test func collapsedColumnsCountTheStarTheUrgentMarkAndStaleAges() {
+    _ = stringsLoaded
+    let now = utc(2025, 1, 2, 10, 0)
+    let flat: DetailMeasure = { s, _, _ in Double(s.count) * 8 }
+    var rows = buildRows([listed("codex", "Codex", 100, left: 3 * 60 * m, stale: true, now: now)], ["codex"])
+    #expect(HudGeometry.rowColumns(.en, rows, .used, .countdown, now, measure: flat).time == 55)
+    var star = rows[0].data!
+    star.name = "Claude"
+    star.stale = false
+    star.recommendedNext = true
+    star.outlook = .runsOut
+    star.runsOutAt = now + 2 * 60 * m
+    star.urgentAt = now - m
+    rows = [.data(star)]
+    let cols = HudGeometry.rowColumns(.en, rows, .used, .countdown, now, measure: flat)
+    #expect(cols.out == 44 && cols.name == 68)
+    star.runsOutAt = now + (23 * 60 + 59) * m
+    let grown = HudGeometry.rowColumns(.en, [.data(star)], .used, .countdown, now, measure: flat)
+    #expect(grown.out == 51 && grown.time == 40)
 }

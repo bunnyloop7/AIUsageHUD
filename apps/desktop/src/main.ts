@@ -24,9 +24,11 @@ import {
   paceNote,
   pillItems,
   refreshControl,
+  rowColumns,
   shownPaceMark,
   shownPercent,
   spanOf,
+  sparkPath,
   text,
   toneOf,
   toneWord,
@@ -35,6 +37,7 @@ import {
   type Config,
   type DataRow,
   type Detail,
+  type DetailTrend,
   type DetailWindow,
   type Key,
   type Lang,
@@ -58,6 +61,7 @@ interface HudState {
 const HUD_WIDTH = 264;
 const PILL_HEIGHT = 28;
 const DRAG_THRESHOLD = 4;
+const STAR_WIDTH = 12;
 const LEAVE_DELAY = 150;
 const FILL_MOTION = 200;
 const FEEDBACK_OK = 1500;
@@ -310,13 +314,52 @@ function actionButton(label: Key, onClick: () => void): HTMLButtonElement {
   return btn;
 }
 
+let svgSpace: string | null = null;
+
+function svgNamespace(): string | null {
+  if (svgSpace === null) {
+    const tpl = document.createElement("template");
+    tpl.innerHTML = "<svg></svg>";
+    svgSpace = tpl.content.firstElementChild?.namespaceURI ?? null;
+  }
+  return svgSpace;
+}
+
+function shape(tag: string, attributes: Record<string, string>): SVGElement {
+  const el = document.createElementNS(svgNamespace(), tag) as SVGElement;
+  for (const [name, value] of Object.entries(attributes)) el.setAttribute(name, value);
+  return el;
+}
+
+function sparkline(trend: DetailTrend): SVGElement {
+  const label = [trend.label, trend.note].filter(Boolean).join(" · ");
+  const svg = shape("svg", { class: "detail-spark", viewBox: "0 0 100 24", preserveAspectRatio: "none", role: "img", "aria-label": label });
+  const title = shape("title", {});
+  title.textContent = label;
+  const [from, to] = trend.even;
+  svg.append(
+    title,
+    shape("path", { class: "even", d: sparkPath([[0, from], [100, to]]) }),
+    shape("path", { class: "line", d: sparkPath(trend.points) }),
+    shape("path", { class: "dot", d: `${sparkPath(trend.points.slice(-1))}h0` }),
+  );
+  return svg;
+}
+
 function detailWindow(w: DetailWindow, key: string): HTMLElement {
   const el = document.createElement("div");
   const outlook = w.outlook !== null ? ` outlook-${w.outlook}` : "";
   el.className = `detail-win tone-${w.tone} span-${w.span}${outlook}`;
   const line = document.createElement("div");
   line.className = "detail-line";
-  line.append(span("label", w.label), span("pct", formatPercent(w.percent)), span("time", w.reset), span("out", w.outlookText));
+  const head = span("detail-head");
+  head.append(span("label", w.label));
+  if (w.trend?.badge) {
+    const gap = span(`gap${w.trend.over ? " over" : ""}`, w.trend.badge);
+    gap.title = w.trend.note;
+    head.append(gap);
+  }
+  line.append(head, span("pct", formatPercent(w.percent)), span("time", w.reset), span("out", w.outlookText));
   const meter = span("detail-meter");
   meter.setAttribute("aria-hidden", "true");
   const bar = span("detail-bar");
@@ -330,8 +373,9 @@ function detailWindow(w: DetailWindow, key: string): HTMLElement {
     meter.append(mark);
   }
   el.append(line, meter);
+  if (w.trend && w.trend.points.length > 0) el.append(sparkline(w.trend));
   if (w.amount !== null) el.append(span("detail-amount", w.amount));
-  const parts = [w.label, formatPercent(w.percent), w.reset !== "—" ? w.reset : "", w.outlookText !== "—" ? w.outlookText : "", w.amount ?? ""];
+  const parts = [w.label, formatPercent(w.percent), w.reset !== "—" ? w.reset : "", w.outlookText !== "—" ? w.outlookText : "", w.amount ?? "", w.trend?.note ?? ""];
   el.setAttribute("aria-label", parts.filter(Boolean).join(" "));
   return el;
 }
@@ -403,6 +447,27 @@ function detailCard(d: Detail): HTMLElement {
   return el;
 }
 
+function textWidth(el: Element): number {
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  return range.getBoundingClientRect().width;
+}
+
+function fitColumns(): void {
+  const widest = (selector: string, width = textWidth) => Math.max(0, ...[...rowsEl.querySelectorAll(selector)].map(width));
+  const columns = rowColumns({
+    name: widest(".row:not(.head) > .name", (el) => {
+      const starred = el.querySelector(".name-text");
+      return starred ? textWidth(starred) + STAR_WIDTH : textWidth(el);
+    }),
+    label: widest(".row.data > .label"),
+    pct: widest(".row.data > .pct"),
+    time: widest(".row.data > .time"),
+    out: widest(".row.data > .out"),
+  });
+  for (const key of ["name", "label", "pct", "time"] as const) rowsEl.style.setProperty(`--col-${key}`, `${columns[key]}px`);
+}
+
 function render(): void {
   const now = Date.now();
   const config = hud?.config;
@@ -434,6 +499,7 @@ function render(): void {
       children.push(hintRow(reported ? "ui.none" : "ui.loading"));
     }
     rowsEl.replaceChildren(...children);
+    fitColumns();
   }
   const latest = Math.max(0, ...[...snaps.values()].map((s) => s.observedAt ?? 0));
   statusEl.textContent = latest > 0 ? t("ui.updated", formatAge(now - latest)) : "";

@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 public struct Hint: Equatable, Sendable {
@@ -663,6 +664,17 @@ public struct DetailWindow: Equatable, Sendable {
     public var outlookText: String
     public var pace: Double?
     public var amount: String?
+    public var trend: DetailTrend? = nil
+}
+
+public struct DetailTrend: Equatable, Sendable {
+    public var badge: String
+    public var note: String
+    public var over: Bool
+    public var points: [CGPoint]
+    public var evenFrom: Double
+    public var evenTo: Double
+    public var label: String
 }
 
 public struct DetailChip: Equatable, Sendable {
@@ -720,6 +732,33 @@ private func scopedLabel(_ lang: Lang, _ kind: WindowKind, _ base: String, _ w: 
     return scope.isEmpty ? base : "\(base) \(scope)"
 }
 
+private func trendOf(_ lang: Lang, _ h: Headline, _ display: DisplayMode, _ stale: Bool, _ now: Int64) -> DetailTrend? {
+    guard let reset = h.resetsAt, reset > now else { return nil }
+    func inside(_ n: Double) -> Bool { n.isFinite && n >= 0 && n <= 100 }
+    let real = (h.paceSeries ?? []).filter { inside($0.elapsed) && inside($0.used) }
+    let points = real.count > 1 ? real.map { CGPoint(x: $0.elapsed, y: shownPercent($0.used, display)) } : []
+    let gap = (stale ? nil : h.paceDeltaPercent).flatMap { $0.isFinite ? $0.rounded() : nil }
+    if gap == nil && points.isEmpty { return nil }
+    let way = gap.map { $0 > 0 ? "over" : ($0 < 0 ? "under" : "even") }
+    let amount = String(format: "%.0f", abs(gap ?? 0))
+    func value(_ point: CGPoint) -> String {
+        text(lang, display == .remaining ? "ui.left" : "ui.used", formatPercent(Double(point.y)))
+    }
+    var label = ""
+    if let first = points.first, let last = points.last {
+        label = text(lang, "ui.trend.graph", value(first), value(last))
+    }
+    return DetailTrend(
+        badge: way.map { text(lang, "ui.trend.\($0)", amount) } ?? "",
+        note: way.map { text(lang, "ui.trend.\($0).note", amount) } ?? "",
+        over: way == "over",
+        points: points,
+        evenFrom: display == .remaining ? 100 : 0,
+        evenTo: display == .remaining ? 0 : 100,
+        label: label
+    )
+}
+
 public func detailOf(
     _ lang: Lang,
     _ s: Snapshot,
@@ -761,7 +800,8 @@ public func detailOf(
             outlook: shows ? liveOutlook(h.outlook ?? .unknown, h.runsOutAt, now) : nil,
             outlookText: shows ? outlookCell(lang, h.outlook ?? .unknown, h.runsOutAt, now) : "",
             pace: shownPaceMark(h.paceExpectedPercent, display),
-            amount: w?.amount.map(formatAmount)
+            amount: w?.amount.map(formatAmount),
+            trend: trendOf(lang, h, display, s.stale, now)
         )
     }
     let slots = s.provider == "antigravity" ? (s.slots ?? []) : []
