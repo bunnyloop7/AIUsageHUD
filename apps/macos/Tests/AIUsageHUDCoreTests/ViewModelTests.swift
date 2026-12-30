@@ -666,11 +666,11 @@ private let m: Int64 = 60_000
     #expect(layout.height == 194 + HudGeometry.detailGap + 100)
 
     let claude = detailOf(.en, snaps[0], .used, .countdown, now)
-    #expect(HudGeometry.detail(claude, feedback: false, native: false).height == 107)
-    #expect(HudGeometry.detail(claude, feedback: true, native: false).height == 125)
+    #expect(HudGeometry.detail(claude, feedback: false, native: false).height == 124)
+    #expect(HudGeometry.detail(claude, feedback: true, native: false).height == 142)
     let ag = detailOf(.en, snaps[2], .used, .countdown, now)
     let agLayout = HudGeometry.detail(ag, feedback: false, native: true)
-    #expect(agLayout == DetailLayout(blocked: 1, hint: 0, detail: 0, height: 122))
+    #expect(agLayout == DetailLayout(blocked: 1, hint: 0, detail: 0, height: 139))
     var widths: [Double] = []
     let wrapped = HudGeometry.detail(ag, feedback: false, native: false) { _, w in
         widths.append(w)
@@ -685,7 +685,7 @@ private let m: Int64 = 60_000
     #expect(tall.hint == 3 && tall.detail == 3 && tall.height == 134)
     let credits = Snapshot(provider: "kiro", monthly: UsageWindow(usedPercent: 5, amount: Amount(used: 1, total: 2)))
     let c = detailOf(.en, credits, .used, .countdown, now)
-    #expect(HudGeometry.detail(c, feedback: false, native: false).height == 70)
+    #expect(HudGeometry.detail(c, feedback: false, native: false).height == 87)
 
     let screen = Screen(key: "a", work: work1080, primary: true)
     let anchor = Placement.anchorOn(screen, Offset(right: 40, top: 200), 112)
@@ -1150,4 +1150,59 @@ private struct Shade {
     #expect(on.sharedUsageCache)
     #expect(try JSONDecoder().decode(Config.self, from: JSONEncoder().encode(on)) == on)
     #expect(!Config().sharedUsageCache)
+}
+
+private func readingSnapshot(_ observedAt: Int64?, stale: Bool = false, status: String = "ok", window: UsageWindow? = UsageWindow(usedPercent: 10)) -> Snapshot {
+    Snapshot(provider: "codex", status: status, fiveHour: window, stale: stale, observedAt: observedAt)
+}
+
+@Test func detailDatesItsOwnReadingAndMarksOldValues() {
+    _ = stringsLoaded
+    let now = utc(2025, 1, 2, 10, 0)
+    func line(_ lang: Lang, _ s: Snapshot, _ at: Int64 = utc(2025, 1, 2, 10, 0)) -> String {
+        detailOf(lang, s, .used, .countdown, at).observed
+    }
+    #expect(line(.ko, readingSnapshot(now - 12 * m)) == "12m 전 관측 · 최신 값")
+    #expect(line(.en, readingSnapshot(now - 12 * m)) == "Observed 12m ago · current")
+    #expect(line(.ko, readingSnapshot(now - 12 * m, stale: true)) == "12m 전 관측 · 오래된 값")
+    #expect(line(.en, readingSnapshot(now - 12 * m, stale: true)) == "Observed 12m ago · stale")
+    #expect(line(.en, readingSnapshot(now - 12 * m), now + m) == "Observed 13m ago · current")
+    #expect(line(.en, readingSnapshot(now - 12 * m), now + 48 * m) == "Observed 1h ago · current")
+    #expect(line(.en, readingSnapshot(now - 2 * 1440 * m, stale: true)) == "Observed 2d ago · stale")
+    #expect(line(.en, readingSnapshot(now)) == "Observed 0m ago · current")
+    #expect(line(.en, readingSnapshot(0)) == "Observed \(formatAge(now)) ago · current")
+    let unknown: [Int64?] = [nil, now + 1, now + 60 * m, -1, Int64.min]
+    for at in unknown {
+        #expect(line(.ko, readingSnapshot(at)) == "관측 시각 알 수 없음")
+        #expect(line(.en, readingSnapshot(at)) == "Observation time unknown")
+        #expect(line(.ko, readingSnapshot(at, stale: true)) == "관측 시각 알 수 없음 · 오래된 값")
+        #expect(line(.en, readingSnapshot(at, stale: true)) == "Observation time unknown · stale")
+    }
+    for stale in [false, true] {
+        #expect(line(.en, readingSnapshot(now, stale: stale, window: nil)) == "")
+        #expect(line(.ko, readingSnapshot(now, stale: stale, status: "error", window: nil)) == "")
+    }
+    var details = readingSnapshot(now - 12 * m, window: nil)
+    details.details = [head("Codex", "Cx", 10)]
+    #expect(line(.en, details) == "Observed 12m ago · current")
+    let newest = fixture().map { s in
+        var copy = s
+        copy.observedAt = s.provider == "claude" ? now : now - 5 * 60 * m
+        return copy
+    }
+    #expect(line(.en, newest[1]) == "Observed 5h ago · stale")
+}
+
+@Test func detailMakesOneLineOfRoomForTheReadingAgeOnlyWithNumbers() {
+    _ = stringsLoaded
+    let now = utc(2025, 1, 2, 10, 0)
+    let dated = detailOf(.en, readingSnapshot(now - 12 * m), .used, .countdown, now)
+    var undated = dated
+    undated.observed = ""
+    let with = HudGeometry.detail(dated, feedback: false, native: false)
+    let without = HudGeometry.detail(undated, feedback: false, native: false)
+    #expect(with.height == without.height + HudGeometry.detailSpacing + HudGeometry.detailAmount)
+
+    let collapsed = HudGeometry.panel(HudGeometry.items(buildRows(fixture(), order)), native: false)
+    #expect(HudGeometry.width == 264 && collapsed.height == 194)
 }

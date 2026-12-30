@@ -740,7 +740,8 @@ body {
   overflow: hidden;
 }
 
-.detail-amount {
+.detail-amount,
+.detail-observed {
   font-size: var(--font-xs);
   line-height: 13px;
   color: var(--text-2);

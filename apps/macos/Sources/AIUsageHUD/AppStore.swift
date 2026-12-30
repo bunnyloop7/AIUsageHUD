@@ -88,6 +88,7 @@ final class AppStore: ObservableObject {
 
     func reload() {
         guard let state = bridge?.state() else { return }
+        nowMs = AppStore.clock()
         Strings.table = state.strings
         strings = state.strings
         version = state.version
@@ -109,6 +110,7 @@ final class AppStore: ObservableObject {
         } else if event.kind == "notify" {
             notices.deliver(event, lang, hudVisible: hudVisible())
         } else if event.kind == "snapshot", let snap = event.snapshot {
+            nowMs = AppStore.clock()
             var next = snapshots
             next[snap.provider] = snap
             snapshots = syncRecommended(next, event.snapshots)

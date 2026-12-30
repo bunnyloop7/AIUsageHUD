@@ -425,6 +425,7 @@ function detailCard(d: Detail): HTMLElement {
     el.append(chips);
   }
   d.windows.forEach((w, i) => el.append(detailWindow(w, `detail:${d.provider}:${i}`)));
+  if (d.observed) el.append(span("detail-observed", d.observed));
   if (d.trouble) {
     const box = document.createElement("div");
     box.className = "detail-trouble";

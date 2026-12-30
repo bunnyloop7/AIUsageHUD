@@ -614,6 +614,7 @@ export interface Detail {
   blocked: string;
   chips: DetailChip[];
   windows: DetailWindow[];
+  observed: string;
   trouble: DetailTrouble | null;
   signIn: boolean;
   copyCmd: boolean;
@@ -665,6 +666,13 @@ function trendOf(lang: Lang, h: Headline, display: DisplayMode, stale: boolean, 
     even: display === "remaining" ? [100, 0] : [0, 100],
     label: points.length > 0 ? text(lang, "ui.trend.graph", value(points[0]), value(points[points.length - 1])) : "",
   };
+}
+
+function observedNote(lang: Lang, observedAt: number | undefined, stale: boolean, now: number): string {
+  if (typeof observedAt !== "number" || !(observedAt >= 0 && observedAt <= now)) {
+    return text(lang, stale ? "ui.observed.unknown.stale" : "ui.observed.unknown");
+  }
+  return text(lang, stale ? "ui.observed.stale" : "ui.observed.current", formatAge(now - observedAt));
 }
 
 export function sparkPath(points: [number, number][]): string {
@@ -735,6 +743,7 @@ export function detailOf(
     blocked: blockedNote(lang, s.blockedBy, now, timeZone),
     chips,
     windows,
+    observed: windows.length > 0 ? observedNote(lang, s.observedAt, s.stale, now) : "",
     trouble,
     signIn: auth,
     copyCmd: auth,

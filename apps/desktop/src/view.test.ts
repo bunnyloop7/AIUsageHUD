@@ -908,3 +908,52 @@ test("the HUD turns on stronger ink with the tint and uses it for the selected f
   assert.match(css, /\.row\[aria-expanded="true"\] \{\s+background: var\(--selected, var\(--hover\)\);/);
   assert.match(css, /\.chip\.on \{\s+background: var\(--selected, var\(--active\)\);/);
 });
+
+test("the detail view dates its own tool's reading and marks old values", () => {
+  const now = Date.UTC(2025, 0, 2, 10, 0);
+  const m = 60_000;
+  const snap = (over: Partial<Snapshot> = {}): Snapshot => ({
+    provider: "codex",
+    status: "ok",
+    installed: true,
+    stale: false,
+    fiveHour: { usedPercent: 10 },
+    observedAt: now - 12 * m,
+    ...over,
+  });
+  const line = (lang: "ko" | "en", s: Snapshot, at = now) => detailOf(lang, s, "used", "countdown", at).observed;
+  assert.equal(line("ko", snap()), "12m 전 관측 · 최신 값");
+  assert.equal(line("en", snap()), "Observed 12m ago · current");
+  assert.equal(line("ko", snap({ stale: true })), "12m 전 관측 · 오래된 값");
+  assert.equal(line("en", snap({ stale: true })), "Observed 12m ago · stale");
+  assert.equal(line("en", snap(), now + m), "Observed 13m ago · current");
+  assert.equal(line("en", snap(), now + 48 * m), "Observed 1h ago · current");
+  assert.equal(line("en", snap({ stale: true, observedAt: now - 2 * 1440 * m })), "Observed 2d ago · stale");
+  assert.equal(line("en", snap({ observedAt: now })), "Observed 0m ago · current");
+  assert.equal(line("en", snap({ observedAt: 0 })), `Observed ${formatAge(now)} ago · current`);
+  for (const observedAt of [undefined, now + 1, now + 60 * m, -1, Number.NaN]) {
+    assert.equal(line("ko", snap({ observedAt })), "관측 시각 알 수 없음", String(observedAt));
+    assert.equal(line("en", snap({ observedAt })), "Observation time unknown", String(observedAt));
+    assert.equal(line("ko", snap({ observedAt, stale: true })), "관측 시각 알 수 없음 · 오래된 값", String(observedAt));
+    assert.equal(line("en", snap({ observedAt, stale: true })), "Observation time unknown · stale", String(observedAt));
+  }
+  for (const stale of [false, true]) {
+    assert.equal(line("en", snap({ fiveHour: undefined, stale })), "");
+    assert.equal(line("ko", snap({ fiveHour: undefined, status: "error", stale })), "");
+  }
+  const details = snap({ fiveHour: undefined, details: [head("Codex", "Cx", 10)] });
+  assert.equal(line("en", details), "Observed 12m ago · current");
+  const newest = fixture.map((s) => (s.provider === "claude" ? { ...s, observedAt: now } : { ...s, observedAt: now - 5 * 60 * m }));
+  assert.equal(line("en", newest.find((s) => s.provider === "codex")!), "Observed 5h ago · stale");
+});
+
+test("the detail card shows the reading age as one quiet line between the limits and the trouble box", () => {
+  const source = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
+  assert.match(
+    source,
+    /d\.windows\.forEach\(.*\);\s+if \(d\.observed\) el\.append\(span\("detail-observed", d\.observed\)\);\s+if \(d\.trouble\) \{/,
+  );
+  assert.match(source, /const latest = Math\.max\(0, \.\.\.\[\.\.\.snaps\.values\(\)\]\.map\(\(s\) => s\.observedAt \?\? 0\)\);/);
+  const css = readFileSync(new URL("./style.css", import.meta.url), "utf8");
+  assert.match(css, /\.detail-amount,\s+\.detail-observed \{\s+font-size: var\(--font-xs\);\s+line-height: 13px;\s+color: var\(--text-2\);/);
+});

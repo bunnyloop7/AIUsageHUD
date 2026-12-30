@@ -677,6 +677,12 @@ struct DetailCardView: View {
                                      wrapped: layout.wrapped.contains(index))
                         .allowsHitTesting(false)
                 }
+                if !detail.observed.isEmpty {
+                    Text(detail.observed).font(HudFont.swiftUI(10)).foregroundStyle(palette.text2).lineLimit(1)
+                        .monospacedDigit()
+                        .frame(width: inner, height: HudGeometry.detailAmount, alignment: .leading)
+                        .allowsHitTesting(false)
+                }
                 if let trouble = detail.trouble {
                     VStack(alignment: .leading, spacing: 0) {
                         Text(trouble.reason).font(HudFont.swiftUI(11, .semibold)).foregroundStyle(palette.text).lineLimit(1)

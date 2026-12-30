@@ -207,6 +207,7 @@ public enum HudGeometry {
         if !d.chips.isEmpty { sections.append(detailChip) }
         let wrapped = Set(d.windows.indices.filter { detailBadgeWraps(d.windows[$0], inner: inner, measure: measure) })
         sections += d.windows.indices.map { detailWindowHeight(d.windows[$0], wrapped: wrapped.contains($0)) }
+        if !d.observed.isEmpty { sections.append(detailAmount) }
         if d.trouble != nil { sections.append(Double(1 + hint + raw) * detailLine) }
         sections.append(detailButton)
         if feedback { sections.append(detailLine) }

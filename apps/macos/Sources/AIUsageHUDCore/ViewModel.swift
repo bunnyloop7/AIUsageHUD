@@ -766,6 +766,7 @@ public struct Detail: Equatable, Sendable {
     public var blocked: String
     public var chips: [DetailChip]
     public var windows: [DetailWindow]
+    public var observed: String
     public var trouble: DetailTrouble?
     public var signIn: Bool
     public var copyCmd: Bool
@@ -827,6 +828,13 @@ private func trendOf(_ lang: Lang, _ h: Headline, _ display: DisplayMode, _ stal
         evenTo: display == .remaining ? 0 : 100,
         label: label
     )
+}
+
+private func observedNote(_ lang: Lang, _ observedAt: Int64?, _ stale: Bool, _ now: Int64) -> String {
+    guard let at = observedAt, at >= 0, at <= now else {
+        return text(lang, stale ? "ui.observed.unknown.stale" : "ui.observed.unknown")
+    }
+    return text(lang, stale ? "ui.observed.stale" : "ui.observed.current", formatAge(now - at))
 }
 
 public func detailOf(
@@ -896,6 +904,7 @@ public func detailOf(
         blocked: blockedNote(lang, s.blockedBy, now, timeZone),
         chips: chips,
         windows: windows,
+        observed: windows.isEmpty ? "" : observedNote(lang, s.observedAt, s.stale, now),
         trouble: trouble,
         signIn: auth,
         copyCmd: auth,
