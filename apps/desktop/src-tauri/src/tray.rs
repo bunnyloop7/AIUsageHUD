@@ -1,6 +1,6 @@
 use crate::hud;
 use crate::platform;
-use aiusage_core::{AlertKind, HudConfig, Level, SnapshotDTO};
+use aiusage_core::{AlertKind, HudConfig, Level, SnapshotDTO, Status};
 use aiusage_shell::donut;
 use aiusage_shell::i18n::{self, Lang};
 use std::sync::{Mutex, PoisonError};
@@ -10,6 +10,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, Tray
 use tauri::{AppHandle, Wry};
 
 const TEMPLATE: bool = cfg!(target_os = "macos");
+const TIP_LIMIT: usize = 127;
 
 pub struct Tray {
     icon: TrayIcon<Wry>,
@@ -57,30 +58,59 @@ fn image(top: Top, badge: Option<AlertKind>) -> Image<'static> {
     Image::new_owned(rgba, donut::SIZE, donut::SIZE)
 }
 
-pub fn summary(lang: Lang, snaps: &[SnapshotDTO]) -> (Top, String) {
-    let mut top: Top = None;
+fn current(s: &SnapshotDTO) -> bool {
+    s.status == Status::Ok && !s.stale && !s.locked
+}
+
+fn tooltip(lang: Lang, snaps: &[SnapshotDTO], compact: bool) -> String {
+    let t = |key: &str| {
+        let suffix = if compact { ".short" } else { "" };
+        i18n::text(lang, &format!("{key}{suffix}"))
+    };
+    let separator = if compact { " " } else { " · " };
     let mut lines = vec!["AIUsageHUD".to_string()];
+    let mut known = false;
     for (s, h) in snaps
         .iter()
         .filter_map(|s| s.headline.as_ref().map(|h| (s, h)))
     {
-        if top.is_none_or(|(p, _)| h.percent > p) {
-            top = Some((h.percent, h.level));
-        }
-        let mut line = format!("{} {} {:.0}%", h.name, h.label, h.percent);
-        if let Some(kind) = s.alert {
-            let key = match kind {
-                AlertKind::Limit => "tray.alert.limit",
-                AlertKind::Recovered => "tray.alert.recovered",
-            };
-            line = format!("{line} · {}", i18n::text(lang, key));
+        known |= current(s);
+        let name = if compact { &h.short } else { &h.name };
+        let mut line = format!("{name} {} {:.0}%", h.label, h.percent);
+        let stale = (!current(s)).then_some("tray.stale");
+        let alert = s.alert.map(|kind| match kind {
+            AlertKind::Limit => "tray.alert.limit",
+            AlertKind::Recovered => "tray.alert.recovered",
+        });
+        for key in stale.into_iter().chain(alert) {
+            line = format!("{line}{separator}{}", t(key));
         }
         lines.push(line);
     }
-    if top.is_none() {
+    if lines.len() == 1 {
         lines.push(i18n::text(lang, "tray.empty"));
+    } else if !known {
+        lines.insert(1, t("tray.unknown"));
     }
-    (top, lines.join("\n"))
+    lines.join("\n")
+}
+
+pub fn summary(lang: Lang, snaps: &[SnapshotDTO]) -> (Top, String) {
+    let mut top: Top = None;
+    for h in snaps
+        .iter()
+        .filter(|s| current(s))
+        .filter_map(|s| s.headline.as_ref())
+    {
+        if top.is_none_or(|(p, _)| h.percent > p) {
+            top = Some((h.percent, h.level));
+        }
+    }
+    let mut tip = tooltip(lang, snaps, false);
+    if tip.encode_utf16().count() > TIP_LIMIT {
+        tip = tooltip(lang, snaps, true);
+    }
+    (top, tip)
 }
 
 pub fn badge(snaps: &[SnapshotDTO]) -> Option<AlertKind> {
@@ -258,7 +288,7 @@ impl Tray {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aiusage_core::{Look, Pace, ProviderId, Slot, UsageWindow, decorate};
+    use aiusage_core::{Look, Pace, ProviderId, Slot, Status, UsageWindow, decorate};
 
     #[test]
     fn alerts_mark_the_badge_and_name_the_tool_in_the_tooltip() {
@@ -316,5 +346,88 @@ mod tests {
         let (none, empty) = summary(Lang::Ko, &[]);
         assert_eq!(none, None);
         assert_eq!(empty, "AIUsageHUD\n아직 사용량이 없습니다");
+    }
+
+    fn five_hour(provider: ProviderId, percent: f64, stale: bool) -> SnapshotDTO {
+        let mut s = SnapshotDTO::ok(provider, 0);
+        s.five_hour = Some(UsageWindow::new(percent, None));
+        s.stale = stale;
+        decorate(&mut s, Look::default(), &Pace::default(), 0);
+        s
+    }
+
+    #[test]
+    fn only_current_observations_drive_the_gauge() {
+        let mut snaps = [
+            five_hour(ProviderId::Claude, 99.0, true),
+            five_hour(ProviderId::Codex, 42.0, false),
+        ];
+        let (top, tip) = summary(Lang::En, &snaps);
+        assert_eq!(top, Some((42.0, Level::Normal)));
+        assert_eq!(tip, "AIUsageHUD\nClaude 5h 99% · stale\nCodex 5h 42%");
+        assert_eq!(
+            summary(Lang::Ko, &snaps).1,
+            "AIUsageHUD\nClaude 5h 99% · 오래됨\nCodex 5h 42%"
+        );
+
+        snaps[0].stale = false;
+        snaps[0].locked = true;
+        assert_eq!(summary(Lang::En, &snaps), (top, tip.clone()));
+        snaps[0].locked = false;
+        snaps[0].status = Status::Error;
+        assert_eq!(summary(Lang::En, &snaps), (top, tip));
+
+        snaps[0].status = Status::Ok;
+        let (top, tip) = summary(Lang::En, &snaps);
+        assert_eq!(top, Some((99.0, Level::Danger)));
+        assert_eq!(tip, "AIUsageHUD\nClaude 5h 99%\nCodex 5h 42%");
+    }
+
+    #[test]
+    fn all_stale_leaves_the_gauge_unknown() {
+        let snaps = [five_hour(ProviderId::Claude, 99.0, true)];
+        let (top, tip) = summary(Lang::En, &snaps);
+        assert_eq!(top, None);
+        assert_eq!(
+            tip,
+            "AIUsageHUD\nCurrent usage unknown\nClaude 5h 99% · stale"
+        );
+        assert_eq!(
+            summary(Lang::Ko, &snaps).1,
+            "AIUsageHUD\n현재 사용량 미상\nClaude 5h 99% · 오래됨"
+        );
+        assert_eq!(image(top, None).rgba(), image(None, None).rgba());
+    }
+
+    #[test]
+    fn long_tooltips_fit_windows_without_losing_stale_marks() {
+        let mut snaps = [
+            ProviderId::Claude,
+            ProviderId::Codex,
+            ProviderId::Antigravity,
+            ProviderId::Kiro,
+            ProviderId::Opencode,
+        ]
+        .map(|id| {
+            let mut s = five_hour(ProviderId::Claude, 100.0, false);
+            s.provider = id;
+            let h = s.headline.as_mut().unwrap();
+            (h.name, h.short) = ("OpenCode".into(), "OC".into());
+            s.stale = true;
+            s.alert = Some(AlertKind::Limit);
+            s
+        });
+        for alert in [AlertKind::Limit, AlertKind::Recovered] {
+            for s in &mut snaps {
+                s.alert = Some(alert);
+            }
+            for (lang, mark) in [(Lang::Ko, "오래됨"), (Lang::En, "old")] {
+                let tip = summary(lang, &snaps).1;
+                assert!(tip.encode_utf16().count() <= TIP_LIMIT, "{tip}");
+                let rows: Vec<_> = tip.lines().filter(|l| l.contains('%')).collect();
+                assert_eq!(rows.len(), 5, "{tip}");
+                assert!(rows.iter().all(|l| l.contains(mark)), "{tip}");
+            }
+        }
     }
 }

@@ -701,3 +701,39 @@ private let m: Int64 = 60_000
 }
 
 private let work1080 = Rect(x: 0, y: 0, w: 1920, h: 1032)
+
+private func observed(_ name: String, _ percent: Double, stale: Bool = false) -> Snapshot {
+    Snapshot(provider: name.lowercased(), stale: stale, headline: head(name, "Xx", percent))
+}
+
+@Test func menuBarGaugeUsesOnlyCurrentObservations() {
+    _ = stringsLoaded
+    var snaps = [observed("Claude", 99, stale: true), observed("Codex", 42)]
+    let mixed = traySummary(.en, snaps)
+    #expect(mixed.top == 42)
+    #expect(mixed.tip == "AIUsageHUD\nClaude 5h 99% · stale\nCodex 5h 42%")
+    #expect(traySummary(.ko, snaps).tip == "AIUsageHUD\nClaude 5h 99% · 오래됨\nCodex 5h 42%")
+
+    snaps[0].stale = false
+    snaps[0].locked = true
+    #expect(traySummary(.en, snaps) == mixed)
+    snaps[0].locked = nil
+    snaps[0].status = "error"
+    #expect(traySummary(.en, snaps) == mixed)
+
+    snaps[0].status = "ok"
+    let recovered = traySummary(.en, snaps)
+    #expect(recovered.top == 99)
+    #expect(recovered.tip == "AIUsageHUD\nClaude 5h 99%\nCodex 5h 42%")
+}
+
+@Test func menuBarGaugeIsUnknownWhenEverythingIsStale() {
+    _ = stringsLoaded
+    var alerted = observed("Claude", 99, stale: true)
+    alerted.alert = .limit
+    let summary = traySummary(.en, [alerted])
+    #expect(summary.top == nil)
+    #expect(summary.tip == "AIUsageHUD\nCurrent usage unknown\nClaude 5h 99% · stale · limit warning")
+    #expect(traySummary(.ko, [alerted]).tip == "AIUsageHUD\n현재 사용량 미상\nClaude 5h 99% · 오래됨 · 한도 경고")
+    #expect(traySummary(.en, []).tip == "AIUsageHUD\nNo usage yet")
+}

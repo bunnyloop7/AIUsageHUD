@@ -547,11 +547,17 @@ public func traySummary(_ lang: Lang, _ snaps: [Snapshot]) -> (top: Double?, tip
     var lines = ["AIUsageHUD"]
     for s in snaps {
         guard let h = s.headline else { continue }
-        if top == nil || h.percent > top! { top = h.percent }
+        let current = s.status == "ok" && !s.stale && s.locked != true
+        if current && (top == nil || h.percent > top!) { top = h.percent }
+        let old = current ? "" : " · \(text(lang, "tray.stale"))"
         let mark = s.alert.map { " · \(text(lang, "tray.alert.\($0.rawValue)"))" } ?? ""
-        lines.append("\(h.name) \(h.label) \(String(format: "%.0f", h.percent))%\(mark)")
+        lines.append("\(h.name) \(h.label) \(String(format: "%.0f", h.percent))%\(old)\(mark)")
     }
-    if top == nil { lines.append(text(lang, "tray.empty")) }
+    if lines.count == 1 {
+        lines.append(text(lang, "tray.empty"))
+    } else if top == nil {
+        lines.insert(text(lang, "tray.unknown"), at: 1)
+    }
     return (top, lines.joined(separator: "\n"))
 }
 
