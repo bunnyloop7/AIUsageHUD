@@ -206,7 +206,11 @@ impl Poller {
     pub fn set_suspended(&mut self, on: bool, now: i64) {
         self.tick(now);
         if self.suspended && !on {
-            for t in self.tools.iter_mut().filter(|t| t.enabled) {
+            for t in self.tools.iter_mut().filter(|t| {
+                t.enabled
+                    && !t.running
+                    && !matches!(t.outcome, Some(Outcome::Locked | Outcome::Transient))
+            }) {
                 if t.started.is_none_or(|s| now - s > BUSY_INTERVAL) {
                     t.soon = earliest(t.soon, Some(now + WAKE_DELAY));
                 }
@@ -582,6 +586,92 @@ mod tests {
             started(&p.poll(T0 + 30 * MINUTE + 5 * SECOND)),
             [C, ProviderId::Kiro]
         );
+    }
+
+    #[test]
+    fn resume_keeps_a_retry_waiting_until_its_time() {
+        for (ahead, starts_at) in [
+            (6 * MINUTE, 6 * MINUTE),
+            (5 * SECOND + 1, 5 * SECOND + 1),
+            (5 * SECOND, 5 * SECOND),
+            (0, 5 * SECOND),
+            (-MINUTE, 5 * SECOND),
+        ] {
+            let mut p = only(C);
+            let mut now = T0;
+            for _ in 0..4 {
+                assert_eq!(started(&p.poll(now)), [C]);
+                p.finished(C, Outcome::Transient, None, 0.0, now);
+                now = p.poll(now).wake_at.unwrap();
+            }
+            let retry_at = now;
+            let resume = retry_at - ahead;
+            p.set_suspended(true, retry_at - 7 * MINUTE);
+            p.set_suspended(false, resume);
+            assert_eq!(
+                p.poll(resume),
+                Plan {
+                    start: Vec::new(),
+                    wake_at: Some(resume + starts_at)
+                },
+                "{ahead}"
+            );
+            assert!(p.poll(resume + starts_at - 1).start.is_empty(), "{ahead}");
+            assert_eq!(started(&p.poll(resume + starts_at)), [C], "{ahead}");
+        }
+    }
+
+    #[test]
+    fn resume_leaves_a_locked_tool_to_a_changed_program_or_a_request() {
+        let locked = || {
+            let mut p = only(C);
+            run_once(&mut p, C, T0, Outcome::Locked);
+            p.set_suspended(true, T0 + MINUTE);
+            p
+        };
+        let resume = T0 + 30 * MINUTE;
+
+        let mut p = locked();
+        p.set_suspended(false, resume);
+        assert_eq!(p.poll(resume), Plan::default());
+        assert_eq!(p.poll(resume + 60 * MINUTE), Plan::default());
+
+        let mut changed = locked();
+        changed.set_suspended(false, resume);
+        changed.lock_lifted(C, resume);
+        assert_eq!(changed.poll(resume).wake_at, Some(resume + 5 * SECOND));
+        assert_eq!(started(&changed.poll(resume + 5 * SECOND)), [C]);
+
+        let mut asked = locked();
+        assert!(asked.request(C, true, T0 + 2 * MINUTE));
+        asked.set_suspended(false, resume);
+        assert_eq!(
+            asked.poll(resume + 5 * SECOND).start,
+            [Start {
+                provider: C,
+                manual: true,
+                unlock: true
+            }]
+        );
+
+        let mut back = locked();
+        back.set_suspended(false, T0 - 30 * MINUTE);
+        assert_eq!(back.poll(T0), Plan::default());
+    }
+
+    #[test]
+    fn resume_does_not_repeat_a_query_still_running() {
+        for outcome in [Outcome::Ok, Outcome::Transient, Outcome::Locked] {
+            let mut p = only(C);
+            assert_eq!(started(&p.poll(T0)), [C]);
+            p.set_suspended(true, T0 + SECOND);
+            p.set_suspended(false, T0 + 10 * MINUTE);
+            p.finished(C, outcome, None, 0.0, T0 + 10 * MINUTE + SECOND);
+            assert!(
+                p.poll(T0 + 10 * MINUTE + 5 * SECOND).start.is_empty(),
+                "{outcome:?}"
+            );
+        }
     }
 
     #[test]

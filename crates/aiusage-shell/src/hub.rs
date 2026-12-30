@@ -95,6 +95,7 @@ struct Inner {
     pace: Pace,
     alerts: Alerts,
     next_scan: i64,
+    rescan: bool,
     dirty: bool,
     stopped: bool,
 }
@@ -102,6 +103,10 @@ struct Inner {
 impl Inner {
     fn providers(&self) -> Vec<ProviderId> {
         self.config.enabled()
+    }
+
+    fn suspended(&self) -> bool {
+        self.causes != Causes::default()
     }
 
     fn ordered(&self) -> Vec<SnapshotDTO> {
@@ -294,6 +299,7 @@ impl Hub {
                 pace,
                 alerts,
                 next_scan: now,
+                rescan: false,
                 dirty: false,
                 stopped: false,
             }),
@@ -499,11 +505,15 @@ impl Hub {
     fn run(self: &Arc<Self>) {
         loop {
             let scan = {
-                let inner = self.lock();
+                let mut inner = self
+                    .wake
+                    .wait_while(self.lock(), |i| i.suspended() && !i.stopped)
+                    .unwrap_or_else(PoisonError::into_inner);
                 if inner.stopped {
                     return;
                 }
-                scan_due(inner.next_scan, now_ms()).then(|| {
+                let resumed = std::mem::take(&mut inner.rescan);
+                (resumed || scan_due(inner.next_scan, now_ms())).then(|| {
                     (
                         inner.providers(),
                         inner.config.cli_paths.clone(),
@@ -534,7 +544,7 @@ impl Hub {
             }
             let inner = self.lock();
             let wait = Duration::from_millis(until.saturating_sub(now_ms()).max(0) as u64);
-            if !inner.dirty && !inner.stopped {
+            if !inner.dirty && !inner.rescan && !inner.suspended() && !inner.stopped {
                 drop(
                     self.wake
                         .wait_timeout_while(inner, wait, |i| !i.dirty && !i.stopped),
@@ -671,6 +681,7 @@ impl Hub {
         let mut inner = self.lock();
         if let Some(suspended) = inner.causes.set(cause, on) {
             inner.poller.set_suspended(suspended, now_ms());
+            inner.rescan |= !suspended;
             self.poke(inner);
         }
     }
@@ -1559,6 +1570,109 @@ mod tests {
         assert_eq!(hub.lock().causes.set(Cause::Lock, true), None);
         hub.set_cause(Cause::Lock, false);
         assert_eq!(hub.lock().causes, Causes::default());
+    }
+
+    fn within(what: &str, done: impl Fn() -> bool) {
+        let until = Instant::now() + Duration::from_secs(20);
+        while !done() {
+            assert!(Instant::now() < until, "timed out: {what}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn poke(hub: &Hub) {
+        hub.poke(hub.lock());
+        thread::sleep(Duration::from_millis(100));
+    }
+
+    #[test]
+    fn a_suspended_timer_neither_scans_nor_reserves_until_every_cause_clears() {
+        let hub = Arc::new(Hub::new(None, None, quiet));
+        switch_on(&hub, &[]);
+        hub.set_cause(Cause::Sleep, true);
+        hub.set_cause(Cause::Display, true);
+        hub.lock().next_scan = 0;
+        let runner = Arc::clone(&hub);
+        let timer = thread::spawn(move || runner.run());
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(hub.lock().next_scan, 0);
+
+        hub.patch(&patch(json!({"warnAt": 50}))).unwrap();
+        hub.set_cause(Cause::Lock, true);
+        hub.set_cause(Cause::Sleep, false);
+        hub.set_cause(Cause::Display, false);
+        poke(&hub);
+        assert_eq!(hub.lock().next_scan, 0);
+
+        hub.set_cause(Cause::Lock, false);
+        within("a scan after resume", || hub.lock().next_scan != 0);
+
+        let later = now_ms() + SCAN_EVERY - SECOND;
+        hub.set_cause(Cause::Display, true);
+        hub.lock().next_scan = later;
+        poke(&hub);
+        assert_eq!(hub.lock().next_scan, later);
+        hub.set_cause(Cause::Display, false);
+        within("a scan that was not yet due", || {
+            hub.lock().next_scan != later
+        });
+
+        hub.set_cause(Cause::Sleep, true);
+        poke(&hub);
+        hub.shutdown();
+        within("shutdown while suspended", || timer.is_finished());
+        timer.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn requests_made_while_suspended_run_once_after_the_wake_delay() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("suspend-cli").dir().to_path_buf();
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("opencode");
+        let runs = dir.join("runs");
+        let text = format!("#!/bin/sh\necho run >> '{}'\nexit 3\n", runs.display());
+        std::fs::write(&program, text).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let count = || std::fs::read_to_string(&runs).map_or(0, |t| t.lines().count());
+        let tool = ProviderId::Opencode;
+        let hub = Arc::new(Hub::new(None, None, quiet));
+        switch_on(&hub, &[tool]);
+        hub.patch(&patch(json!({"cliPaths": {"opencode": program}})))
+            .unwrap();
+        let runner = Arc::clone(&hub);
+        let timer = thread::spawn(move || runner.run());
+        let idle = || {
+            hub.snapshot(tool).is_some()
+                && !hub.lock().poller.is_running(tool)
+                && hub.running.load(Ordering::SeqCst) == 0
+        };
+        within("the first query", idle);
+        assert_eq!(count(), 1);
+
+        hub.set_cause(Cause::Lock, true);
+        hub.lock().next_scan = 0;
+        hub.refresh();
+        poke(&hub);
+        assert_eq!(hub.lock().next_scan, 0);
+        assert_eq!(hub.lock().poller.pending(), [tool]);
+        assert_eq!(count(), 1);
+
+        let resumed = Instant::now();
+        hub.set_cause(Cause::Lock, false);
+        within("the activity check", || hub.lock().next_scan != 0);
+        assert_eq!(count(), 1);
+        within("the queued query", || count() == 2);
+        assert!(resumed.elapsed() >= Duration::from_millis(4_900));
+        within("its answer", || {
+            hub.lock().poller.pending().is_empty() && idle()
+        });
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(count(), 2);
+        hub.shutdown();
+        timer.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
