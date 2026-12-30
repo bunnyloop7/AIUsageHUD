@@ -469,6 +469,10 @@ public func canDrag(_ config: Config) -> Bool {
     !config.clickThrough && !config.lockPosition
 }
 
+public func snapsOnDrag(_ config: Config, shift: Bool) -> Bool {
+    config.edgeSnap && !shift
+}
+
 public let ghostOpacity = 0.78
 
 public func hudOpacity(_ config: Config, contrast: Bool, reduceTransparency: Bool) -> Double {

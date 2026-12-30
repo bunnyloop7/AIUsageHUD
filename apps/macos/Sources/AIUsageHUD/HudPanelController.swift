@@ -341,6 +341,10 @@ final class HudPanelController {
         return nil
     }
 
+    private var shiftHeld: Bool {
+        NSApp.currentEvent?.modifierFlags.contains(.shift) ?? false
+    }
+
     private func dragChanged() {
         let config = store.config
         if grab == nil, !canDrag(config) {
@@ -364,7 +368,13 @@ final class HudPanelController {
             store.isDragging = true
             store.hover = nil
         }
-        let origin = Placement.dragOrigin((Double(mouse.x), primaryHeight - Double(mouse.y)), grab)
+        var origin = Placement.dragOrigin((Double(mouse.x), primaryHeight - Double(mouse.y)), grab)
+        if snapsOnDrag(config, shift: shiftHeld) {
+            var window = topLeft(panel.frame)
+            (window.x, window.y) = origin
+            let next = Placement.snapWindow(window, band(), screens(), config.topOffset)
+            origin = (next.x, next.y)
+        }
         panel.setFrameTopLeftPoint(NSPoint(x: Double(origin.x), y: primaryHeight - Double(origin.y)))
     }
 
@@ -380,8 +390,11 @@ final class HudPanelController {
         }
         store.isDragging = false
         let window = topLeft(panel.frame)
-        let panelRect = Placement.panelOf(window, band())
+        var panelRect = Placement.panelOf(window, band())
         let screens = screens()
+        if snapsOnDrag(store.config, shift: shiftHeld) {
+            panelRect = Placement.snapPanel(panelRect, screens, store.config.topOffset)
+        }
         grab = nil
         guard let i = screenIndex(screens, panelRect) else {
             apply()

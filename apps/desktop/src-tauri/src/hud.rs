@@ -12,7 +12,9 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, Emitter, Manager, Monitor, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
 pub const LABEL: &str = "hud";
@@ -140,12 +142,26 @@ fn screens(app: &AppHandle) -> Vec<Screen> {
         .zip(placement::monitor_keys(&raw))
         .map(|(m, key)| Screen {
             key,
-            work: platform::monitor_rect(m),
-            unit: platform::screen_scale(m),
-            primary: primary
-                .as_ref()
-                .is_some_and(|p| p.position() == m.position() && p.size() == m.size()),
+            ..area(m, primary.as_ref())
         })
+        .collect()
+}
+
+fn area(m: &Monitor, primary: Option<&Monitor>) -> Screen {
+    Screen {
+        key: String::new(),
+        work: platform::monitor_rect(m),
+        unit: platform::screen_scale(m),
+        primary: primary.is_some_and(|p| p.position() == m.position() && p.size() == m.size()),
+    }
+}
+
+fn areas(app: &AppHandle) -> Vec<Screen> {
+    let primary = app.primary_monitor().ok().flatten();
+    app.available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|m| area(m, primary.as_ref()))
         .collect()
 }
 
@@ -192,6 +208,10 @@ fn hovers(c: &HudConfig) -> bool {
 
 fn movable(c: &HudConfig) -> bool {
     !c.click_through && !c.lock_position
+}
+
+fn snapping(c: &HudConfig, free: bool) -> bool {
+    c.edge_snap && !free
 }
 
 fn ghosted(f: &mut Frame) -> Option<Frame> {
@@ -681,14 +701,35 @@ pub fn drag_start(shell: State<'_, Shell>, hub: State<'_, Arc<Hub>>, x: f64, y: 
 }
 
 #[tauri::command]
-pub fn drag_move(app: AppHandle, window: WebviewWindow, shell: State<'_, Shell>) {
-    let Some(grab) = shell.frame().grab else {
+pub fn drag_move(
+    app: AppHandle,
+    window: WebviewWindow,
+    shell: State<'_, Shell>,
+    hub: State<'_, Arc<Hub>>,
+    free: bool,
+) {
+    let frame = *shell.frame();
+    let Some(grab) = frame.grab else {
         return;
     };
-    if let Some(cursor) = platform::cursor(&app) {
-        let (x, y) = placement::drag_origin(cursor, grab, platform::unit(&window));
-        platform::move_to(&window, x, y);
+    let Some(cursor) = platform::cursor(&app) else {
+        return;
+    };
+    let unit = platform::unit(&window);
+    let (mut x, mut y) = placement::drag_origin(cursor, grab, unit);
+    let config = hub.config();
+    if snapping(&config, free)
+        && let Some(win) = platform::window_rect(&window)
+    {
+        let next = placement::snap_window(
+            Rect { x, y, ..win },
+            band(frame.side, unit),
+            &areas(&app),
+            config.top_offset,
+        );
+        (x, y) = (next.x, next.y);
     }
+    platform::move_to(&window, x, y);
 }
 
 #[tauri::command]
@@ -697,6 +738,7 @@ pub fn drag_end(
     window: WebviewWindow,
     shell: State<'_, Shell>,
     hub: State<'_, Arc<Hub>>,
+    free: bool,
 ) -> Option<Side> {
     let frame = {
         let mut f = shell.frame();
@@ -709,8 +751,12 @@ pub fn drag_end(
     let Some(win) = platform::window_rect(&window) else {
         return frame.side;
     };
-    let panel = placement::panel_of(win, band(frame.side, unit));
+    let mut panel = placement::panel_of(win, band(frame.side, unit));
     let screens = screens(&app);
+    let config = hub.config();
+    if snapping(&config, free) {
+        panel = placement::snap_panel(panel, &screens, config.top_offset);
+    }
     let Some(i) = screen_of(&screens, panel) else {
         return frame.side;
     };
@@ -893,5 +939,17 @@ mod tests {
         f.grab = Some((4.0, 4.0));
         assert!(ghosted(&mut f).is_none());
         assert_eq!(f.side, Some(Side::Above));
+    }
+
+    #[test]
+    fn dragging_snaps_only_when_enabled_and_shift_is_up() {
+        let off = HudConfig::default();
+        let on = HudConfig {
+            edge_snap: true,
+            ..HudConfig::default()
+        };
+        assert!(!snapping(&off, false) && !snapping(&off, true));
+        assert!(snapping(&on, false));
+        assert!(!snapping(&on, true));
     }
 }

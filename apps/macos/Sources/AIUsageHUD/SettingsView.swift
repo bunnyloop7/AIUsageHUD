@@ -244,6 +244,7 @@ struct SettingsView: View {
                     check("contentProtection", "settings.protect", store.config.contentProtection, note: store.t("settings.protect.note.macos"))
                     check("clickThrough", "settings.clickThrough", store.config.clickThrough, note: store.t("settings.clickThrough.note.macos"))
                     check("lockPosition", "settings.lockPosition", store.config.lockPosition, note: store.t("settings.lockPosition.note"))
+                    check("edgeSnap", "settings.edgeSnap", store.config.edgeSnap, note: store.t("settings.edgeSnap.note"))
                     shortcutField
                     VStack(alignment: .leading, spacing: 4) {
                         Toggle(store.t("settings.autostart"), isOn: Binding(

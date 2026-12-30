@@ -12,6 +12,7 @@ pub struct Rect {
 
 pub const EDGE_MARGIN: f64 = 14.0;
 pub const BAND: f64 = 24.0;
+pub const SNAP: f64 = 12.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -217,6 +218,53 @@ pub fn best_area(rect: Rect, areas: &[Rect]) -> Option<usize> {
         .filter(|&(_, o)| o > 0)
         .max_by_key(|&(i, o)| (o, std::cmp::Reverse(i)))
         .map(|(i, _)| i)
+}
+
+pub fn snap_panel(panel: Rect, screens: &[Screen], top_offset: f64) -> Rect {
+    let areas: Vec<Rect> = screens.iter().map(|s| s.work).collect();
+    let Some(screen) = best_area(panel, &areas)
+        .or_else(|| screens.iter().position(|s| s.primary))
+        .map(|i| &screens[i])
+    else {
+        return panel;
+    };
+    let work = screen.work;
+    let reach = SNAP * screen.unit;
+    let nearest = |pos: i32, lines: &[i64]| {
+        lines
+            .iter()
+            .map(|&line| ((line - i64::from(pos)).abs(), line))
+            .filter(|&(gap, _)| gap as f64 <= reach)
+            .min_by_key(|&(gap, _)| gap)
+            .map_or(pos, |(_, line)| coord(line))
+    };
+    Rect {
+        x: nearest(
+            panel.x,
+            &[i64::from(work.x), work.right() - i64::from(panel.w)],
+        ),
+        y: nearest(
+            panel.y,
+            &[
+                i64::from(work.y),
+                work.bottom() - i64::from(panel.h),
+                i64::from(work.y) + px(top_offset, screen.unit),
+            ],
+        ),
+        ..panel
+    }
+}
+
+pub fn snap_window(
+    window: Rect,
+    band: Option<(Side, u32)>,
+    screens: &[Screen],
+    top_offset: f64,
+) -> Rect {
+    window_rect(
+        snap_panel(panel_of(window, band), screens, top_offset),
+        band,
+    )
 }
 
 #[cfg(test)]
@@ -541,5 +589,109 @@ mod tests {
         };
         assert_eq!(best_area(lost, &areas), None);
         assert_eq!(best_area(lost, &[]), None);
+    }
+
+    fn at(x: i32, y: i32) -> Rect {
+        Rect {
+            x,
+            y,
+            w: 264,
+            h: 140,
+        }
+    }
+
+    fn snapped(rect: Rect, screens: &[Screen], top_offset: f64) -> (i32, i32) {
+        let r = snap_panel(rect, screens, top_offset);
+        assert_eq!((r.w, r.h), (rect.w, rect.h));
+        (r.x, r.y)
+    }
+
+    #[test]
+    fn snap_sticks_to_every_edge_within_twelve_dips() {
+        let s = [screen("a", WORK, 1.0, true)];
+        let (right, bottom) = (1920 - 264, 1032 - 140);
+        assert_eq!(snapped(at(12, 500), &s, 120.0), (0, 500));
+        assert_eq!(snapped(at(-12, 500), &s, 120.0), (0, 500));
+        assert_eq!(snapped(at(13, 500), &s, 120.0), (13, 500));
+        assert_eq!(snapped(at(-13, 500), &s, 120.0), (-13, 500));
+        assert_eq!(snapped(at(right - 12, 500), &s, 120.0), (right, 500));
+        assert_eq!(snapped(at(right + 12, 500), &s, 120.0), (right, 500));
+        assert_eq!(snapped(at(right - 13, 500), &s, 120.0), (right - 13, 500));
+        assert_eq!(snapped(at(500, 12), &s, 120.0), (500, 0));
+        assert_eq!(snapped(at(500, 13), &s, 120.0), (500, 13));
+        assert_eq!(snapped(at(500, bottom - 12), &s, 120.0), (500, bottom));
+        assert_eq!(snapped(at(500, bottom + 12), &s, 120.0), (500, bottom));
+        assert_eq!(snapped(at(500, bottom - 13), &s, 120.0), (500, bottom - 13));
+        assert_eq!(snapped(at(5, bottom - 5), &s, 120.0), (0, bottom));
+        assert_eq!(snapped(at(right - 14, 500), &s, 120.0), (right - 14, 500));
+    }
+
+    #[test]
+    fn snap_uses_the_configured_top_offset_and_the_nearest_line() {
+        let s = [screen("a", WORK, 1.0, true)];
+        assert_eq!(snapped(at(500, 108), &s, 120.0), (500, 120));
+        assert_eq!(snapped(at(500, 132), &s, 120.0), (500, 120));
+        assert_eq!(snapped(at(500, 133), &s, 120.0), (500, 133));
+        assert_eq!(snapped(at(500, 195), &s, 200.0), (500, 200));
+        assert_eq!(snapped(at(500, 120), &s, 200.0), (500, 120));
+        assert_eq!(snapped(at(500, 4), &s, 10.0), (500, 0));
+        assert_eq!(snapped(at(500, 7), &s, 10.0), (500, 10));
+    }
+
+    #[test]
+    fn snap_scales_with_dpi_on_negative_and_multiple_monitors() {
+        let left = Rect {
+            x: -2560,
+            y: -200,
+            w: 2560,
+            h: 1400,
+        };
+        let screens = [
+            screen("main", WORK, 1.0, true),
+            screen("left", left, 1.5, false),
+        ];
+        assert_eq!(snapped(at(-2560 + 18, 500), &screens, 120.0), (-2560, 500));
+        assert_eq!(snapped(at(-2560 + 19, 500), &screens, 120.0), (-2541, 500));
+        assert_eq!(snapped(at(-264 - 18, 500), &screens, 120.0), (-264, 500));
+        assert_eq!(
+            snapped(at(-1500, -200 + 17), &screens, 120.0),
+            (-1500, -200)
+        );
+        assert_eq!(
+            snapped(at(-1500, -200 + 197), &screens, 120.0),
+            (-1500, -20)
+        );
+        assert_eq!(
+            snapped(at(-1500, 1200 - 140 - 18), &screens, 120.0),
+            (-1500, 1060)
+        );
+        assert_eq!(snapped(at(10, 500), &screens, 120.0), (0, 500));
+        assert_eq!(snapped(at(16, 500), &screens, 120.0), (16, 500));
+        let quarter = [screen("q", WORK, 1.25, true)];
+        assert_eq!(snapped(at(15, 150 + 15), &quarter, 120.0), (0, 150));
+        assert_eq!(snapped(at(16, 150 + 16), &quarter, 120.0), (16, 166));
+        assert_eq!(snapped(at(9000, 9000), &screens, 120.0), (9000, 9000));
+        assert_eq!(snapped(at(5, 5), &[], 120.0), (5, 5));
+    }
+
+    #[test]
+    fn snap_measures_the_panel_and_leaves_the_toolbar_band_out() {
+        let s = [screen("a", WORK, 1.0, true)];
+        let below = window_rect(at(500, 1032 - 140 - 6), Some((Side::Below, 24)));
+        let out = snap_window(below, Some((Side::Below, 24)), &s, 120.0);
+        assert_eq!(
+            out,
+            window_rect(at(500, 1032 - 140), Some((Side::Below, 24)))
+        );
+        assert_eq!((out.y, out.h), (892, 164));
+        let above = window_rect(at(500, 6), Some((Side::Above, 24)));
+        let out = snap_window(above, Some((Side::Above, 24)), &s, 120.0);
+        assert_eq!((out.y, out.h), (-24, 164));
+        let near_band = window_rect(at(500, 30), Some((Side::Above, 24)));
+        assert_eq!(
+            snap_window(near_band, Some((Side::Above, 24)), &s, 120.0),
+            near_band
+        );
+        assert_eq!(snap_window(at(5, 500), None, &s, 120.0), at(0, 500));
     }
 }

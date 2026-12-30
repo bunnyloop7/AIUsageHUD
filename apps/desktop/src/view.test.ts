@@ -410,6 +410,15 @@ test("ghost mode and position lock are labelled in both languages", () => {
   assert.notEqual(table.ko["tray.clickThrough"], table.en["tray.clickThrough"]);
 });
 
+test("edge snapping is labelled in both languages and names the Shift escape", () => {
+  const table = strings as Record<string, Record<string, string>>;
+  for (const lang of ["ko", "en"]) {
+    assert.ok(table[lang]["settings.edgeSnap"]?.trim(), `${lang}:settings.edgeSnap`);
+    assert.match(table[lang]["settings.edgeSnap.note"] ?? "", /Shift/);
+  }
+  assert.notEqual(table.ko["settings.edgeSnap"], table.en["settings.edgeSnap"]);
+});
+
 type Rgba = [number, number, number, number];
 const themeCss = readFileSync(new URL("./theme.css", import.meta.url), "utf8");
 

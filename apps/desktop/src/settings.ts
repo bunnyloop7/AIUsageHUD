@@ -303,6 +303,7 @@ function build(): void {
         t(s.platform === "macos" ? "settings.clickThrough.note.macos" : "settings.clickThrough.note.windows"),
       ),
       check("lockPosition", "settings.lockPosition", t("settings.lockPosition.note")),
+      check("edgeSnap", "settings.edgeSnap", t("settings.edgeSnap.note")),
       el(
         "div",
         { class: "field" },
@@ -427,6 +428,7 @@ function update(): void {
   setValue("contentProtection", c.contentProtection);
   setValue("clickThrough", c.clickThrough);
   setValue("lockPosition", c.lockPosition);
+  setValue("edgeSnap", c.edgeSnap);
   setValue("claudeStatusLine", c.claudeStatusLine);
   setValue("notifications", c.notifications);
   setValue("quietHours", c.quietHours !== null);

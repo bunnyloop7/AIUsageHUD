@@ -144,3 +144,71 @@ private let work = Rect(x: 0, y: 0, w: 1920, h: 1032)
     let tie = Rect(x: -5, y: 0, w: 10, h: 10)
     #expect(Placement.bestArea(tie, [work, left]) == 0)
 }
+
+private func at(_ x: Int, _ y: Int) -> Rect { Rect(x: x, y: y, w: 264, h: 140) }
+
+private func snapped(_ rect: Rect, _ screens: [Screen], _ topOffset: Double) -> [Int] {
+    let r = Placement.snapPanel(rect, screens, topOffset)
+    #expect(r.w == rect.w && r.h == rect.h)
+    return [r.x, r.y]
+}
+
+@Test func snapSticksToEveryEdgeWithinTwelvePoints() {
+    let s = [Screen(key: "a", work: work, primary: true)]
+    let (right, bottom) = (1920 - 264, 1032 - 140)
+    #expect(snapped(at(12, 500), s, 112) == [0, 500])
+    #expect(snapped(at(-12, 500), s, 112) == [0, 500])
+    #expect(snapped(at(13, 500), s, 112) == [13, 500])
+    #expect(snapped(at(-13, 500), s, 112) == [-13, 500])
+    #expect(snapped(at(right - 12, 500), s, 112) == [right, 500])
+    #expect(snapped(at(right + 12, 500), s, 112) == [right, 500])
+    #expect(snapped(at(right - 13, 500), s, 112) == [right - 13, 500])
+    #expect(snapped(at(500, 12), s, 112) == [500, 0])
+    #expect(snapped(at(500, 13), s, 112) == [500, 13])
+    #expect(snapped(at(500, bottom - 12), s, 112) == [500, bottom])
+    #expect(snapped(at(500, bottom + 12), s, 112) == [500, bottom])
+    #expect(snapped(at(500, bottom - 13), s, 112) == [500, bottom - 13])
+    #expect(snapped(at(5, bottom - 5), s, 112) == [0, bottom])
+    #expect(snapped(at(right - 14, 500), s, 112) == [right - 14, 500])
+}
+
+@Test func snapUsesTheConfiguredTopOffsetAndTheNearestLine() {
+    let s = [Screen(key: "a", work: work, primary: true)]
+    #expect(snapped(at(500, 100), s, 112) == [500, 112])
+    #expect(snapped(at(500, 124), s, 112) == [500, 112])
+    #expect(snapped(at(500, 125), s, 112) == [500, 125])
+    #expect(snapped(at(500, 195), s, 200) == [500, 200])
+    #expect(snapped(at(500, 112), s, 200) == [500, 112])
+    #expect(snapped(at(500, 4), s, 10) == [500, 0])
+    #expect(snapped(at(500, 7), s, 10) == [500, 10])
+}
+
+@Test func snapScalesWithDpiOnNegativeAndMultipleMonitors() {
+    let left = Rect(x: -2560, y: -200, w: 2560, h: 1400)
+    let screens = [
+        Screen(key: "main", work: work, primary: true),
+        Screen(key: "left", work: left, unit: 1.5, primary: false),
+    ]
+    #expect(snapped(at(-2560 + 18, 500), screens, 120) == [-2560, 500])
+    #expect(snapped(at(-2560 + 19, 500), screens, 120) == [-2541, 500])
+    #expect(snapped(at(-264 - 18, 500), screens, 120) == [-264, 500])
+    #expect(snapped(at(-1500, -200 + 17), screens, 120) == [-1500, -200])
+    #expect(snapped(at(-1500, -200 + 197), screens, 120) == [-1500, -20])
+    #expect(snapped(at(10, 500), screens, 120) == [0, 500])
+    #expect(snapped(at(16, 500), screens, 120) == [16, 500])
+    #expect(snapped(at(9000, 9000), screens, 120) == [9000, 9000])
+    #expect(snapped(at(5, 5), [], 120) == [5, 5])
+}
+
+@Test func snapMeasuresThePanelAndLeavesTheToolbarBandOut() {
+    let s = [Screen(key: "a", work: work, primary: true)]
+    let below = Placement.windowRect(at(500, 1032 - 140 - 6), (.below, 24))
+    let out = Placement.snapWindow(below, (.below, 24), s, 112)
+    #expect(out == Placement.windowRect(at(500, 1032 - 140), (.below, 24)))
+    let above = Placement.windowRect(at(500, 6), (.above, 24))
+    let up = Placement.snapWindow(above, (.above, 24), s, 112)
+    #expect(up.y == -24 && up.h == 164)
+    let nearBand = Placement.windowRect(at(500, 30), (.above, 24))
+    #expect(Placement.snapWindow(nearBand, (.above, 24), s, 112) == nearBand)
+    #expect(Placement.snapWindow(at(5, 500), nil, s, 112) == at(0, 500))
+}

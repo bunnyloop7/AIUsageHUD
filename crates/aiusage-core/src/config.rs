@@ -26,7 +26,7 @@ pub const DEFAULT_SHORTCUT: &str = if cfg!(target_os = "macos") {
 const MAX_TOP_OFFSET: f64 = 1000.0;
 const MAX_SHORTCUT: usize = 64;
 const MAX_GROUP: usize = 128;
-const KNOWN: [&str; 26] = [
+const KNOWN: [&str; 27] = [
     "version",
     "providers",
     "layout",
@@ -39,6 +39,7 @@ const KNOWN: [&str; 26] = [
     "contentProtection",
     "clickThrough",
     "lockPosition",
+    "edgeSnap",
     "warnAt",
     "critAt",
     "language",
@@ -200,6 +201,7 @@ pub struct HudConfig {
     pub content_protection: bool,
     pub click_through: bool,
     pub lock_position: bool,
+    pub edge_snap: bool,
     pub warn_at: f64,
     pub crit_at: f64,
     pub language: Language,
@@ -242,6 +244,7 @@ impl Default for HudConfig {
             content_protection: false,
             click_through: false,
             lock_position: false,
+            edge_snap: false,
             warn_at: th.warn_at,
             crit_at: th.crit_at,
             language: Language::default(),
@@ -346,6 +349,7 @@ impl HudConfig {
                 .unwrap_or(d.content_protection),
             click_through: field(obj, "clickThrough", any).unwrap_or(d.click_through),
             lock_position: field(obj, "lockPosition", any).unwrap_or(d.lock_position),
+            edge_snap: field(obj, "edgeSnap", any).unwrap_or(d.edge_snap),
             warn_at,
             crit_at,
             language: field(obj, "language", any).unwrap_or(d.language),
@@ -412,6 +416,7 @@ impl HudConfig {
                 "contentProtection" => parse(value).map(|v| next.content_protection = v),
                 "clickThrough" => parse(value).map(|v| next.click_through = v),
                 "lockPosition" => parse(value).map(|v| next.lock_position = v),
+                "edgeSnap" => parse(value).map(|v| next.edge_snap = v),
                 "pinned" => parse(value).map(|v| next.pinned = v),
                 "claudeStatusLine" => parse(value).map(|v| next.claude_status_line = v),
                 "warnAt" => ranged(value, |v| v > 0.0 && v < 100.0).map(|v| next.warn_at = v),
@@ -1320,5 +1325,24 @@ mod tests {
         assert!(!future.writable());
         assert_eq!((future.config.warn_at, future.config.pinned), (55.0, false));
         remove(&store);
+    }
+
+    #[test]
+    fn edge_snap_is_off_unless_a_saved_config_turns_it_on() {
+        assert!(!HudConfig::default().edge_snap);
+        assert!(!HudConfig::from_value(&json!({"version": 1, "lockPosition": true})).edge_snap);
+        assert!(!HudConfig::from_value(&json!({"edgeSnap": "yes"})).edge_snap);
+        let on = HudConfig::default()
+            .patched(json!({"edgeSnap": true}).as_object().unwrap())
+            .unwrap();
+        assert!(on.edge_snap && !on.extra.contains_key("edgeSnap"));
+        let saved: Value = serde_json::from_str(&on.to_json()).unwrap();
+        assert_eq!(saved["edgeSnap"], true);
+        assert_eq!(HudConfig::from_value(&saved), on);
+        assert_eq!(
+            on.patched(json!({"edgeSnap": 1}).as_object().unwrap())
+                .unwrap_err(),
+            Rejected::from([("edgeSnap".to_string(), Invalid::Type)])
+        );
     }
 }

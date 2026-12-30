@@ -58,6 +58,7 @@ public struct Screen: Equatable, Sendable {
 public enum Placement {
     public static let edgeMargin: Double = 14
     public static let band: Double = 24
+    public static let snap: Double = 12
 
     static func coord(_ value: Int) -> Int {
         min(max(value, Int(Int32.min)), Int(Int32.max))
@@ -188,5 +189,26 @@ public enum Placement {
             }
         }
         return best?.index
+    }
+
+    public static func snapPanel(_ panel: Rect, _ screens: [Screen], _ topOffset: Double) -> Rect {
+        guard let i = bestArea(panel, screens.map(\.work)) ?? screens.firstIndex(where: { $0.primary }) else { return panel }
+        let screen = screens[i]
+        let work = screen.work
+        let reach = snap * screen.unit
+        func nearest(_ pos: Int, _ lines: [Int]) -> Int {
+            let near = lines.filter { Double(abs($0 - pos)) <= reach }
+            return near.min { abs($0 - pos) < abs($1 - pos) }.map(coord) ?? pos
+        }
+        return Rect(
+            x: nearest(panel.x, [work.x, work.right - panel.w]),
+            y: nearest(panel.y, [work.y, work.bottom - panel.h, work.y + px(topOffset, screen.unit)]),
+            w: panel.w,
+            h: panel.h
+        )
+    }
+
+    public static func snapWindow(_ window: Rect, _ band: (side: Side, size: Int)?, _ screens: [Screen], _ topOffset: Double) -> Rect {
+        windowRect(snapPanel(panelOf(window, band), screens, topOffset), band)
     }
 }

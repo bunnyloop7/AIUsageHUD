@@ -109,6 +109,7 @@ export interface Config {
   contentProtection: boolean;
   clickThrough: boolean;
   lockPosition: boolean;
+  edgeSnap: boolean;
   warnAt: number;
   critAt: number;
   language: "auto" | Lang;

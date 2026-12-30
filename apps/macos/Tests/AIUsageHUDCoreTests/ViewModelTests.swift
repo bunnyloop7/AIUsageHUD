@@ -952,3 +952,25 @@ private func listed(_ provider: String, _ name: String, _ percent: Double, left:
     let grown = HudGeometry.rowColumns(.en, [.data(star)], .used, .countdown, now, measure: flat)
     #expect(grown.out == 51 && grown.time == 40)
 }
+
+@Test func edgeSnapIsOptInAndShiftSuspendsIt() throws {
+    #expect(!Config().edgeSnap)
+    #expect(!snapsOnDrag(Config(), shift: false))
+    #expect(snapsOnDrag(Config(edgeSnap: true), shift: false))
+    #expect(!snapsOnDrag(Config(edgeSnap: true), shift: true))
+    let base = """
+    {"providers":[],"layout":"compact1Line","compactWindows":{},"display":"used","resetFormat":"countdown","appearance":"auto",
+    "highContrast":false,"contentProtection":false,"warnAt":70,"critAt":90,"language":"auto","topOffset":112,"cliPaths":{},
+    "pinned":true,"pill":false,"positions":{}
+    """
+    let old = try JSONDecoder().decode(Config.self, from: Data((base + "}").utf8))
+    #expect(!old.edgeSnap)
+    let on = try JSONDecoder().decode(Config.self, from: Data((base + #","edgeSnap":true}"#).utf8))
+    #expect(on.edgeSnap)
+    #expect(try JSONDecoder().decode(Config.self, from: JSONEncoder().encode(on)) == on)
+    for lang in Lang.allCases {
+        for key in ["settings.edgeSnap", "settings.edgeSnap.note"] {
+            #expect(text(lang, key) != key)
+        }
+    }
+}

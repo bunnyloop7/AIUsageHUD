@@ -651,6 +651,7 @@ function applyConfig(next: Config, nextLang: Lang): void {
 
 let press: { x: number; y: number; clientX: number; clientY: number; id: number } | null = null;
 let dragging = false;
+let free = false;
 let frame = 0;
 let suppressClick = false;
 
@@ -668,6 +669,7 @@ function onPointerDown(e: PointerEvent): void {
 
 function onPointerMove(e: PointerEvent): void {
   if (!press || e.pointerId !== press.id) return;
+  free = e.shiftKey;
   if (!dragging) {
     if (Math.hypot(e.screenX - press.x, e.screenY - press.y) < DRAG_THRESHOLD) return;
     dragging = true;
@@ -678,7 +680,7 @@ function onPointerMove(e: PointerEvent): void {
   if (frame === 0) {
     frame = requestAnimationFrame(() => {
       frame = 0;
-      if (dragging) void invoke("drag_move");
+      if (dragging) void invoke("drag_move", { free });
     });
   }
 }
@@ -689,14 +691,15 @@ function onPointerUp(e: PointerEvent): void {
   if (!dragging) return;
   dragging = false;
   suppressClick = true;
+  if (e.type !== "pointercancel") free = e.shiftKey;
   if (frame !== 0) {
     cancelAnimationFrame(frame);
     frame = 0;
   }
   root.classList.remove("dragging");
   if (root.hasPointerCapture(e.pointerId)) root.releasePointerCapture(e.pointerId);
-  void invoke("drag_move")
-    .then(() => invoke<Side | null>("drag_end"))
+  void invoke("drag_move", { free })
+    .then(() => invoke<Side | null>("drag_end", { free }))
     .then((side) => setBand(side));
 }
 
