@@ -27,6 +27,7 @@ const MAX_SIDE: f64 = 640.0;
 #[derive(Clone, Copy)]
 struct Frame {
     size: (f64, f64),
+    text: f64,
     home: Option<(Anchor, Rect)>,
     side: Option<Side>,
     grab: Option<(f64, f64)>,
@@ -49,6 +50,7 @@ impl Shell {
             material,
             frame: Mutex::new(Frame {
                 size: (WIDTH, START_HEIGHT),
+                text: 1.0,
                 home: None,
                 side: None,
                 grab: None,
@@ -179,6 +181,10 @@ fn screen_of(screens: &[Screen], panel: Rect) -> Option<usize> {
     placement::best_area(panel, &areas).or_else(|| screens.iter().position(|s| s.primary))
 }
 
+fn unit_of(window: &WebviewWindow, f: &Frame) -> f64 {
+    platform::unit(window) * f.text
+}
+
 fn band(side: Option<Side>, unit: f64) -> Option<(Side, u32)> {
     side.map(|s| (s, placement::band_px(unit)))
 }
@@ -231,7 +237,7 @@ fn ghosted(f: &mut Frame) -> Option<Frame> {
 }
 
 fn apply(hud: &WebviewWindow, f: Frame) {
-    let Some(next) = window_of(&f, platform::unit(hud)) else {
+    let Some(next) = window_of(&f, unit_of(hud, &f)) else {
         return;
     };
     if platform::window_rect(hud) != Some(next) {
@@ -485,8 +491,8 @@ pub fn reset_position(app: &AppHandle) {
     else {
         return;
     };
-    let unit = platform::unit(&hud);
     let frame = *shell.frame();
+    let unit = unit_of(&hud, &frame);
     let screens = screens(app);
     let Some(i) = panel_now(&frame, unit).and_then(|p| screen_of(&screens, p)) else {
         return;
@@ -707,14 +713,19 @@ pub fn resize_hud(
     hub: State<'_, Arc<Hub>>,
     width: f64,
     height: f64,
+    scale: f64,
     seen: Option<ProviderId>,
 ) -> f64 {
     if seen.is_some() {
         hub.acknowledge(seen);
     }
-    let unit = platform::unit(&window);
-    let frame = {
+    let screen = window.scale_factor().unwrap_or(1.0);
+    let (frame, unit) = {
         let mut f = shell.frame();
+        if f.grab.is_none() {
+            f.text = placement::text_scale(scale, screen);
+        }
+        let unit = unit_of(&window, &f);
         let limit = room(&f, unit);
         if !(width.is_finite() && height.is_finite()) {
             return limit;
@@ -723,7 +734,7 @@ pub fn resize_hud(
             width.clamp(MIN_SIDE, limit),
             height.clamp(MIN_SIDE, MAX_SIDE),
         );
-        *f
+        (*f, unit)
     };
     if frame.grab.is_none() {
         apply(&window, frame);
@@ -755,7 +766,7 @@ pub fn hover_hud(
     if frame.grab.is_some() {
         return frame.side;
     }
-    let unit = platform::unit(&window);
+    let unit = unit_of(&window, &frame);
     let side = if !inside {
         let still = platform::cursor(&app)
             .zip(platform::window_rect(&window))
@@ -797,7 +808,7 @@ pub fn drag_move(
     let Some(cursor) = platform::cursor(&app) else {
         return;
     };
-    let unit = platform::unit(&window);
+    let unit = unit_of(&window, &frame);
     let (mut x, mut y) = placement::drag_origin(cursor, grab, unit);
     let config = hub.config();
     if snapping(&config, free)
@@ -829,7 +840,7 @@ pub fn drag_end(
         }
         *f
     };
-    let unit = platform::unit(&window);
+    let unit = unit_of(&window, &frame);
     let Some(win) = platform::window_rect(&window) else {
         return frame.side;
     };
@@ -930,6 +941,7 @@ mod tests {
         };
         let frame = Frame {
             size: (WIDTH, 116.0),
+            text: 1.0,
             home: Some((placement::anchor_of(dropped), WORK)),
             side: None,
             grab: None,
@@ -958,6 +970,7 @@ mod tests {
 
         let mut restarted = Frame {
             size: (WIDTH, START_HEIGHT),
+            text: 1.0,
             home: Some((placement::anchor_on(&screen, Some(saved), 120.0), WORK)),
             side: None,
             grab: None,

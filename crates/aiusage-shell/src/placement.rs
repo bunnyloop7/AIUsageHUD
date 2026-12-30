@@ -70,6 +70,16 @@ fn coord(value: i64) -> i32 {
     value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
 }
 
+pub fn text_scale(rendered: f64, screen: f64) -> f64 {
+    const LARGEST: f64 = 2.25;
+    const NOISE: f64 = 0.01;
+    let ratio = rendered / screen;
+    if !ratio.is_finite() || ratio < 1.0 + NOISE {
+        return 1.0;
+    }
+    ratio.min(LARGEST)
+}
+
 pub fn size_px(width: f64, height: f64, unit: f64) -> (u32, u32) {
     (length(width, unit), length(height, unit))
 }
@@ -285,6 +295,20 @@ mod tests {
             unit,
             primary,
         }
+    }
+
+    #[test]
+    fn text_size_scales_the_window_on_top_of_the_screen() {
+        assert_eq!(text_scale(1.0, 1.0), 1.0);
+        assert_eq!(text_scale(1.5, 1.5), 1.0);
+        assert_eq!(text_scale(1.25 * 1.2, 1.25), 1.2);
+        assert_eq!(text_scale(1.3, 1.0), 1.3);
+        assert_eq!(text_scale(9.0, 1.0), 2.25);
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(text_scale(bad, 1.0), 1.0);
+            assert_eq!(text_scale(1.0, bad.min(0.0)), 1.0);
+        }
+        assert_eq!(size_px(264.0, 194.0, 1.3), (343, 252));
     }
 
     #[test]

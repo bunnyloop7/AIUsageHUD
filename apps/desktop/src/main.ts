@@ -580,16 +580,28 @@ function syncSize(force = false): void {
   const isPill = pill();
   const width = isPill ? pillWidth : HUD_WIDTH;
   const height = isPill ? PILL_HEIGHT : Math.ceil(panelEl.getBoundingClientRect().height);
-  const key = `${width}x${height}:${band ?? ""}`;
+  const scale = window.devicePixelRatio;
+  const key = `${width}x${height}@${scale}:${band ?? ""}`;
   if ((!force && seen === null && key === sentSize) || height <= 0 || width <= 0) return;
   sentSize = key;
   const dismissed = seen;
   seen = null;
-  resized = invoke<number>("resize_hud", { width, height, seen: dismissed }).then((limit) => {
+  resized = invoke<number>("resize_hud", { width, height, scale, seen: dismissed }).then((limit) => {
     if (limit === room) return;
     room = limit;
     if (pill()) render();
   });
+}
+
+function followScale(): void {
+  matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener(
+    "change",
+    () => {
+      syncSize();
+      followScale();
+    },
+    { once: true },
+  );
 }
 
 function setBand(side: Side | null): void {
@@ -783,6 +795,7 @@ function wire(): void {
 async function start(): Promise<void> {
   onPaint(paintTint);
   wire();
+  followScale();
   await listen<Snapshot>("snapshot", (e) => {
     snaps.set(e.payload.provider, e.payload);
     render();
