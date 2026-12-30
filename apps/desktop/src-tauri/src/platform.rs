@@ -138,15 +138,15 @@ mod windows {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DEVICE_NOTIFY_WINDOW_HANDLE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_SYSTEM_FOREGROUND,
         GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW,
-        GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsIconic,
-        IsWindowVisible, IsZoomed, LWA_ALPHA, MA_NOACTIVATE, MB_ICONERROR, MB_OK, MB_SETFOREGROUND,
-        MessageBoxW, OBJID_WINDOW, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND,
-        PBT_POWERSETTINGCHANGE, SPI_SETWORKAREA, STYLESTRUCT, SW_HIDE, SW_SHOWNOACTIVATE,
-        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-        SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-        WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_DISPLAYCHANGE, WM_MOUSEACTIVATE,
-        WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_STYLECHANGING, WM_WTSSESSION_CHANGE, WS_CAPTION,
-        WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+        GetWindowRect, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsIconic, IsWindowVisible, IsZoomed,
+        LWA_ALPHA, MA_NOACTIVATE, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW, OBJID_WINDOW,
+        PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE,
+        SPI_SETWORKAREA, STYLESTRUCT, SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes,
+        SetWindowLongPtrW, SetWindowPos, ShowWindow, WINEVENT_OUTOFCONTEXT,
+        WINEVENT_SKIPOWNPROCESS, WM_DISPLAYCHANGE, WM_MOUSEACTIVATE, WM_POWERBROADCAST,
+        WM_SETTINGCHANGE, WM_STYLECHANGING, WM_WTSSESSION_CHANGE, WS_CAPTION, WTS_SESSION_LOCK,
+        WTS_SESSION_UNLOCK,
     };
 
     const CAPTURE_EXCLUSION_BUILD: u32 = 19041;
@@ -414,11 +414,9 @@ mod windows {
         {
             return None;
         }
-        let mut pid = 0u32;
         let mut class = [0u16; 128];
         let mut cloaked = 0u32;
         let (length, style, zoomed) = unsafe {
-            GetWindowThreadProcessId(front, &mut pid);
             DwmGetWindowAttribute(
                 front,
                 DWMWA_CLOAKED as u32,
@@ -434,7 +432,7 @@ mod windows {
         let class = String::from_utf16_lossy(&class[..length.max(0) as usize]);
         let front = Foreground {
             class: &class,
-            own: pid == std::process::id(),
+            own: front == hud,
             visible: cloaked == 0 && unsafe { IsWindowVisible(front) } != 0,
             minimized: unsafe { IsIconic(front) } != 0,
             maximized_with_caption: zoomed && style & WS_CAPTION == WS_CAPTION,

@@ -77,6 +77,9 @@ fn main() {
         ])
         .on_window_event(|window, event| {
             if window.label() != hud::LABEL {
+                if let WindowEvent::Focused(true) = event {
+                    hud::follow_fullscreen(window.app_handle());
+                }
                 return;
             }
             match event {

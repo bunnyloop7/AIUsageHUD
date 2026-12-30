@@ -661,7 +661,7 @@ fn take_turn(app: &AppHandle, hud: &WebviewWindow, turn: Option<Turn>, pinned: b
     }
 }
 
-fn follow_fullscreen(app: &AppHandle) {
+pub fn follow_fullscreen(app: &AppHandle) {
     let (Some(hud), Some(shell), Some(hub)) = (window(app), app.try_state::<Shell>(), hub(app))
     else {
         return;
