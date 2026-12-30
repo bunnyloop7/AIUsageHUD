@@ -1,5 +1,6 @@
 use crate::hud;
 use crate::platform;
+use aiusage_core::summary::percent_number;
 use aiusage_core::{AlertKind, HudConfig, Level, SnapshotDTO, Status};
 use aiusage_shell::donut;
 use aiusage_shell::i18n::{self, Lang};
@@ -76,7 +77,7 @@ fn tooltip(lang: Lang, snaps: &[SnapshotDTO], compact: bool) -> String {
     {
         known |= current(s);
         let name = if compact { &h.short } else { &h.name };
-        let mut line = format!("{name} {} {:.0}%", h.label, h.percent);
+        let mut line = format!("{name} {} {}%", h.label, percent_number(h.percent));
         let stale = (!current(s)).then_some("tray.stale");
         let alert = s.alert.map(|kind| match kind {
             AlertKind::Limit => "tray.alert.limit",
@@ -428,6 +429,25 @@ mod tests {
                 assert_eq!(rows.len(), 5, "{tip}");
                 assert!(rows.iter().all(|l| l.contains(mark)), "{tip}");
             }
+        }
+    }
+
+    #[test]
+    fn tooltips_never_round_a_partial_limit_to_an_end() {
+        for (used, shown) in [
+            (0.0, "0%"),
+            (0.4, "<1%"),
+            (0.9, "<1%"),
+            (1.0, "1%"),
+            (42.5, "43%"),
+            (99.0, "99%"),
+            (99.6, ">99%"),
+            (100.0, "100%"),
+        ] {
+            let snaps = [five_hour(ProviderId::Codex, used, false)];
+            let (top, tip) = summary(Lang::En, &snaps);
+            assert_eq!(tip, format!("AIUsageHUD\nCodex 5h {shown}"));
+            assert_eq!(top.map(|(p, _)| p), Some(used));
         }
     }
 }

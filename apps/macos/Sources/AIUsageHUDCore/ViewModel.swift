@@ -255,7 +255,7 @@ public func shownPaceMark(_ expected: Double?, _ display: DisplayMode) -> Double
 
 public func paceNote(_ lang: Lang, _ expected: Double?, _ display: DisplayMode) -> String {
     guard let mark = shownPaceMark(expected, display) else { return "" }
-    return text(lang, "ui.pace", text(lang, display == .remaining ? "ui.left" : "ui.used", formatPercent(mark)))
+    return text(lang, "ui.pace", text(lang, display == .remaining ? "ui.left" : "ui.used", wholePercent(mark)))
 }
 
 public func syncRecommended(_ snaps: [String: Snapshot], _ all: [Snapshot]) -> [String: Snapshot] {
@@ -311,8 +311,14 @@ public func isUrgent(_ outlook: Outlook, _ runsOutAt: Int64?, _ urgentAt: Int64?
     return now >= urgentAt
 }
 
-public func formatPercent(_ percent: Double) -> String {
+private func wholePercent(_ percent: Double) -> String {
     "\(Int((percent + 0.5).rounded(.down)))%"
+}
+
+public func formatPercent(_ percent: Double) -> String {
+    if percent > 0 && percent < 1 { return "<1%" }
+    if percent > 99 && percent < 100 { return ">99%" }
+    return wholePercent(percent)
 }
 
 public func pillItems(_ lang: Lang, _ rows: [Row], _ display: DisplayMode, _ now: Int64) -> [PillItem] {
@@ -626,7 +632,7 @@ public func traySummary(_ lang: Lang, _ snaps: [Snapshot]) -> (top: Double?, tip
         if current && (top == nil || h.percent > top!) { top = h.percent }
         let old = current ? "" : " · \(text(lang, "tray.stale"))"
         let mark = s.alert.map { " · \(text(lang, "tray.alert.\($0.rawValue)"))" } ?? ""
-        lines.append("\(h.name) \(h.label) \(String(format: "%.0f", h.percent))%\(old)\(mark)")
+        lines.append("\(h.name) \(h.label) \(formatPercent(shownPercent(h.percent, .used)))\(old)\(mark)")
     }
     if lines.count == 1 {
         lines.append(text(lang, "tray.empty"))

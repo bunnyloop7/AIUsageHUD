@@ -957,3 +957,34 @@ test("the detail card shows the reading age as one quiet line between the limits
   const css = readFileSync(new URL("./style.css", import.meta.url), "utf8");
   assert.match(css, /\.detail-amount,\s+\.detail-observed \{\s+font-size: var\(--font-xs\);\s+line-height: 13px;\s+color: var\(--text-2\);/);
 });
+
+const EDGES: [number, string, string][] = [
+  [0, "0%", "100%"],
+  [0.4, "<1%", ">99%"],
+  [0.9, "<1%", ">99%"],
+  [1, "1%", "99%"],
+  [42.5, "43%", "58%"],
+  [99, "99%", "1%"],
+  [99.4, ">99%", "<1%"],
+  [99.6, ">99%", "<1%"],
+  [100, "100%", "0%"],
+];
+
+test("zero and a hundred percent are written only at the exact ends", () => {
+  for (const [used, asUsed, asLeft] of EDGES) {
+    assert.equal(formatPercent(shownPercent(used, "used")), asUsed, `${used}`);
+    assert.equal(formatPercent(shownPercent(used, "remaining")), asLeft, `${used}`);
+    const snap = {
+      provider: "claude",
+      status: "ok",
+      installed: true,
+      stale: false,
+      headline: { name: "Claude", short: "Cl", kind: "fiveHour", label: "5h", percent: used, level: "normal" },
+    } as Snapshot;
+    const [pill] = pillItems("en", buildRows([snap], ORDER), "used", 0);
+    assert.equal(pill.text, `Cl ${asUsed}`);
+    assert.equal(pill.title, `Claude 5h ${asUsed} used`);
+  }
+  assert.equal(shownPercent(99.6, "used"), 99.6);
+  assert.equal(paceNote("en", 0.4, "used"), "Even pace 0% used");
+});

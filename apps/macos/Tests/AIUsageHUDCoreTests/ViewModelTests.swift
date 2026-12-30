@@ -1206,3 +1206,34 @@ private func readingSnapshot(_ observedAt: Int64?, stale: Bool = false, status: 
     let collapsed = HudGeometry.panel(HudGeometry.items(buildRows(fixture(), order)), native: false)
     #expect(HudGeometry.width == 264 && collapsed.height == 194)
 }
+
+@Test func zeroAndAHundredPercentAreWrittenOnlyAtTheExactEnds() {
+    _ = stringsLoaded
+    let edges: [(Double, String, String)] = [
+        (0, "0%", "100%"), (0.4, "<1%", ">99%"), (0.9, "<1%", ">99%"), (1, "1%", "99%"), (42.5, "43%", "58%"),
+        (99, "99%", "1%"), (99.4, ">99%", "<1%"), (99.6, ">99%", "<1%"), (100, "100%", "0%"),
+    ]
+    for (used, asUsed, asLeft) in edges {
+        #expect(formatPercent(shownPercent(used, .used)) == asUsed)
+        #expect(formatPercent(shownPercent(used, .remaining)) == asLeft)
+        let snap = Snapshot(provider: "claude", headline: head("Claude", "Cl", used))
+        let rows = buildRows([snap], order)
+        let pill = pillItems(.en, rows, .used, 0)[0]
+        #expect(pill.text == "Cl \(asUsed)")
+        #expect(pill.title == "Claude 5h \(asUsed) used")
+        #expect(rowTitle(.en, rows[0].data!, .remaining, .countdown, 0).hasPrefix("Claude 5h \(asLeft) left"))
+        let tray = traySummary(.en, [snap])
+        #expect(tray.tip == "AIUsageHUD\nClaude 5h \(asUsed)")
+        #expect(tray.top == used)
+    }
+    #expect(shownPercent(99.6, .used) == 99.6)
+    #expect(paceNote(.en, 0.4, .used) == "Even pace 0% used")
+    let now = utc(2025, 1, 2, 10, 0)
+    let near = buildRows([listed("opencode", "OpenCode", 99.6, left: (30 * 24 + 23) * 60 * m, now: now)], ["opencode"])
+    for measure in [systemWidth, wideWidth] as [DetailMeasure] {
+        let cols = HudGeometry.rowColumns(.en, near, .used, .countdown, now, measure: measure)
+        #expect(cols.name + cols.label + cols.pct + cols.time + cols.out == 212)
+        #expect(measure(">99%", 13, .semibold) - cols.pct <= 1)
+        #expect(cols.name >= measure("OpenCode", 12, .medium))
+    }
+}

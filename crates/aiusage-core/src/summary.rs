@@ -105,6 +105,16 @@ pub fn format_amount(amount: Amount) -> String {
     format!("{} / {}", grouped(amount.used), grouped(amount.total))
 }
 
+pub fn percent_number(percent: f64) -> String {
+    if percent > 0.0 && percent < 1.0 {
+        "<1".to_string()
+    } else if percent > 99.0 && percent < 100.0 {
+        ">99".to_string()
+    } else {
+        (percent.round() as i64).to_string()
+    }
+}
+
 fn shown(used: f64, display: Display) -> String {
     let clamped = if used.is_finite() {
         used.clamp(0.0, 100.0)
@@ -115,7 +125,7 @@ fn shown(used: f64, display: Display) -> String {
         Display::Used => clamped,
         Display::Remaining => 100.0 - clamped,
     };
-    format!("{}%", value.round() as i64)
+    format!("{}%", percent_number(value))
 }
 
 fn reason_key(snap: &SnapshotDTO) -> &'static str {
@@ -505,5 +515,27 @@ mod tests {
             text.ends_with("Install it or set its program path in Settings"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn zero_and_a_hundred_percent_are_written_only_at_the_exact_ends() {
+        for (used, as_used, as_left) in [
+            (0.0, "0%", "100%"),
+            (0.4, "<1%", ">99%"),
+            (0.9, "<1%", ">99%"),
+            (1.0, "1%", "99%"),
+            (42.5, "43%", "58%"),
+            (99.0, "99%", "1%"),
+            (99.4, ">99%", "<1%"),
+            (99.6, ">99%", "<1%"),
+            (100.0, "100%", "0%"),
+        ] {
+            let mut snap = SnapshotDTO::ok(ProviderId::Codex, NOW);
+            snap.five_hour = Some(UsageWindow::new(used, None));
+            let text = summary(&snap, Display::Used, ResetFormat::Countdown, "en");
+            assert_eq!(text, format!("Codex\n5h {as_used} used"));
+            let text = summary(&snap, Display::Remaining, ResetFormat::Countdown, "ko");
+            assert_eq!(text, format!("Codex\n5h {as_left} 남음"));
+        }
     }
 }

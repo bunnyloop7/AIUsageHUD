@@ -285,7 +285,7 @@ export function shownPaceMark(expected: number | null, display: DisplayMode): nu
 export function paceNote(lang: Lang, expected: number | null, display: DisplayMode): string {
   const mark = shownPaceMark(expected, display);
   if (mark === null) return "";
-  return text(lang, "ui.pace", text(lang, display === "remaining" ? "ui.left" : "ui.used", formatPercent(mark)));
+  return text(lang, "ui.pace", text(lang, display === "remaining" ? "ui.left" : "ui.used", `${Math.round(mark)}%`));
 }
 
 const MINUTE = 60_000;
@@ -523,6 +523,8 @@ export function canDrag(config: Pick<Config, "clickThrough" | "lockPosition"> | 
 }
 
 export function formatPercent(percent: number): string {
+  if (percent > 0 && percent < 1) return "<1%";
+  if (percent > 99 && percent < 100) return ">99%";
   return `${Math.round(percent)}%`;
 }
 

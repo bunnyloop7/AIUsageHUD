@@ -1,5 +1,6 @@
 use crate::i18n::{self, Lang};
 use aiusage_core::headline::{group_name, kind_label, tool_name};
+use aiusage_core::summary::percent_number;
 use aiusage_core::{Alert, AlertKind};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -31,7 +32,7 @@ fn line(lang: Lang, alert: &Alert) -> String {
     };
     i18n::text(lang, key)
         .replace("{t}", &format!("{name} {}", kind_label(alert.window)))
-        .replace("{u}", &format!("{:.0}", alert.percent))
+        .replace("{u}", &percent_number(alert.percent))
 }
 
 #[cfg(test)]
@@ -85,5 +86,29 @@ mod tests {
             n.message(Lang::Ko).1,
             "Codex 5h 한도 92% 도달\nAG·Gem 5h 한도 리셋 · 다시 사용 가능"
         );
+    }
+
+    #[test]
+    fn notices_never_round_a_partial_limit_to_an_end() {
+        for (used, shown) in [
+            (0.0, "0"),
+            (0.4, "<1"),
+            (0.9, "<1"),
+            (1.0, "1"),
+            (42.5, "43"),
+            (99.0, "99"),
+            (99.6, ">99"),
+            (100.0, "100"),
+        ] {
+            let n = Notification {
+                only_hidden: false,
+                alerts: vec![alert(ProviderId::Codex, "", AlertKind::Limit, used)],
+            };
+            assert_eq!(n.message(Lang::En).1, format!("Codex 5h limit at {shown}%"));
+            assert_eq!(
+                n.message(Lang::Ko).1,
+                format!("Codex 5h 한도 {shown}% 도달")
+            );
+        }
     }
 }
