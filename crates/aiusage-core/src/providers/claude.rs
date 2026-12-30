@@ -113,7 +113,26 @@ fn from_status_line(ctx: &Ctx) -> Option<SnapshotDTO> {
     snap.installed = ctx.path.is_some();
     snap.five_hour = usage.five_hour.map(|w| w.normalized(ctx.now));
     snap.seven_day = usage.seven_day.map(|w| w.normalized(ctx.now));
+    let previous = ctx.opts.previous.as_ref().filter(|p| p.has_usage());
+    if previous
+        .is_some_and(|p| p.observed_at > snap.observed_at || !keeps_limits(&snap, p, ctx.now))
+    {
+        return None;
+    }
     Some(snap)
+}
+
+fn keeps_limits(fresh: &SnapshotDTO, previous: &SnapshotDTO, now: i64) -> bool {
+    let open = |w: &Option<UsageWindow>| {
+        w.as_ref()
+            .is_some_and(|w| !w.source_expired && w.resets_at.is_none_or(|r| r > now))
+    };
+    [
+        (&fresh.five_hour, &previous.five_hour),
+        (&fresh.seven_day, &previous.seven_day),
+    ]
+    .into_iter()
+    .all(|(new, old)| !open(old) || open(new))
 }
 
 fn stamp(value: &Value) -> Option<i64> {

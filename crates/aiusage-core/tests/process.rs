@@ -52,6 +52,14 @@ fn main() {
             "claude statusLine cache answers without starting the CLI",
             claude_status_line,
         ),
+        (
+            "claude statusLine cache never rolls a reading back or drops a limit",
+            claude_status_line_order,
+        ),
+        (
+            "a rejected claude statusLine cache falls back to the shared cache first",
+            claude_status_line_shared_fallback,
+        ),
         ("codex app-server conversation", codex_app_server),
         (
             "a codex answer is preferred over any session log",
@@ -552,6 +560,167 @@ fn claude_status_line() {
     assert_eq!(off.status, Status::Ok);
     assert_eq!(fake.calls().len(), seen + 2);
     assert!(!is_locked(ProviderId::Claude));
+}
+
+fn status_line_text(at: i64, five: Option<(u8, i64)>, seven: Option<(u8, i64)>) -> String {
+    let limits: Vec<String> = [("five_hour", five), ("seven_day", seven)]
+        .into_iter()
+        .filter_map(|(key, w)| {
+            w.map(|(used, reset)| {
+                format!(r#""{key}":{{"used_percentage":{used},"resets_at":{reset}}}"#)
+            })
+        })
+        .collect();
+    format!(
+        r#"{{"observedAt":{at},"rate_limits":{{{}}}}}"#,
+        limits.join(",")
+    )
+}
+
+fn claude_status_line_order() {
+    let fake = FakeEnv::new("statusline-order", "fake-cli");
+    fake.answer(&fs::read_to_string(fixture("claude_usage_stream.jsonl")).unwrap());
+    let file = fake.dir.join("claude-statusline.json");
+    let now = now_ms();
+    let at = now - MINUTE;
+    let ahead = second_floor(now + 60 * MINUTE);
+    let past = second_floor(now - MINUTE);
+    let five = Some((12, ahead));
+    let seven = Some((34, ahead));
+    let mut previous = SnapshotDTO::ok(ProviderId::Claude, at);
+    previous.five_hour = Some(UsageWindow::new(12.0, Some(ahead)));
+    previous.seven_day = Some(UsageWindow::new(34.0, Some(ahead)));
+    let runs = |text: &str, previous: Option<&SnapshotDTO>| {
+        fs::write(&file, text).unwrap();
+        let mut opts = fake_options(ProviderId::Claude, false);
+        opts.claude_status_line_file = Some(file.clone());
+        opts.previous = previous.cloned();
+        let before = fake.calls().len();
+        let snap = query(ProviderId::Claude, &opts);
+        assert_eq!(snap.status, Status::Ok, "{text} {snap:?}");
+        (fake.calls().len() - before, snap)
+    };
+    let applied = |label: &str, text: &str, previous: Option<&SnapshotDTO>| {
+        let (ran, snap) = runs(text, previous);
+        assert_eq!(ran, 0, "{label}");
+        snap
+    };
+    let rejected = |label: &str, text: &str, previous: &SnapshotDTO| {
+        assert_eq!(runs(text, Some(previous)).0, 1, "{label}");
+    };
+
+    let same = status_line_text(at, five, seven);
+    let snap = applied("same time and values", &same, Some(&previous));
+    assert_eq!(snap.observed_at, Some(at));
+    assert_eq!(snap.five_hour, previous.five_hour);
+    assert_eq!(snap.seven_day, previous.seven_day);
+
+    let newer = status_line_text(at + 1, Some((13, ahead)), seven);
+    let snap = applied("newer", &newer, Some(&previous));
+    assert_eq!(snap.observed_at, Some(at + 1));
+    assert_eq!(snap.five_hour.unwrap().used_percent, 13.0);
+
+    let mut scoped = previous.clone();
+    scoped.model_weekly = Some(UsageWindow::new(50.0, Some(ahead)));
+    scoped.extra_usage = Some(UsageWindow::new(1.0, None));
+    applied("unsupported limits alone", &newer, Some(&scoped));
+
+    rejected("older", &status_line_text(at - 1, five, seven), &previous);
+    rejected(
+        "five hour missing",
+        &status_line_text(at + 1, None, seven),
+        &previous,
+    );
+    rejected(
+        "seven day missing",
+        &status_line_text(at + 1, five, None),
+        &previous,
+    );
+    rejected(
+        "five hour expired",
+        &status_line_text(at + 1, Some((12, past)), seven),
+        &previous,
+    );
+    rejected(
+        "seven day expired",
+        &status_line_text(at + 1, five, Some((34, past))),
+        &previous,
+    );
+    let mut later = previous.clone();
+    later.observed_at = Some(now + 10 * MINUTE);
+    rejected(
+        "previous reading ahead of the clock",
+        &status_line_text(now, five, seven),
+        &later,
+    );
+
+    applied(
+        "first partial reading",
+        &status_line_text(at, five, None),
+        None,
+    );
+    let mut partial = previous.clone();
+    partial.seven_day = None;
+    applied(
+        "partial stays partial",
+        &status_line_text(at + 1, five, None),
+        Some(&partial),
+    );
+    let failed = SnapshotDTO::empty(ProviderId::Claude, Status::Error, true);
+    applied(
+        "no earlier usage",
+        &status_line_text(at, None, seven),
+        Some(&failed),
+    );
+
+    let expired = status_line_text(at, Some((71, past)), seven);
+    let first = applied("first reading with an expired limit", &expired, None);
+    assert_blank(&first.five_hour);
+    applied("the same expired limit again", &expired, Some(&first));
+    let mut lapsed = previous.clone();
+    lapsed.five_hour = Some(UsageWindow::new(12.0, Some(past)));
+    applied(
+        "a limit that has since reset may be left out",
+        &status_line_text(at + 1, None, seven),
+        Some(&lapsed),
+    );
+
+    let untimed = format!(
+        r#"{{"rate_limits":{{"five_hour":{{"used_percentage":12,"resets_at":{ahead}}},"seven_day":{{"used_percentage":34,"resets_at":{ahead}}}}}}}"#
+    );
+    fs::write(&file, &untimed).unwrap();
+    let stamped = applied("file time", &untimed, None);
+    applied("unchanged file", &untimed, Some(&stamped));
+    let mut after = stamped.clone();
+    after.observed_at = stamped.observed_at.map(|t| t + MINUTE);
+    rejected("file older than the last reading", &untimed, &after);
+}
+
+fn claude_status_line_shared_fallback() {
+    let home = FakeHome::new("statusline-shared");
+    home.fake
+        .answer(&fs::read_to_string(fixture("claude_usage_stream.jsonl")).unwrap());
+    let at = second_floor(now_ms() - MINUTE);
+    home.write(ProviderId::Claude, at);
+    let file = home.fake.dir.join("claude-statusline.json");
+    let ahead = second_floor(now_ms() + 60 * MINUTE);
+    fs::write(
+        &file,
+        status_line_text(at - 2 * MINUTE, Some((77, ahead)), None),
+    )
+    .unwrap();
+    let mut previous = SnapshotDTO::ok(ProviderId::Claude, at - MINUTE);
+    previous.five_hour = Some(UsageWindow::new(10.0, Some(ahead)));
+    let mut opts = home.options(false);
+    opts.claude_status_line_file = Some(file);
+    opts.previous = Some(previous);
+    let (ran, snap) = home.runs(ProviderId::Claude, &opts);
+    assert!(!ran, "{:?}", home.fake.calls());
+    assert_eq!(snap.observed_at, Some(at));
+    assert_eq!(snap.five_hour.unwrap().used_percent, 12.0);
+
+    opts.shared_cache_dir = None;
+    assert!(home.runs(ProviderId::Claude, &opts).0);
 }
 
 const ACCOUNT_VARS: &[&str] = &[

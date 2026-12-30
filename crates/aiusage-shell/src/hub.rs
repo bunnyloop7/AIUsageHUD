@@ -600,12 +600,13 @@ impl Hub {
         status: Option<PathBuf>,
     ) {
         let hub = Arc::clone(self);
+        let status = status.filter(|_| start.provider == ProviderId::Claude);
         let (shared, previous) = {
             let inner = self.lock();
             let shared = shared_cache_dir(&inner.config);
-            let previous = shared
-                .as_ref()
-                .and_then(|_| inner.snapshots.get(&start.provider).cloned());
+            let previous = (shared.is_some() || status.is_some())
+                .then(|| inner.snapshots.get(&start.provider).cloned())
+                .flatten();
             (shared, previous)
         };
         let spawned = thread::Builder::new()
@@ -617,8 +618,7 @@ impl Hub {
                     custom_paths: paths,
                     cancel: Some(Arc::clone(&hub.cancel)),
                     timeout: None,
-                    claude_status_line_file: status
-                        .filter(|_| start.provider == ProviderId::Claude),
+                    claude_status_line_file: status,
                     shared_cache_dir: shared,
                     previous,
                 };
@@ -2001,6 +2001,93 @@ mod tests {
         }
         hub.shutdown();
         timer.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_status_line_file_respects_the_last_reading_without_the_shared_cache() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("statusline-previous").dir().to_path_buf();
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = now_ms();
+        let ahead = (now / 1000 + 3600) * 1000;
+        let answer = dir.join("answer.jsonl");
+        std::fs::write(
+            &answer,
+            json!({"type": "system", "usage_report": {"rate_limits": {"limits": [
+                {"kind": "session", "percent": 40, "resets_at": "2999-01-01T00:00:00Z"},
+                {"kind": "weekly_all", "percent": 90, "resets_at": "2999-01-01T00:00:00Z"}
+            ]}}})
+            .to_string(),
+        )
+        .unwrap();
+        let cli = dir.join("claude");
+        let runs = dir.join("claude.runs");
+        std::fs::write(
+            &cli,
+            format!(
+                "#!/bin/sh\necho run >> '{}'\n/bin/cat '{}'\n",
+                runs.display(),
+                answer.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let file = dir.join(STATUS_LINE_FILE);
+        let claude = ProviderId::Claude;
+        let hub = Arc::new(Hub::new(None, None, quiet));
+        switch_on(&hub, &[claude]);
+        assert!(!hub.config().shared_usage_cache);
+        let auto = |limits: Value, at: i64| {
+            std::fs::write(
+                &file,
+                json!({"observedAt": at, "rate_limits": limits}).to_string(),
+            )
+            .unwrap();
+            hub.running.fetch_add(1, Ordering::SeqCst);
+            hub.spawn(
+                Start {
+                    provider: claude,
+                    manual: false,
+                    unlock: false,
+                },
+                BTreeMap::from([(claude, cli.clone())]),
+                Some(file.clone()),
+            );
+            within("the query", || hub.running.load(Ordering::SeqCst) == 0);
+            let snap = hub.snapshot(claude).unwrap();
+            (
+                std::fs::read_to_string(&runs)
+                    .unwrap_or_default()
+                    .lines()
+                    .count(),
+                snap.five_hour.map(|w| w.used_percent),
+                snap.seven_day.map(|w| w.used_percent),
+            )
+        };
+        let window = |used: u8| json!({"used_percentage": used, "resets_at": ahead});
+        let mut manual = SnapshotDTO::ok(claude, now - SECOND);
+        manual.five_hour = Some(UsageWindow::new(40.0, Some(ahead)));
+        manual.seven_day = Some(UsageWindow::new(90.0, Some(ahead)));
+        hub.store(manual, true);
+
+        let both = json!({"five_hour": window(1), "seven_day": window(2)});
+        assert_eq!(
+            auto(both.clone(), now - 60 * SECOND),
+            (1, Some(40.0), Some(90.0)),
+            "older file"
+        );
+        assert_eq!(
+            auto(json!({"five_hour": window(1)}), now_ms() + SECOND),
+            (2, Some(40.0), Some(90.0)),
+            "incomplete file"
+        );
+        assert_eq!(
+            auto(both, now_ms() + SECOND),
+            (2, Some(1.0), Some(2.0)),
+            "newer complete file"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }
