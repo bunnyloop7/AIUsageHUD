@@ -126,7 +126,8 @@ mod windows {
         POWERBROADCAST_SETTING, RegisterPowerSettingNotification,
     };
     use windows_sys::Win32::System::RemoteDesktop::{
-        NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification,
+        NOTIFY_FOR_THIS_SESSION, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK, WTSFreeMemory,
+        WTSINFOEXW, WTSQuerySessionInformationW, WTSRegisterSessionNotification, WTSSessionInfoEx,
     };
     use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
     use windows_sys::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
@@ -500,6 +501,31 @@ mod windows {
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                 );
             }
+        }
+    }
+
+    pub fn locked() -> bool {
+        let mut data: *mut u16 = std::ptr::null_mut();
+        let mut size = 0u32;
+        unsafe {
+            if WTSQuerySessionInformationW(
+                std::ptr::null_mut(),
+                WTS_CURRENT_SESSION,
+                WTSSessionInfoEx,
+                &mut data,
+                &mut size,
+            ) == 0
+                || data.is_null()
+            {
+                return false;
+            }
+            let locked = size as usize >= size_of::<WTSINFOEXW>() && {
+                let info = data.cast::<WTSINFOEXW>().read_unaligned();
+                info.Level == 1
+                    && info.Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK as i32
+            };
+            WTSFreeMemory(data.cast());
+            locked
         }
     }
 
@@ -1015,6 +1041,10 @@ mod mac {
 
     pub fn is_visible(window: &WebviewWindow) -> bool {
         window.is_visible().unwrap_or(false)
+    }
+
+    pub fn locked() -> bool {
+        false
     }
 
     pub fn set_click_through(window: &WebviewWindow, on: bool) {

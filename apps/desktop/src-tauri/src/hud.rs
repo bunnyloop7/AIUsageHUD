@@ -355,6 +355,9 @@ fn lost(app: &AppHandle, label: &str, loss: Loss) {
             };
             thread::spawn(move || {
                 thread::sleep(wait);
+                if !platform::exists(&lost) {
+                    return;
+                }
                 if lost.label() == LABEL {
                     settle(&app);
                 }
@@ -410,7 +413,7 @@ fn rebuild(app: &AppHandle) {
             // No window heard a wake or unlock while the HUD was away.
             if let Some(hub) = hub(app) {
                 hub.set_cause(Cause::Sleep, false);
-                hub.set_cause(Cause::Lock, false);
+                hub.set_cause(Cause::Lock, platform::locked());
             }
         }
         Err(e) => {
