@@ -28,6 +28,21 @@ export interface KeyPress {
   metaKey: boolean;
 }
 
+export type BrowserKey = "block" | "close" | null;
+
+const BROWSER_KEYS = new Set(["F3", "F5", "F7"]);
+const BROWSER_CTRL_KEYS = new Set(["f", "g", "j", "o", "p", "r", "s", "u"]);
+
+export function browserKey(e: KeyPress & { key: string }): BrowserKey {
+  if (e.metaKey) return null;
+  if (!e.ctrlKey) return BROWSER_KEYS.has(e.key) && !e.altKey ? "block" : null;
+  if (e.altKey) return null;
+  if (BROWSER_KEYS.has(e.key)) return "block";
+  const letter = /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() : e.code.replace(/^Key/, "").toLowerCase();
+  if (letter === "w" && !e.shiftKey) return "close";
+  return BROWSER_CTRL_KEYS.has(letter) ? "block" : null;
+}
+
 export interface Status {
   line: string;
   hint: string;

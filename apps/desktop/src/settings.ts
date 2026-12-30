@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
+  browserKey,
   issueText,
   invalidText,
   missingWindows,
@@ -586,7 +587,12 @@ function stopCapture(): void {
 window.addEventListener(
   "keydown",
   (e) => {
-    if (!capturing) return;
+    if (!capturing) {
+      const act = browserKey(e);
+      if (act) e.preventDefault();
+      if (act === "close") void invoke("close_settings");
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     if (e.key === "Escape") {
@@ -600,6 +606,11 @@ window.addEventListener(
   },
   true,
 );
+
+window.addEventListener("contextmenu", (e) => {
+  const typed = e.target instanceof HTMLInputElement && ["text", "number"].includes(e.target.type);
+  if (!typed && getSelection()?.isCollapsed !== false) e.preventDefault();
+});
 
 function scheduleMinute(): void {
   window.setTimeout(() => {

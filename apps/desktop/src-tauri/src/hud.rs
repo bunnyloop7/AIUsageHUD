@@ -515,7 +515,7 @@ pub fn announce(app: &AppHandle, config: &HudConfig) {
     if let Some(tray) = app.try_state::<Tray>() {
         tray.sync(lang, config);
     }
-    settings::retitle(app, lang);
+    settings::sync(app, lang, config.appearance);
     let _ = app.emit("config", ConfigEvent { lang, config });
 }
 

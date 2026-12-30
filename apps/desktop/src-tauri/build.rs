@@ -20,6 +20,7 @@ fn main() {
         "retry_provider",
         "set_autostart",
         "open_data_dir",
+        "close_settings",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
         .expect("failed to prepare the Tauri build");

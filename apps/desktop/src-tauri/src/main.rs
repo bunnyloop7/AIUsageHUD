@@ -73,6 +73,7 @@ fn main() {
             settings::retry_provider,
             settings::set_autostart,
             settings::open_data_dir,
+            settings::close_settings,
         ])
         .on_window_event(|window, event| {
             if window.label() != hud::LABEL {
@@ -161,12 +162,14 @@ mod tests {
         "retry_provider",
         "set_autostart",
         "open_data_dir",
+        "close_settings",
     ];
     const SETTINGS_ONLY: &[&str] = &[
         "settings_state",
         "patch_config",
         "set_autostart",
         "open_data_dir",
+        "close_settings",
     ];
 
     fn allowed(text: &str, window: &str) -> Vec<String> {

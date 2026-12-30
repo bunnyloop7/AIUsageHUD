@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import strings from "./strings.json" with { type: "json" };
 import {
+  browserKey,
   invalidText,
   issueText,
   missingWindows,
@@ -152,4 +153,22 @@ test("the shared usage cache choice is explained in both languages", () => {
     assert.ok(strings[lang]["settings.sharedCache"].length > 0);
     assert.ok(strings[lang]["settings.sharedCache.note"].includes(lang === "ko" ? "같은 계정" : "same account"));
   }
+});
+
+test("browser-only keys are blocked while editing keys stay", () => {
+  const key = (name: string, code: string, mods: Partial<KeyPress> = {}) => browserKey({ ...press(code, mods), key: name });
+  const ctrl = { ctrlKey: true };
+  for (const f of ["F3", "F5", "F7"]) assert.equal(key(f, f), "block");
+  assert.equal(key("F5", "F5", ctrl), "block");
+  for (const c of ["f", "g", "j", "o", "p", "r", "s", "u"]) assert.equal(key(c, `Key${c.toUpperCase()}`, ctrl), "block");
+  assert.equal(key("R", "KeyR", { ctrlKey: true, shiftKey: true }), "block");
+  assert.equal(key("ㄱ", "KeyR", ctrl), "block");
+  assert.equal(key("w", "KeyW", ctrl), "close");
+  assert.equal(key("W", "KeyW", { ctrlKey: true, shiftKey: true }), null);
+  for (const c of ["a", "c", "v", "x", "y", "z"]) assert.equal(key(c, `Key${c.toUpperCase()}`, ctrl), null);
+  assert.equal(key("r", "KeyR"), null);
+  assert.equal(key("r", "KeyR", { ctrlKey: true, altKey: true }), null);
+  assert.equal(key("Tab", "Tab"), null);
+  assert.equal(key("F4", "F4", { altKey: true }), null);
+  assert.equal(key("Process", "KeyR"), null);
 });

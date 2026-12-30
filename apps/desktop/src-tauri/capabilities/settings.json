@@ -10,6 +10,7 @@
     "allow-patch-config",
     "allow-retry-provider",
     "allow-set-autostart",
-    "allow-open-data-dir"
+    "allow-open-data-dir",
+    "allow-close-settings"
   ]
 }
