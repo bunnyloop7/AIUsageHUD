@@ -41,6 +41,7 @@ final class AppStore: ObservableObject {
     @Published var isDragging = false
     @Published var pressed = false
     @Published var hover: HoverTarget?
+    @Published var hovering = false
     @Published var shortcutError: String?
     @Published var autostart: Bool?
     @Published var nowMs: Int64 = AppStore.clock()
@@ -70,6 +71,10 @@ final class AppStore: ObservableObject {
 
     var theme: Theme {
         themeOf(config.appearance, config.highContrast, systemDark, accessibility.increaseContrast)
+    }
+
+    var solidBackground: Bool {
+        theme.contrast || accessibility.reduceTransparency
     }
 
     func t(_ key: String, _ values: String...) -> String {
@@ -133,6 +138,7 @@ final class AppStore: ObservableObject {
     func setPill(_ pill: Bool) {
         if pill {
             hoverSide = nil
+            hovering = false
             collapseDetail()
         }
         hover = nil

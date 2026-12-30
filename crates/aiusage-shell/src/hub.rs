@@ -1209,6 +1209,27 @@ mod tests {
     }
 
     #[test]
+    fn background_opacity_survives_a_restart_and_resets() {
+        let store = scratch("opacity");
+        let hub = Hub::new(None, Some(store.clone()), quiet);
+        hub.patch(&patch(json!({"backgroundOpacity": 80}))).unwrap();
+        assert_eq!(hub.config().background_opacity, Some(80.0));
+        let again = Hub::new(None, Some(store.clone()), quiet);
+        assert_eq!(again.config().background_opacity, Some(80.0));
+        assert!(
+            again
+                .patch(&patch(json!({"backgroundOpacity": 50})))
+                .is_err()
+        );
+        assert_eq!(load_config(&store, 0).config.background_opacity, Some(80.0));
+        again
+            .patch(&patch(json!({"backgroundOpacity": null})))
+            .unwrap();
+        assert_eq!(load_config(&store, 0).config.background_opacity, None);
+        let _ = std::fs::remove_dir_all(store.dir());
+    }
+
+    #[test]
     fn only_one_tool_carries_the_star_and_it_moves_with_updates() {
         type Seen = Vec<(Option<SnapshotDTO>, Vec<SnapshotDTO>)>;
         let seen: Arc<Mutex<Seen>> = Arc::new(Mutex::new(Vec::new()));

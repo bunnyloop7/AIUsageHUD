@@ -5,6 +5,7 @@ import {
   invalidText,
   missingWindows,
   moved,
+  opacityControl,
   QUIET_DEFAULT,
   quietEdit,
   shortcutFrom,
@@ -13,8 +14,18 @@ import {
   toggled,
   type Issue,
 } from "./settings-model.ts";
-import { applyAccessibility, applyTheme, type Accessibility } from "./theme.ts";
-import { text, untilNextMinute, type CompactWindow, type Config, type Key, type Lang, type Snapshot } from "./view.ts";
+import { applyAccessibility, applyTheme, onPaint, solidForced, type Accessibility } from "./theme.ts";
+import {
+  OPACITY_MAX,
+  OPACITY_MIN,
+  text,
+  untilNextMinute,
+  type CompactWindow,
+  type Config,
+  type Key,
+  type Lang,
+  type Snapshot,
+} from "./view.ts";
 
 interface Tool {
   id: string;
@@ -163,6 +174,53 @@ function button(id: string, label: string, onClick: () => void, aria?: string): 
   return b;
 }
 
+function backgroundOpacity(): HTMLElement {
+  const input = el("input", {
+    type: "range",
+    id: "f-backgroundOpacity",
+    min: String(OPACITY_MIN),
+    max: String(OPACITY_MAX),
+    step: "1",
+    "aria-describedby": "note-backgroundOpacity err-backgroundOpacity",
+  });
+  const value = el("output", { id: "opacity-value", for: input.id });
+  input.addEventListener("input", () => {
+    value.textContent = `${input.value}%`;
+    input.setAttribute("aria-valuetext", value.textContent);
+  });
+  input.addEventListener("change", () => void patch({ backgroundOpacity: input.valueAsNumber }));
+  return el(
+    "div",
+    { class: "field" },
+    el("label", { for: input.id }, t("settings.backgroundOpacity")),
+    el(
+      "div",
+      { class: "inline" },
+      input,
+      value,
+      button("opacity-reset", t("settings.backgroundOpacity.reset"), () => void patch({ backgroundOpacity: null })),
+    ),
+    el("p", { class: "note", id: "note-backgroundOpacity" }),
+    errorSlot("backgroundOpacity"),
+  );
+}
+
+function paintOpacity(): void {
+  const input = find<HTMLInputElement>("f-backgroundOpacity");
+  if (!state || !input) return;
+  const control = opacityControl(state.config.backgroundOpacity, solidForced());
+  const shown = `${control.value}%`;
+  input.value = String(control.value);
+  input.disabled = control.disabled;
+  input.setAttribute("aria-valuetext", shown);
+  const value = find("opacity-value");
+  if (value) value.textContent = shown;
+  const reset = find<HTMLButtonElement>("opacity-reset");
+  if (reset) reset.disabled = !control.resettable;
+  const note = find("note-backgroundOpacity");
+  if (note) note.textContent = t(control.disabled ? "settings.backgroundOpacity.solid" : "settings.backgroundOpacity.note");
+}
+
 function quietHours(): HTMLElement {
   const on = el("input", { type: "checkbox", id: "f-quietHours" });
   on.addEventListener("change", () => void patch({ quietHours: on.checked ? QUIET_DEFAULT : null }));
@@ -278,6 +336,7 @@ function build(): void {
       select("resetFormat", "settings.resetFormat"),
       select("appearance", "settings.appearance"),
       check("highContrast", "settings.highContrast"),
+      backgroundOpacity(),
       number("warnAt", "settings.warnAt", 1, 99),
       number("critAt", "settings.critAt", 1, 100),
       select("language", "settings.language"),
@@ -455,6 +514,7 @@ function update(): void {
     banner.textContent = issueText(s.lang, s.issue);
     banner.hidden = banner.textContent === "";
   }
+  paintOpacity();
   updateTools();
   paintErrors();
 }
@@ -541,6 +601,7 @@ function scheduleMinute(): void {
 }
 
 async function start(): Promise<void> {
+  onPaint(paintOpacity);
   await listen<Snapshot>("snapshot", (e) => {
     const tool = state?.tools.find((x) => x.id === e.payload.provider);
     if (tool) tool.snapshot = e.payload;

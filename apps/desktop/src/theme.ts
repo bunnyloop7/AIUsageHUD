@@ -8,6 +8,9 @@ export interface Accessibility {
 
 const systemDark = matchMedia("(prefers-color-scheme: dark)");
 const systemContrast = matchMedia("(prefers-contrast: more)");
+const systemSeeThrough = matchMedia("(prefers-reduced-transparency: reduce)");
+const forcedColors = matchMedia("(forced-colors: active)");
+let painted: () => void = () => {};
 let wanted: { appearance: Appearance; highContrast: boolean } = { appearance: "auto", highContrast: false };
 let nativeA11y: Accessibility = { reduceTransparency: false, increaseContrast: false, reduceMotion: false };
 
@@ -23,10 +26,22 @@ function paint(): void {
   root.classList.toggle("contrast", t.contrast);
   root.classList.toggle("reduce-transparency", nativeA11y.reduceTransparency);
   root.classList.toggle("reduce-motion", nativeA11y.reduceMotion);
+  painted();
+}
+
+export function onPaint(listener: () => void): void {
+  painted = listener;
+}
+
+export function solidForced(): boolean {
+  const classes = document.documentElement.classList;
+  return classes.contains("contrast") || classes.contains("reduce-transparency") || systemSeeThrough.matches || forcedColors.matches;
 }
 
 systemDark.addEventListener("change", paint);
 systemContrast.addEventListener("change", paint);
+systemSeeThrough.addEventListener("change", paint);
+forcedColors.addEventListener("change", paint);
 
 export function applyAccessibility(next?: Accessibility): void {
   if (next) nativeA11y = next;

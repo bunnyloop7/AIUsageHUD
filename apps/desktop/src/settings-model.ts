@@ -3,6 +3,7 @@ import {
   formatAge,
   hintOf,
   hintText,
+  OPACITY_DEFAULT,
   reasonOf,
   text,
   type CompactWindow,
@@ -45,6 +46,10 @@ export function quietEdit(current: QuietHours, edge: keyof QuietHours, value: st
   if (!CLOCK.test(value)) return null;
   const next = { ...current, [edge]: value.slice(0, 5) };
   return next.start === next.end ? "same" : next;
+}
+
+export function opacityControl(chosen: number | null | undefined, solid: boolean): { value: number; disabled: boolean; resettable: boolean } {
+  return { value: chosen ?? OPACITY_DEFAULT, disabled: solid, resettable: chosen !== null && chosen !== undefined };
 }
 
 export function statusLinePath(dataDir: string | null): string {

@@ -13,6 +13,7 @@ import {
   type KeyPress,
   QUIET_DEFAULT,
   quietEdit,
+  opacityControl,
 } from "./settings-model.ts";
 import type { Headline, ProviderEntry, Snapshot } from "./view.ts";
 
@@ -135,4 +136,13 @@ test("quiet hours edits keep a valid pair and report equal ends", () => {
   assert.equal(quietEdit(QUIET_DEFAULT, "end", "22:00"), "same");
   assert.equal(quietEdit(QUIET_DEFAULT, "start", ""), null);
   assert.equal(quietEdit(QUIET_DEFAULT, "start", "24:00"), null);
+});
+
+test("the background opacity control shows the default, locks when solid and offers a reset", () => {
+  assert.deepEqual(opacityControl(null, false), { value: 92, disabled: false, resettable: false });
+  assert.deepEqual(opacityControl(undefined, false), { value: 92, disabled: false, resettable: false });
+  assert.deepEqual(opacityControl(75, false), { value: 75, disabled: false, resettable: true });
+  assert.deepEqual(opacityControl(92, false), { value: 92, disabled: false, resettable: true });
+  assert.deepEqual(opacityControl(80, true), { value: 80, disabled: true, resettable: true });
+  assert.deepEqual(opacityControl(null, true), { value: 92, disabled: true, resettable: false });
 });

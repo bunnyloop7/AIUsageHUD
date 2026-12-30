@@ -21,6 +21,7 @@ struct Palette {
     var track: Color
     var hover: Color
     var active: Color
+    var selected: Color? = nil
     var normal: Color
     var short: Color
     var long: Color
@@ -49,7 +50,9 @@ struct Palette {
         reset: rgb(0x4ADE80), resetFill: rgb(0x22C55E)
     )
 
-    static func make(_ theme: Theme, _ a11y: AccessibilityState, native: Bool) -> Palette {
+    static func make(
+        _ theme: Theme, _ a11y: AccessibilityState, native: Bool, tint: Double? = nil, strongInk: Bool = false
+    ) -> Palette {
         var p = theme.dark ? dark : light
         if theme.contrast {
             p.surface = p.surfaceSolid
@@ -61,7 +64,26 @@ struct Palette {
         } else if native {
             p.surface = .clear
         }
+        if let tint {
+            p.surface = p.surfaceSolid.opacity(tint / 100)
+        }
+        if strongInk {
+            let ink = theme.dark ? StrongInk.dark : StrongInk.light
+            p.text2 = rgb(ink.text2)
+            p.short = rgb(ink.short)
+            p.long = rgb(ink.long)
+            p.warn = rgb(ink.warn)
+            p.danger = rgb(ink.danger)
+            p.blocked = rgb(ink.blocked)
+            p.reset = rgb(ink.reset)
+            p.selected = rgb(ink.selected, ink.selectedAlpha)
+        }
         return p
+    }
+
+    func rowFill(hovered: Bool, expanded: Bool) -> Color? {
+        if hovered { return hover }
+        return expanded ? selected ?? hover : nil
     }
 
     func alert(_ alert: AlertKind) -> Color {
@@ -285,7 +307,9 @@ struct HudRootView: View {
     let actions: HudActions
 
     var body: some View {
-        let palette = Palette.make(store.theme, store.accessibility, native: store.native)
+        let tint = backgroundTint(store.config.backgroundOpacity, solid: store.solidBackground, hovered: store.hovering)
+        let strongInk = needsStrongInk(store.config.backgroundOpacity, solid: store.solidBackground)
+        let palette = Palette.make(store.theme, store.accessibility, native: store.native, tint: tint, strongInk: strongInk)
         Group {
             if store.config.pill {
                 PillView(store: store, palette: palette, actions: actions)
@@ -453,9 +477,11 @@ struct PanelView: View {
                 let row = rows[i]
                 let expanded = store.expandedProvider == row.provider
                 if let data = row.data {
-                    DataRowView(columns: columns, row: data, store: store, palette: palette, hovered: hovered || expanded)
+                    DataRowView(columns: columns, row: data, store: store, palette: palette,
+                                fill: palette.rowFill(hovered: hovered, expanded: expanded))
                 } else if let note = row.note {
-                    NoteRowView(columns: columns, row: note, store: store, palette: palette, hovered: hovered || expanded)
+                    NoteRowView(columns: columns, row: note, store: store, palette: palette,
+                                fill: palette.rowFill(hovered: hovered, expanded: expanded))
                 }
             }
         case .detail:
@@ -479,7 +505,7 @@ struct DetailButtonStyle: ButtonStyle {
             .padding(.horizontal, 8)
             .frame(height: height)
             .foregroundStyle(chip && !active && !configuration.isPressed ? palette.text2 : palette.text)
-            .background(Capsule().fill(configuration.isPressed || active ? palette.active : Color.clear))
+            .background(Capsule().fill(configuration.isPressed ? palette.active : (active ? palette.selected ?? palette.active : Color.clear)))
             .overlay(Capsule().strokeBorder(active ? palette.text : palette.hairline, lineWidth: 1))
             .contentShape(Capsule())
     }
@@ -743,7 +769,7 @@ struct DataRowView: View {
     let row: DataRow
     @ObservedObject var store: AppStore
     let palette: Palette
-    let hovered: Bool
+    let fill: Color?
 
     var body: some View {
         let now = store.nowMs
@@ -764,8 +790,8 @@ struct DataRowView: View {
         let timeText = rowTime(lang, row, config.resetFormat, now)
         let outText = shows ? outlookCell(lang, row.outlook, row.runsOutAt, now) : ""
         ZStack(alignment: .topLeading) {
-            if hovered {
-                RoundedRectangle(cornerRadius: HudGeometry.innerRadius(native: store.native), style: .continuous).fill(palette.hover)
+            if let fill {
+                RoundedRectangle(cornerRadius: HudGeometry.innerRadius(native: store.native), style: .continuous).fill(fill)
             }
             Columns(
                 columns: columns,
@@ -827,13 +853,13 @@ struct NoteRowView: View {
     let row: NoteRow
     @ObservedObject var store: AppStore
     let palette: Palette
-    let hovered: Bool
+    let fill: Color?
 
     var body: some View {
         let title = noteTitle(store.lang, row)
         ZStack(alignment: .topLeading) {
-            if hovered {
-                RoundedRectangle(cornerRadius: HudGeometry.innerRadius(native: store.native), style: .continuous).fill(palette.hover)
+            if let fill {
+                RoundedRectangle(cornerRadius: HudGeometry.innerRadius(native: store.native), style: .continuous).fill(fill)
             }
             HStack(spacing: 4) {
                 GlyphView(glyph: .note).foregroundStyle(palette.text2).frame(width: 10, height: 10)

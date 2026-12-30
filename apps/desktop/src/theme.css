@@ -71,6 +71,26 @@
   --reset-fill: #22c55e;
 }
 
+:root.strong-ink {
+  --short: #024c74;
+  --long: #7b1585;
+  --warn: #6e3b00;
+  --danger: #8c1b13;
+  --reset: #11522a;
+  --selected: rgb(255 255 255 / 0.35);
+}
+
+:root.dark.strong-ink {
+  --text-2: #ceced3;
+  --short: #8fd9ff;
+  --long: #e6c0ff;
+  --warn: #fccb4b;
+  --danger: #ffbfbf;
+  --blocked: #ffd0d0;
+  --reset: #7ee8a5;
+  --selected: rgb(0 0 0 / 0.2);
+}
+
 :root.contrast {
   --surface: var(--surface-solid);
   --hairline: var(--text);

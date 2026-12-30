@@ -41,6 +41,11 @@ import {
   canDrag,
   untilNextMinute,
   wantsHover,
+  OPACITY_DEFAULT,
+  OPACITY_MAX,
+  OPACITY_MIN,
+  backgroundTint,
+  needsStrongInk,
   type Headline,
   type Snapshot,
 } from "./view.ts";
@@ -804,4 +809,93 @@ test("the HUD script takes the SVG namespace from parsed markup", () => {
   const source = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
   assert.doesNotMatch(source, /:\/\//);
   assert.match(source, /createElementNS\(svgNamespace\(\), tag\)/);
+});
+
+test("the background tint keeps the default look until a value is chosen", () => {
+  assert.deepEqual([OPACITY_MIN, OPACITY_DEFAULT, OPACITY_MAX], [75, 92, 100]);
+  for (const solid of [false, true]) {
+    for (const hovered of [false, true]) {
+      assert.equal(backgroundTint(null, solid, hovered), null);
+      assert.equal(backgroundTint(undefined, solid, hovered), null);
+    }
+  }
+  for (const bad of [74.9, 100.1, 0, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.equal(backgroundTint(bad, false, false), null);
+  }
+});
+
+test("a chosen tint turns solid on hover and under accessibility overrides", () => {
+  for (const chosen of [75, 80, 100]) {
+    assert.equal(backgroundTint(chosen, false, false), chosen);
+    assert.equal(backgroundTint(chosen, false, true), 100);
+    assert.equal(backgroundTint(chosen, true, false), 100);
+    assert.equal(backgroundTint(chosen, true, true), 100);
+  }
+});
+
+test("the background opacity setting is labelled in both languages", () => {
+  for (const lang of ["ko", "en"] as const) {
+    for (const key of ["", ".note", ".solid", ".reset"]) {
+      assert.ok(`settings.backgroundOpacity${key}` in strings[lang], `${lang} ${key}`);
+    }
+  }
+});
+
+const staleInk = ([r, g, b]: Rgba): Rgba => {
+  const s = 0.25;
+  const clamp = (v: number) => Math.min(255, Math.max(0, v));
+  return [
+    clamp((0.213 + 0.787 * s) * r + (0.715 - 0.715 * s) * g + (0.072 - 0.072 * s) * b),
+    clamp((0.213 - 0.213 * s) * r + (0.715 + 0.285 * s) * g + (0.072 - 0.072 * s) * b),
+    clamp((0.213 - 0.213 * s) * r + (0.715 - 0.715 * s) * g + (0.072 + 0.928 * s) * b),
+    1,
+  ];
+};
+
+test("stronger ink applies only below the default opacity and never over a solid surface", () => {
+  for (const chosen of [null, undefined, 74, 92, 100]) assert.equal(needsStrongInk(chosen, false), false, `${chosen}`);
+  for (const chosen of [75, 80, 91]) {
+    assert.equal(needsStrongInk(chosen, false), true, `${chosen}`);
+    assert.equal(needsStrongInk(chosen, true), false, `${chosen}`);
+  }
+});
+
+test("every HUD text color keeps 4.5:1 over white and black at every chosen opacity", () => {
+  const light = tokens(":root");
+  const dark = { ...light, ...tokens(":root.dark") };
+  const strongLight = { ...light, ...tokens(":root.strong-ink") };
+  const strongDark = { ...dark, ...tokens(":root.strong-ink"), ...tokens(":root.dark.strong-ink") };
+  const texts = ["text", "text-2", "short", "long", "warn", "danger", "blocked", "reset"];
+  for (const [name, base, strong] of [
+    ["light", light, strongLight],
+    ["dark", dark, strongDark],
+  ] as const) {
+    for (let chosen = OPACITY_MIN; chosen <= OPACITY_MAX; chosen++) {
+      const boosted = needsStrongInk(chosen, false);
+      const theme = boosted ? strong : base;
+      for (const desk of [
+        [255, 255, 255, 1],
+        [0, 0, 0, 1],
+      ] as Rgba[]) {
+        const solid = color(theme, "surface-solid");
+        const surface = over([solid[0], solid[1], solid[2], chosen / 100], desk);
+        const unders = boosted ? [surface, over(color(theme, "selected"), surface)] : [surface];
+        for (const key of texts) {
+          const ink = color(theme, key);
+          for (const under of unders) {
+            const lowest = Math.min(contrast(ink, under), contrast(staleInk(ink), under));
+            assert.ok(lowest >= 4.5, `${name} ${key} ${lowest.toFixed(2)} at ${chosen}% over ${desk[0]}`);
+          }
+        }
+      }
+    }
+  }
+});
+
+test("the HUD turns on stronger ink with the tint and uses it for the selected fills", () => {
+  const source = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
+  assert.match(source, /classList\.toggle\("strong-ink", needsStrongInk\(chosen, solid\)\)/);
+  const css = readFileSync(new URL("./style.css", import.meta.url), "utf8");
+  assert.match(css, /\.row\[aria-expanded="true"\] \{\s+background: var\(--selected, var\(--hover\)\);/);
+  assert.match(css, /\.chip\.on \{\s+background: var\(--selected, var\(--active\)\);/);
 });

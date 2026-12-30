@@ -7,6 +7,10 @@
   --surface: transparent;
 }
 
+:root.tinted {
+  --surface: color-mix(in srgb, var(--surface-solid) var(--tint), transparent);
+}
+
 html,
 body {
   margin: 0;
@@ -513,7 +517,7 @@ body {
 }
 
 .row[aria-expanded="true"] {
-  background: var(--hover);
+  background: var(--selected, var(--hover));
 }
 
 .detail {
@@ -590,7 +594,7 @@ body {
 }
 
 .chip.on {
-  background: var(--active);
+  background: var(--selected, var(--active));
   box-shadow: inset 0 0 0 1px var(--text);
   color: var(--text);
   font-weight: 600;

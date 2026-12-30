@@ -53,6 +53,12 @@ final class SettingsModel: ObservableObject {
         patch([key: value])
     }
 
+    func setOpacity(_ value: Double) {
+        let next = value.rounded()
+        guard next != opacityControl(store.config.backgroundOpacity, solid: store.solidBackground).value else { return }
+        patch(["backgroundOpacity": next])
+    }
+
     func commitQuiet(_ edge: QuietEdge, _ value: String) {
         switch quietEdit(store.config.quietHours ?? .standard, edge, value) {
         case .next(let hours): patch(["quietHours": hours.patch])
@@ -228,6 +234,7 @@ struct SettingsView: View {
                     select("resetFormat", "settings.resetFormat")
                     select("appearance", "settings.appearance")
                     check("highContrast", "settings.highContrast", store.config.highContrast)
+                    opacityField
                     number("warnAt", "settings.warnAt", store.config.warnAt)
                     number("critAt", "settings.critAt", store.config.critAt)
                     select("language", "settings.language")
@@ -346,6 +353,30 @@ struct SettingsView: View {
                 .frame(width: 80)
             }
             errorSlot(key)
+        }
+    }
+
+    private var opacityField: some View {
+        let control = opacityControl(store.config.backgroundOpacity, solid: store.solidBackground)
+        let shown = "\(Int(control.value.rounded()))%"
+        let text = store.t(control.disabled ? "settings.backgroundOpacity.solid" : "settings.backgroundOpacity.note")
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(store.t("settings.backgroundOpacity"))
+                Slider(value: Binding(get: { control.value }, set: { model.setOpacity($0) }), in: opacityRange)
+                    .frame(width: 130)
+                    .disabled(control.disabled)
+                    .accessibilityLabel(store.t("settings.backgroundOpacity"))
+                    .accessibilityValue(shown)
+                    .accessibilityHint(text)
+                Text(shown)
+                    .monospacedDigit()
+                    .frame(width: 40, alignment: .trailing)
+                Button(store.t("settings.backgroundOpacity.reset")) { model.patch(["backgroundOpacity": NSNull()]) }
+                    .disabled(!control.resettable)
+            }
+            note(text)
+            errorSlot("backgroundOpacity")
         }
     }
 

@@ -264,6 +264,7 @@ final class HudPanelController {
         if config.clickThrough {
             store.collapseDetail()
             if store.hover != nil { store.hover = nil }
+            setHovering(false)
             leaveTimer?.invalidate()
             leaveTimer = nil
         }
@@ -290,6 +291,7 @@ final class HudPanelController {
         leaveTimer?.invalidate()
         leaveTimer = nil
         if inside {
+            setHovering(panel.isVisible)
             if store.config.pill || !panel.isVisible {
                 setSide(nil)
             } else if side == nil, let panelRect = panelNow(), let home {
@@ -309,11 +311,17 @@ final class HudPanelController {
         guard grab == nil else { return }
         if NSMouseInRect(NSEvent.mouseLocation, panel.frame, false) { return }
         if store.hover != nil { store.hover = nil }
+        setHovering(false)
         setSide(nil)
+    }
+
+    private func setHovering(_ next: Bool) {
+        if store.hovering != next { store.hovering = next }
     }
 
     private func mouseMoved(_ point: NSPoint) {
         guard grab == nil, !store.config.clickThrough else { return }
+        setHovering(true)
         let next = target(x: Double(point.x), y: host.isFlipped ? Double(point.y) : Double(host.bounds.height - point.y))
         if store.hover != next { store.hover = next }
     }
@@ -406,6 +414,7 @@ final class HudPanelController {
         store.bridge?.rememberPosition(screen.key, right: offset.right, top: offset.top)
         home = (Placement.anchorOf(settled), screen.work)
         setSide(side.map { _ in Placement.hoverSide(settled, Placement.bandPx(), screen.work) })
+        setHovering(NSMouseInRect(NSEvent.mouseLocation, panel.frame, false))
         store.reload()
         return true
     }
@@ -423,6 +432,7 @@ final class HudPanelController {
         leaveTimer?.invalidate()
         leaveTimer = nil
         if store.hover != nil { store.hover = nil }
+        setHovering(false)
         if grab == nil { setSide(nil) }
         onVisibilityChange()
     }

@@ -954,6 +954,7 @@ private func listed(_ provider: String, _ name: String, _ percent: Double, left:
 }
 
 @Test func edgeSnapIsOptInAndShiftSuspendsIt() throws {
+    _ = stringsLoaded
     #expect(!Config().edgeSnap)
     #expect(!snapsOnDrag(Config(), shift: false))
     #expect(snapsOnDrag(Config(edgeSnap: true), shift: false))
@@ -973,4 +974,121 @@ private func listed(_ provider: String, _ name: String, _ percent: Double, left:
             #expect(text(lang, key) != key)
         }
     }
+}
+
+@Test func backgroundTintKeepsTheDefaultUntilChosen() {
+    #expect(opacityRange == 75...100)
+    #expect(opacityDefault == 92)
+    for solid in [false, true] {
+        for hovered in [false, true] {
+            #expect(backgroundTint(nil, solid: solid, hovered: hovered) == nil)
+        }
+    }
+    for bad in [74.9, 100.1, 0, Double.nan, Double.infinity] {
+        #expect(backgroundTint(bad, solid: false, hovered: false) == nil)
+    }
+}
+
+@Test func backgroundTintTurnsSolidOnHoverAndAccessibility() {
+    for chosen in [75.0, 80, 100] {
+        #expect(backgroundTint(chosen, solid: false, hovered: false) == chosen)
+        #expect(backgroundTint(chosen, solid: false, hovered: true) == 100)
+        #expect(backgroundTint(chosen, solid: true, hovered: false) == 100)
+        #expect(backgroundTint(chosen, solid: true, hovered: true) == 100)
+    }
+}
+
+@Test func backgroundOpacityControl() {
+    #expect(opacityControl(nil, solid: false) == OpacityControl(value: 92, disabled: false, resettable: false))
+    #expect(opacityControl(75, solid: false) == OpacityControl(value: 75, disabled: false, resettable: true))
+    #expect(opacityControl(80, solid: true) == OpacityControl(value: 80, disabled: true, resettable: true))
+    #expect(opacityControl(nil, solid: true) == OpacityControl(value: 92, disabled: true, resettable: false))
+}
+
+@Test func backgroundOpacityDecodesAndOlderStateStillLoads() throws {
+    let base = try JSONSerialization.jsonObject(with: JSONEncoder().encode(Config())) as! [String: Any]
+    #expect(base["backgroundOpacity"] == nil)
+    let decode = { (value: Any?) throws -> Config in
+        var next = base
+        next["backgroundOpacity"] = value
+        return try JSONDecoder().decode(Config.self, from: JSONSerialization.data(withJSONObject: next))
+    }
+    #expect(try decode(nil).backgroundOpacity == nil)
+    #expect(try decode(NSNull()).backgroundOpacity == nil)
+    #expect(try decode("80").backgroundOpacity == nil)
+    #expect(try decode(80).backgroundOpacity == 80)
+    #expect(Config(backgroundOpacity: 75).backgroundOpacity == 75)
+}
+
+private struct Shade {
+    var r, g, b: Double
+
+    init(_ r: Double, _ g: Double, _ b: Double) {
+        (self.r, self.g, self.b) = (r, g, b)
+    }
+
+    init(_ hex: UInt32) {
+        self.init(Double((hex >> 16) & 0xFF) / 255, Double((hex >> 8) & 0xFF) / 255, Double(hex & 0xFF) / 255)
+    }
+
+    func over(_ under: Shade, _ alpha: Double) -> Shade {
+        Shade(r * alpha + under.r * (1 - alpha), g * alpha + under.g * (1 - alpha), b * alpha + under.b * (1 - alpha))
+    }
+
+    var luminance: Double {
+        let linear = { (v: Double) in v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+        return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+    }
+
+    var stale: Shade {
+        let s = 0.25
+        let clamp = { (v: Double) in min(1, max(0, v)) }
+        return Shade(
+            clamp((0.213 + 0.787 * s) * r + (0.715 - 0.715 * s) * g + (0.072 - 0.072 * s) * b),
+            clamp((0.213 - 0.213 * s) * r + (0.715 + 0.285 * s) * g + (0.072 - 0.072 * s) * b),
+            clamp((0.213 - 0.213 * s) * r + (0.715 - 0.715 * s) * g + (0.072 + 0.928 * s) * b)
+        )
+    }
+
+    func contrast(_ other: Shade) -> Double {
+        (max(luminance, other.luminance) + 0.05) / (min(luminance, other.luminance) + 0.05)
+    }
+}
+
+@Test func strongerInkAppliesOnlyBelowTheDefaultOpacity() {
+    for chosen in [nil, 74.0, 92, 100] {
+        #expect(!needsStrongInk(chosen, solid: false))
+    }
+    for chosen in [75.0, 80, 91] {
+        #expect(needsStrongInk(chosen, solid: false))
+        #expect(!needsStrongInk(chosen, solid: true))
+    }
+}
+
+@Test func strongerInkKeepsReadableContrastOverWhiteAndBlack() {
+    for (ink, surface, text) in [(StrongInk.light, UInt32(0xF4F4F6), UInt32(0x1D1D1F)), (StrongInk.dark, 0x1E1E21, 0xF5F5F7)] {
+        for chosen in stride(from: 75.0, to: opacityDefault, by: 1) {
+            for behind in [Shade(0x000000), Shade(0xFFFFFF)] {
+                let base = Shade(surface).over(behind, chosen / 100)
+                let selected = Shade(ink.selected).over(base, ink.selectedAlpha)
+                for hex in [text, ink.text2, ink.short, ink.long, ink.warn, ink.danger, ink.blocked, ink.reset] {
+                    for under in [base, selected] {
+                        #expect(Shade(hex).contrast(under) >= 4.5)
+                        #expect(Shade(hex).stale.contrast(under) >= 4.5)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Test func strongerInkMatchesTheWindowsTokens() {
+    #expect(StrongInk.light == StrongInk(
+        text2: 0x48484E, short: 0x024C74, long: 0x7B1585, warn: 0x6E3B00,
+        danger: 0x8C1B13, blocked: 0x8B1414, reset: 0x11522A, selected: 0xFFFFFF, selectedAlpha: 0.35
+    ))
+    #expect(StrongInk.dark == StrongInk(
+        text2: 0xCECED3, short: 0x8FD9FF, long: 0xE6C0FF, warn: 0xFCCB4B,
+        danger: 0xFFBFBF, blocked: 0xFFD0D0, reset: 0x7EE8A5, selected: 0x000000, selectedAlpha: 0.2
+    ))
 }

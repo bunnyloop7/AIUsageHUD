@@ -1,9 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { applyAccessibility, applyTheme, type Accessibility } from "./theme.ts";
+import { applyAccessibility, applyTheme, onPaint, solidForced, type Accessibility } from "./theme.ts";
 import {
   alertNote,
   alertOf,
+  backgroundTint,
   blockedNote,
   buildRows,
   canDrag,
@@ -19,6 +20,7 @@ import {
   hintText,
   isUrgent,
   liveOutlook,
+  needsStrongInk,
   outlookCell,
   outlookNote,
   paceNote,
@@ -124,6 +126,18 @@ function pill(): boolean {
 
 function ghost(): boolean {
   return hud?.config.clickThrough ?? false;
+}
+
+function paintTint(): void {
+  const hovered = !ghost() && (inside || band !== null);
+  const chosen = hud?.config.backgroundOpacity;
+  const solid = solidForced();
+  const tint = backgroundTint(chosen, solid, hovered);
+  const el = document.documentElement;
+  el.classList.toggle("strong-ink", needsStrongInk(chosen, solid));
+  el.classList.toggle("tinted", tint !== null);
+  if (tint === null) el.style.removeProperty("--tint");
+  else el.style.setProperty("--tint", `${tint}%`);
 }
 
 const iconCache = new Map<string, HTMLTemplateElement>();
@@ -581,6 +595,7 @@ function setBand(side: Side | null): void {
   band = side;
   if (side) root.dataset.band = side;
   root.classList.toggle("expanded", side !== null);
+  paintTint();
   syncSize(true);
 }
 
@@ -641,6 +656,8 @@ function applyConfig(next: Config, nextLang: Lang): void {
     root.classList.remove("expanded");
   }
   if (next.clickThrough && expanded !== null) collapse();
+  if (next.clickThrough || (next.pill && !wasPill)) inside = false;
+  paintTint();
   render();
   if (wasPill && !next.pill) {
     void resized.then(() => {
@@ -706,12 +723,14 @@ function onPointerUp(e: PointerEvent): void {
 function onHoverEnter(): void {
   inside = true;
   window.clearTimeout(leaveTimer);
+  paintTint();
   if (wantsHover(inside, band, dragging, pill(), ghost())) void hover(true);
 }
 
 function onHoverLeave(): void {
   inside = false;
   window.clearTimeout(leaveTimer);
+  paintTint();
   leaveTimer = window.setTimeout(() => void hover(false), LEAVE_DELAY);
 }
 
@@ -761,6 +780,7 @@ function wire(): void {
 }
 
 async function start(): Promise<void> {
+  onPaint(paintTint);
   wire();
   await listen<Snapshot>("snapshot", (e) => {
     snaps.set(e.payload.provider, e.payload);

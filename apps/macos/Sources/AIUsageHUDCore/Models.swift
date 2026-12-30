@@ -330,11 +330,13 @@ public struct Config: Codable, Equatable, Sendable {
     public var antigravityGroup: String?
     public var notifications: NotifyMode
     public var quietHours: QuietHours?
+    public var backgroundOpacity: Double?
 
     private enum CodingKeys: String, CodingKey {
         case providers, layout, compactWindows, display, resetFormat, appearance, highContrast, contentProtection
         case warnAt, critAt, language, topOffset, cliPaths, pinned, pill, shortcut, positions, lastMonitor
         case claudeStatusLine, antigravityGroup, clickThrough, lockPosition, edgeSnap, notifications, quietHours
+        case backgroundOpacity
     }
 
     public init(
@@ -362,7 +364,8 @@ public struct Config: Codable, Equatable, Sendable {
         claudeStatusLine: Bool = false,
         antigravityGroup: String? = nil,
         notifications: NotifyMode = .off,
-        quietHours: QuietHours? = nil
+        quietHours: QuietHours? = nil,
+        backgroundOpacity: Double? = nil
     ) {
         self.providers = providers
         self.layout = layout
@@ -389,6 +392,7 @@ public struct Config: Codable, Equatable, Sendable {
         self.antigravityGroup = antigravityGroup
         self.notifications = notifications
         self.quietHours = quietHours
+        self.backgroundOpacity = backgroundOpacity
     }
 
     public init(from decoder: Decoder) throws {
@@ -418,6 +422,7 @@ public struct Config: Codable, Equatable, Sendable {
         antigravityGroup = try? c.decodeIfPresent(String.self, forKey: .antigravityGroup)
         notifications = try c.decodeIfPresent(NotifyMode.self, forKey: .notifications) ?? .off
         quietHours = try? c.decodeIfPresent(QuietHours.self, forKey: .quietHours)
+        backgroundOpacity = try? c.decodeIfPresent(Double.self, forKey: .backgroundOpacity)
     }
 }
 

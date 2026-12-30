@@ -106,6 +106,7 @@ export interface Config {
   resetFormat: ResetFormat;
   appearance: Appearance;
   highContrast: boolean;
+  backgroundOpacity: number | null;
   contentProtection: boolean;
   clickThrough: boolean;
   lockPosition: boolean;
@@ -521,6 +522,20 @@ export function canDrag(config: Pick<Config, "clickThrough" | "lockPosition"> | 
 
 export function formatPercent(percent: number): string {
   return `${Math.round(percent)}%`;
+}
+
+export const OPACITY_MIN = 75;
+export const OPACITY_DEFAULT = 92;
+export const OPACITY_MAX = 100;
+
+export function backgroundTint(chosen: number | null | undefined, solid: boolean, hovered: boolean): number | null {
+  if (typeof chosen !== "number" || !(chosen >= OPACITY_MIN && chosen <= OPACITY_MAX)) return null;
+  return solid || hovered ? OPACITY_MAX : chosen;
+}
+
+export function needsStrongInk(chosen: number | null | undefined, solid: boolean): boolean {
+  const tint = backgroundTint(chosen, solid, false);
+  return tint !== null && tint < OPACITY_DEFAULT;
 }
 
 export function themeOf(

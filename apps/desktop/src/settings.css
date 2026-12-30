@@ -183,6 +183,22 @@ button:disabled {
   opacity: var(--disabled);
 }
 
+input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  accent-color: var(--normal);
+}
+
+input[type="range"]:disabled {
+  opacity: var(--disabled);
+}
+
+#opacity-value {
+  min-width: 5ch;
+  text-align: right;
+}
+
 #shortcut-value {
   flex: 1;
   min-width: 0;

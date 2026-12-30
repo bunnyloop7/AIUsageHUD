@@ -479,6 +479,64 @@ public func hudOpacity(_ config: Config, contrast: Bool, reduceTransparency: Boo
     config.clickThrough && !contrast && !reduceTransparency ? ghostOpacity : 1
 }
 
+public let opacityRange: ClosedRange<Double> = 75...100
+public let opacityDefault = 92.0
+
+public func backgroundTint(_ chosen: Double?, solid: Bool, hovered: Bool) -> Double? {
+    guard let chosen, opacityRange.contains(chosen) else { return nil }
+    return solid || hovered ? opacityRange.upperBound : chosen
+}
+
+public func needsStrongInk(_ chosen: Double?, solid: Bool) -> Bool {
+    backgroundTint(chosen, solid: solid, hovered: false).map { $0 < opacityDefault } ?? false
+}
+
+public struct StrongInk: Equatable, Sendable {
+    public var text2, short, long, warn, danger, blocked, reset, selected: UInt32
+    public var selectedAlpha: Double
+
+    public init(
+        text2: UInt32, short: UInt32, long: UInt32, warn: UInt32, danger: UInt32, blocked: UInt32, reset: UInt32,
+        selected: UInt32, selectedAlpha: Double
+    ) {
+        self.text2 = text2
+        self.short = short
+        self.long = long
+        self.warn = warn
+        self.danger = danger
+        self.blocked = blocked
+        self.reset = reset
+        self.selected = selected
+        self.selectedAlpha = selectedAlpha
+    }
+
+    public static let light = StrongInk(
+        text2: 0x48484E, short: 0x024C74, long: 0x7B1585, warn: 0x6E3B00,
+        danger: 0x8C1B13, blocked: 0x8B1414, reset: 0x11522A, selected: 0xFFFFFF, selectedAlpha: 0.35
+    )
+
+    public static let dark = StrongInk(
+        text2: 0xCECED3, short: 0x8FD9FF, long: 0xE6C0FF, warn: 0xFCCB4B,
+        danger: 0xFFBFBF, blocked: 0xFFD0D0, reset: 0x7EE8A5, selected: 0x000000, selectedAlpha: 0.2
+    )
+}
+
+public struct OpacityControl: Equatable, Sendable {
+    public var value: Double
+    public var disabled: Bool
+    public var resettable: Bool
+
+    public init(value: Double, disabled: Bool, resettable: Bool) {
+        self.value = value
+        self.disabled = disabled
+        self.resettable = resettable
+    }
+}
+
+public func opacityControl(_ chosen: Double?, solid: Bool) -> OpacityControl {
+    OpacityControl(value: chosen ?? opacityDefault, disabled: solid, resettable: chosen != nil)
+}
+
 public func themeOf(_ appearance: Appearance, _ highContrast: Bool, _ systemDark: Bool, _ systemContrast: Bool) -> Theme {
     Theme(
         dark: appearance == .dark || (appearance == .auto && systemDark),

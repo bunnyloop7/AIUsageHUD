@@ -26,7 +26,8 @@ pub const DEFAULT_SHORTCUT: &str = if cfg!(target_os = "macos") {
 const MAX_TOP_OFFSET: f64 = 1000.0;
 const MAX_SHORTCUT: usize = 64;
 const MAX_GROUP: usize = 128;
-const KNOWN: [&str; 27] = [
+const OPACITY: std::ops::RangeInclusive<f64> = 75.0..=100.0;
+const KNOWN: [&str; 28] = [
     "version",
     "providers",
     "layout",
@@ -54,6 +55,7 @@ const KNOWN: [&str; 27] = [
     "antigravityGroup",
     "notifications",
     "quietHours",
+    "backgroundOpacity",
 ];
 const READ_ONLY: [&str; 4] = ["version", "pill", "positions", "lastMonitor"];
 
@@ -216,6 +218,7 @@ pub struct HudConfig {
     pub antigravity_group: Option<String>,
     pub notifications: NotifyMode,
     pub quiet_hours: Option<QuietHours>,
+    pub background_opacity: Option<f64>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -259,6 +262,7 @@ impl Default for HudConfig {
             antigravity_group: None,
             notifications: NotifyMode::default(),
             quiet_hours: None,
+            background_opacity: None,
             extra: Map::new(),
         }
     }
@@ -392,6 +396,7 @@ impl HudConfig {
                 .get("quietHours")
                 .and_then(|v| quiet_patch(v).ok())
                 .unwrap_or(d.quiet_hours),
+            background_opacity: field(obj, "backgroundOpacity", |v: &f64| OPACITY.contains(v)),
             extra: obj
                 .iter()
                 .filter(|(k, _)| !KNOWN.contains(&k.as_str()))
@@ -427,6 +432,7 @@ impl HudConfig {
                 "antigravityGroup" => group_patch(value).map(|v| next.antigravity_group = v),
                 "notifications" => parse(value).map(|v| next.notifications = v),
                 "quietHours" => quiet_patch(value).map(|v| next.quiet_hours = v),
+                "backgroundOpacity" => opacity_patch(value).map(|v| next.background_opacity = v),
                 "cliPaths" => cli_patch(value, &mut next.cli_paths, &mut errors),
                 k if READ_ONLY.contains(&k) => Err(Invalid::ReadOnly),
                 _ => Err(Invalid::Unknown),
@@ -524,6 +530,13 @@ fn ranged(value: &Value, ok: impl Fn(f64) -> bool) -> Result<f64, Invalid> {
     } else {
         Err(Invalid::Range)
     }
+}
+
+fn opacity_patch(value: &Value) -> Result<Option<f64>, Invalid> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    ranged(value, |v| OPACITY.contains(&v)).map(Some)
 }
 
 fn provider_patch(
@@ -1262,6 +1275,50 @@ mod tests {
         );
         assert_eq!(check_program("  "), Ok(None));
         remove(&store);
+    }
+
+    #[test]
+    fn background_opacity_is_optional_bounded_saved_and_reset() {
+        let d = HudConfig::default();
+        assert_eq!(d.background_opacity, None);
+        let patch = |v: Value| v.as_object().cloned().unwrap();
+        for good in [75.0, 80.5, 92.0, 100.0] {
+            let set = d
+                .patched(&patch(json!({"backgroundOpacity": good})))
+                .unwrap();
+            assert_eq!(set.background_opacity, Some(good));
+            let saved: Value = serde_json::from_str(&set.to_json()).unwrap();
+            assert_eq!(saved["backgroundOpacity"], good);
+            assert_eq!(HudConfig::from_value(&saved), set);
+            assert!(set.extra.is_empty());
+            let reset = set
+                .patched(&patch(json!({"backgroundOpacity": null})))
+                .unwrap();
+            assert_eq!(reset, d);
+        }
+        for (bad, why) in [
+            (json!(74.9), Invalid::Range),
+            (json!(100.1), Invalid::Range),
+            (json!(0), Invalid::Range),
+            (json!(-80), Invalid::Range),
+            (json!("80"), Invalid::Type),
+            (json!(true), Invalid::Type),
+            (json!([80]), Invalid::Type),
+        ] {
+            assert_eq!(
+                d.patched(&patch(json!({"backgroundOpacity": bad}))),
+                Err(Rejected::from([("backgroundOpacity".into(), why)]))
+            );
+        }
+        for odd in [json!(74), json!(101), json!("80"), json!(null), json!({})] {
+            let c = HudConfig::from_value(&json!({"backgroundOpacity": odd}));
+            assert_eq!(c.background_opacity, None);
+            assert!(c.extra.is_empty());
+        }
+        assert_eq!(
+            HudConfig::from_value(&json!({"version": 1})).background_opacity,
+            None
+        );
     }
 
     #[test]
