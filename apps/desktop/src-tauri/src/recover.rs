@@ -5,6 +5,7 @@ const QUICK: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Loss {
+    #[cfg_attr(not(windows), allow(dead_code))]
     Page,
     Browser,
 }

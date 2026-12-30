@@ -730,7 +730,10 @@ function onPointerUp(e: PointerEvent): void {
   if (root.hasPointerCapture(e.pointerId)) root.releasePointerCapture(e.pointerId);
   void invoke("drag_move", { free })
     .then(() => invoke<Side | null>("drag_end", { free }))
-    .then((side) => setBand(side));
+    .then((side) => {
+      setBand(side);
+      syncSize(true);
+    });
 }
 
 function onHoverEnter(): void {

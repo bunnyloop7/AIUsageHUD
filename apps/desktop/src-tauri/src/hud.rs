@@ -312,6 +312,9 @@ fn build(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     #[cfg(target_os = "macos")]
     let builder = builder.accept_first_mouse(true);
     let hud = builder.build()?;
+    if !platform::exists(&hud) {
+        return Err(tauri::Error::WindowNotFound);
+    }
     if protect {
         let _ = hud.set_content_protected(true);
     }
@@ -341,20 +344,21 @@ fn lost(app: &AppHandle, label: &str, loss: Loss) {
     let Some(shell) = app.try_state::<Shell>() else {
         return;
     };
-    let (app, label) = (app.clone(), label.to_string());
+    let app = app.clone();
     match loss {
         Loss::Page => {
             let Some(wait) = shell.recovery().reload(Instant::now()) else {
                 return;
             };
+            let Some(lost) = app.get_webview_window(label) else {
+                return;
+            };
             thread::spawn(move || {
                 thread::sleep(wait);
-                if label == LABEL {
+                if lost.label() == LABEL {
                     settle(&app);
                 }
-                if let Some(w) = app.get_webview_window(&label) {
-                    let _ = w.reload();
-                }
+                let _ = lost.reload();
             });
         }
         Loss::Browser => {
@@ -403,10 +407,15 @@ fn rebuild(app: &AppHandle) {
                 finish(&inner, &hud);
                 follow_fullscreen(&inner);
             });
+            // No window heard a wake or unlock while the HUD was away.
+            if let Some(hub) = hub(app) {
+                hub.set_cause(Cause::Sleep, false);
+                hub.set_cause(Cause::Lock, false);
+            }
         }
         Err(e) => {
-            eprintln!("the HUD window could not be rebuilt: {e}");
-            lost(app, LABEL, Loss::Browser);
+            eprintln!("the HUD window could not be rebuilt, restarting: {e}");
+            app.request_restart();
         }
     }
 }
