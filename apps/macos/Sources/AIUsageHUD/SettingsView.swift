@@ -252,6 +252,7 @@ struct SettingsView: View {
                     check("clickThrough", "settings.clickThrough", store.config.clickThrough, note: store.t("settings.clickThrough.note.macos"))
                     check("lockPosition", "settings.lockPosition", store.config.lockPosition, note: store.t("settings.lockPosition.note"))
                     check("edgeSnap", "settings.edgeSnap", store.config.edgeSnap, note: store.t("settings.edgeSnap.note"))
+                    check("hideInFullscreen", "settings.hideInFullscreen", store.config.hideInFullscreen, note: store.t("settings.hideInFullscreen.note.macos"))
                     shortcutField
                     VStack(alignment: .leading, spacing: 4) {
                         Toggle(store.t("settings.autostart"), isOn: Binding(

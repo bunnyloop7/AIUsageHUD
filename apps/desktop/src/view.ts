@@ -111,6 +111,7 @@ export interface Config {
   clickThrough: boolean;
   lockPosition: boolean;
   edgeSnap: boolean;
+  hideInFullscreen: boolean;
   warnAt: number;
   critAt: number;
   language: "auto" | Lang;

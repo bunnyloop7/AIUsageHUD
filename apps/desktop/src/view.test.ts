@@ -424,6 +424,15 @@ test("edge snapping is labelled in both languages and names the Shift escape", (
   assert.notEqual(table.ko["settings.edgeSnap"], table.en["settings.edgeSnap"]);
 });
 
+test("fullscreen auto-hide is labelled in both languages for both systems", () => {
+  const table = strings as Record<string, Record<string, string>>;
+  const keys = ["settings.hideInFullscreen", "settings.hideInFullscreen.note.windows", "settings.hideInFullscreen.note.macos"];
+  for (const lang of ["ko", "en"]) {
+    for (const key of keys) assert.ok(table[lang][key]?.trim(), `${lang}:${key}`);
+  }
+  for (const key of keys) assert.notEqual(table.ko[key], table.en[key]);
+});
+
 type Rgba = [number, number, number, number];
 const themeCss = readFileSync(new URL("./theme.css", import.meta.url), "utf8");
 

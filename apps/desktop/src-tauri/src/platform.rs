@@ -35,6 +35,8 @@ pub struct Accessibility {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Signal {
     Display,
+    #[cfg(windows)]
+    Foreground,
     Sleep(bool),
     Lock(bool),
     ScreenSleep(bool),
@@ -91,6 +93,8 @@ pub use self::mac::*;
 #[cfg(windows)]
 mod windows {
     use super::{Accessibility, Material, OnSignal, Rect, Signal, tool_style};
+    use aiusage_shell::fullscreen::{self, Foreground};
+    use std::cell::RefCell;
     use std::sync::OnceLock;
     use tauri::{AppHandle, Monitor, WebviewWindow};
     use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
@@ -104,7 +108,11 @@ mod windows {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
     use windows_sys::Win32::Graphics::Dwm::{
-        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
+        DWMWA_CLOAKED, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmGetWindowAttribute,
+        DwmSetWindowAttribute,
+    };
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
     };
     use windows_sys::Win32::System::Power::{
         POWERBROADCAST_SETTING, RegisterPowerSettingNotification,
@@ -114,23 +122,32 @@ mod windows {
     };
     use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
     use windows_sys::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
+    use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
     use windows_sys::Win32::UI::Shell::{
         DefSubclassProc, NIF_INFO, NIIF_INFO, NIIF_RESPECT_QUIET_TIME, NIM_MODIFY, NOTIFYICONDATAW,
         SetWindowSubclass, Shell_NotifyIconW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        DEVICE_NOTIFY_WINDOW_HANDLE, GWL_EXSTYLE, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOP,
-        HWND_TOPMOST, IsWindowVisible, MA_NOACTIVATE, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
-        PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE, SPI_SETWORKAREA, STYLESTRUCT, SW_HIDE,
-        SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_DISPLAYCHANGE,
-        WM_MOUSEACTIVATE, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_STYLECHANGING,
-        WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+        DEVICE_NOTIFY_WINDOW_HANDLE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_SYSTEM_FOREGROUND,
+        GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW,
+        GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsIconic,
+        IsWindowVisible, IsZoomed, MA_NOACTIVATE, OBJID_WINDOW, PBT_APMRESUMEAUTOMATIC,
+        PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE, SPI_SETWORKAREA, STYLESTRUCT,
+        SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+        WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_DISPLAYCHANGE, WM_MOUSEACTIVATE,
+        WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_STYLECHANGING, WM_WTSSESSION_CHANGE, WS_CAPTION,
+        WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
     };
 
     const CAPTURE_EXCLUSION_BUILD: u32 = 19041;
     const LANG_KOREAN: u16 = 0x12;
     const SUBCLASS_ID: usize = 0x4855_4400;
+
+    thread_local! {
+        static SIGNAL: RefCell<Option<OnSignal>> = const { RefCell::new(None) };
+        static HOOKS: RefCell<Vec<HWINEVENTHOOK>> = const { RefCell::new(Vec::new()) };
+    }
 
     fn build() -> u32 {
         static BUILD: OnceLock<u32> = OnceLock::new();
@@ -242,6 +259,7 @@ mod windows {
         let Some(hwnd) = handle(window) else {
             return;
         };
+        SIGNAL.set(Some(on.clone()));
         let data = Box::into_raw(Box::new(on)) as usize;
         unsafe {
             SetWindowSubclass(hwnd, Some(subclass), SUBCLASS_ID, data);
@@ -260,6 +278,123 @@ mod windows {
             );
         }
         enforce_style(hwnd);
+    }
+
+    unsafe extern "system" fn foreground_changed(
+        _hook: HWINEVENTHOOK,
+        event: u32,
+        hwnd: HWND,
+        object: i32,
+        child: i32,
+        _thread: u32,
+        _time: u32,
+    ) {
+        if event == EVENT_OBJECT_LOCATIONCHANGE
+            && (object != OBJID_WINDOW || child != 0 || hwnd != unsafe { GetForegroundWindow() })
+        {
+            return;
+        }
+        if let Some(on) = SIGNAL.with_borrow(Clone::clone) {
+            on(Signal::Foreground);
+        }
+    }
+
+    pub fn watch_fullscreen(_window: &WebviewWindow, on: bool) {
+        HOOKS.with_borrow_mut(|hooks| {
+            if !on {
+                for hook in hooks.drain(..) {
+                    unsafe { UnhookWinEvent(hook) };
+                }
+                return;
+            }
+            if !hooks.is_empty() {
+                return;
+            }
+            for event in [EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_LOCATIONCHANGE] {
+                let hook = unsafe {
+                    SetWinEventHook(
+                        event,
+                        event,
+                        std::ptr::null_mut(),
+                        Some(foreground_changed),
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                    )
+                };
+                if hook.is_null() {
+                    eprintln!("full-screen windows could not be watched");
+                } else {
+                    hooks.push(hook);
+                }
+            }
+        });
+    }
+
+    fn rect_of(r: windows_sys::Win32::Foundation::RECT) -> Rect {
+        Rect {
+            x: r.left,
+            y: r.top,
+            w: (r.right - r.left).max(0) as u32,
+            h: (r.bottom - r.top).max(0) as u32,
+        }
+    }
+
+    pub fn fullscreen_over(window: &WebviewWindow) -> Option<bool> {
+        let hud = handle(window)?;
+        let front = unsafe { GetForegroundWindow() };
+        if front.is_null() {
+            return None;
+        }
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..unsafe { std::mem::zeroed() }
+        };
+        let monitor = unsafe { MonitorFromWindow(hud, MONITOR_DEFAULTTONEAREST) };
+        let mut bounds = unsafe { std::mem::zeroed() };
+        if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0
+            || unsafe { GetWindowRect(front, &mut bounds) } == 0
+        {
+            return None;
+        }
+        let mut pid = 0u32;
+        let mut class = [0u16; 128];
+        let mut cloaked = 0u32;
+        let (length, style, zoomed) = unsafe {
+            GetWindowThreadProcessId(front, &mut pid);
+            DwmGetWindowAttribute(
+                front,
+                DWMWA_CLOAKED as u32,
+                (&raw mut cloaked).cast(),
+                size_of_val(&cloaked) as u32,
+            );
+            (
+                GetClassNameW(front, class.as_mut_ptr(), class.len() as i32),
+                GetWindowLongPtrW(front, GWL_STYLE) as u32,
+                IsZoomed(front) != 0,
+            )
+        };
+        let class = String::from_utf16_lossy(&class[..length.max(0) as usize]);
+        let front = Foreground {
+            class: &class,
+            own: pid == std::process::id(),
+            visible: cloaked == 0 && unsafe { IsWindowVisible(front) } != 0,
+            minimized: unsafe { IsIconic(front) } != 0,
+            maximized_with_caption: zoomed && style & WS_CAPTION == WS_CAPTION,
+            rect: rect_of(bounds),
+        };
+        fullscreen::verdict(&front, rect_of(info.rcMonitor))
+    }
+
+    pub fn restore(window: &WebviewWindow, pinned: bool) {
+        let Some(hwnd) = handle(window) else {
+            return;
+        };
+        enforce_style(hwnd);
+        unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+        if pinned {
+            set_pinned(window, true);
+        }
     }
 
     pub fn show(window: &WebviewWindow, pinned: bool) {
@@ -635,6 +770,23 @@ mod mac {
         };
         view.addTrackingArea(&area);
         std::mem::forget(tracker);
+    }
+
+    pub fn watch_fullscreen(window: &WebviewWindow, on: bool) {
+        on_main(window, move |ns, _| {
+            let mut behavior = ns.collectionBehavior();
+            behavior.set(NSWindowCollectionBehavior::FullScreenAuxiliary, !on);
+            behavior.set(NSWindowCollectionBehavior::FullScreenNone, on);
+            ns.setCollectionBehavior(behavior);
+        });
+    }
+
+    pub fn fullscreen_over(_window: &WebviewWindow) -> Option<bool> {
+        None
+    }
+
+    pub fn restore(window: &WebviewWindow, pinned: bool) {
+        show(window, pinned);
     }
 
     fn join_spaces(ns: &NSWindow) {

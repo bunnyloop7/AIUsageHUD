@@ -62,7 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .store(in: &bag)
 
         observe()
-        hud.show()
+        hud.show(reveal: false)
     }
 
     private static func makeMainMenu() -> NSMenu {
@@ -128,6 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func observe() {
         let workspace = NSWorkspace.shared.notificationCenter
+        listen(workspace, NSWorkspace.activeSpaceDidChangeNotification) { $0.hud?.spaceChanged() }
         listen(workspace, NSWorkspace.willSleepNotification) { $0.power(.sleep, true) }
         listen(workspace, NSWorkspace.didWakeNotification) { $0.power(.sleep, false) }
         listen(workspace, NSWorkspace.screensDidSleepNotification) { $0.power(.display, true) }

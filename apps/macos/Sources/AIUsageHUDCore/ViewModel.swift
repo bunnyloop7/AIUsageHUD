@@ -473,6 +473,14 @@ public func snapsOnDrag(_ config: Config, shift: Bool) -> Bool {
     config.edgeSnap && !shift
 }
 
+public func joinsFullScreen(_ config: Config, revealed: Bool) -> Bool {
+    !config.hideInFullscreen || revealed
+}
+
+public func toggleHides(_ config: Config, visible: Bool, onActiveSpace: Bool) -> Bool {
+    visible && (!config.hideInFullscreen || onActiveSpace)
+}
+
 public let ghostOpacity = 0.78
 
 public func hudOpacity(_ config: Config, contrast: Bool, reduceTransparency: Bool) -> Double {

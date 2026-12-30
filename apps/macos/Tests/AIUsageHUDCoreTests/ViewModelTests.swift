@@ -976,6 +976,43 @@ private func listed(_ provider: String, _ name: String, _ percent: Double, left:
     }
 }
 
+@Test func fullscreenAutoHideIsOptInAndSurvivesEncoding() throws {
+    _ = stringsLoaded
+    #expect(!Config().hideInFullscreen)
+    let base = """
+    {"providers":[],"layout":"compact1Line","compactWindows":{},"display":"used","resetFormat":"countdown","appearance":"auto",
+    "highContrast":false,"contentProtection":false,"warnAt":70,"critAt":90,"language":"auto","topOffset":112,"cliPaths":{},
+    "pinned":true,"pill":false,"positions":{}
+    """
+    let old = try JSONDecoder().decode(Config.self, from: Data((base + "}").utf8))
+    #expect(!old.hideInFullscreen)
+    let on = try JSONDecoder().decode(Config.self, from: Data((base + #","hideInFullscreen":true}"#).utf8))
+    #expect(on.hideInFullscreen)
+    #expect(try JSONDecoder().decode(Config.self, from: JSONEncoder().encode(on)) == on)
+    for lang in Lang.allCases {
+        for key in ["settings.hideInFullscreen", "settings.hideInFullscreen.note.macos", "settings.hideInFullscreen.note.windows"] {
+            #expect(text(lang, key) != key)
+        }
+    }
+}
+
+@Test func theHudLeavesFullscreenSpacesOnlyWhenAskedAndNotRevealed() {
+    #expect(joinsFullScreen(Config(), revealed: false))
+    #expect(joinsFullScreen(Config(), revealed: true))
+    #expect(!joinsFullScreen(Config(hideInFullscreen: true), revealed: false))
+    #expect(joinsFullScreen(Config(hideInFullscreen: true), revealed: true))
+}
+
+@Test func togglingAHudThatIsOnAnotherSpaceShowsItInsteadOfHidingIt() {
+    #expect(!toggleHides(Config(), visible: false, onActiveSpace: true))
+    #expect(toggleHides(Config(), visible: true, onActiveSpace: true))
+    #expect(toggleHides(Config(), visible: true, onActiveSpace: false))
+    let auto = Config(hideInFullscreen: true)
+    #expect(!toggleHides(auto, visible: false, onActiveSpace: false))
+    #expect(toggleHides(auto, visible: true, onActiveSpace: true))
+    #expect(!toggleHides(auto, visible: true, onActiveSpace: false))
+}
+
 @Test func backgroundTintKeepsTheDefaultUntilChosen() {
     #expect(opacityRange == 75...100)
     #expect(opacityDefault == 92)

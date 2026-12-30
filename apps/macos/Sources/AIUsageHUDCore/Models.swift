@@ -316,6 +316,7 @@ public struct Config: Codable, Equatable, Sendable {
     public var clickThrough: Bool
     public var lockPosition: Bool
     public var edgeSnap: Bool
+    public var hideInFullscreen: Bool
     public var warnAt: Double
     public var critAt: Double
     public var language: Language
@@ -336,7 +337,7 @@ public struct Config: Codable, Equatable, Sendable {
         case providers, layout, compactWindows, display, resetFormat, appearance, highContrast, contentProtection
         case warnAt, critAt, language, topOffset, cliPaths, pinned, pill, shortcut, positions, lastMonitor
         case claudeStatusLine, antigravityGroup, clickThrough, lockPosition, edgeSnap, notifications, quietHours
-        case backgroundOpacity
+        case backgroundOpacity, hideInFullscreen
     }
 
     public init(
@@ -365,7 +366,8 @@ public struct Config: Codable, Equatable, Sendable {
         antigravityGroup: String? = nil,
         notifications: NotifyMode = .off,
         quietHours: QuietHours? = nil,
-        backgroundOpacity: Double? = nil
+        backgroundOpacity: Double? = nil,
+        hideInFullscreen: Bool = false
     ) {
         self.providers = providers
         self.layout = layout
@@ -393,6 +395,7 @@ public struct Config: Codable, Equatable, Sendable {
         self.notifications = notifications
         self.quietHours = quietHours
         self.backgroundOpacity = backgroundOpacity
+        self.hideInFullscreen = hideInFullscreen
     }
 
     public init(from decoder: Decoder) throws {
@@ -408,6 +411,7 @@ public struct Config: Codable, Equatable, Sendable {
         clickThrough = try c.decodeIfPresent(Bool.self, forKey: .clickThrough) ?? false
         lockPosition = try c.decodeIfPresent(Bool.self, forKey: .lockPosition) ?? false
         edgeSnap = try c.decodeIfPresent(Bool.self, forKey: .edgeSnap) ?? false
+        hideInFullscreen = try c.decodeIfPresent(Bool.self, forKey: .hideInFullscreen) ?? false
         warnAt = try c.decode(Double.self, forKey: .warnAt)
         critAt = try c.decode(Double.self, forKey: .critAt)
         language = try c.decode(Language.self, forKey: .language)

@@ -27,7 +27,7 @@ const MAX_TOP_OFFSET: f64 = 1000.0;
 const MAX_SHORTCUT: usize = 64;
 const MAX_GROUP: usize = 128;
 const OPACITY: std::ops::RangeInclusive<f64> = 75.0..=100.0;
-const KNOWN: [&str; 28] = [
+const KNOWN: [&str; 29] = [
     "version",
     "providers",
     "layout",
@@ -41,6 +41,7 @@ const KNOWN: [&str; 28] = [
     "clickThrough",
     "lockPosition",
     "edgeSnap",
+    "hideInFullscreen",
     "warnAt",
     "critAt",
     "language",
@@ -204,6 +205,7 @@ pub struct HudConfig {
     pub click_through: bool,
     pub lock_position: bool,
     pub edge_snap: bool,
+    pub hide_in_fullscreen: bool,
     pub warn_at: f64,
     pub crit_at: f64,
     pub language: Language,
@@ -248,6 +250,7 @@ impl Default for HudConfig {
             click_through: false,
             lock_position: false,
             edge_snap: false,
+            hide_in_fullscreen: false,
             warn_at: th.warn_at,
             crit_at: th.crit_at,
             language: Language::default(),
@@ -354,6 +357,7 @@ impl HudConfig {
             click_through: field(obj, "clickThrough", any).unwrap_or(d.click_through),
             lock_position: field(obj, "lockPosition", any).unwrap_or(d.lock_position),
             edge_snap: field(obj, "edgeSnap", any).unwrap_or(d.edge_snap),
+            hide_in_fullscreen: field(obj, "hideInFullscreen", any).unwrap_or(d.hide_in_fullscreen),
             warn_at,
             crit_at,
             language: field(obj, "language", any).unwrap_or(d.language),
@@ -422,6 +426,7 @@ impl HudConfig {
                 "clickThrough" => parse(value).map(|v| next.click_through = v),
                 "lockPosition" => parse(value).map(|v| next.lock_position = v),
                 "edgeSnap" => parse(value).map(|v| next.edge_snap = v),
+                "hideInFullscreen" => parse(value).map(|v| next.hide_in_fullscreen = v),
                 "pinned" => parse(value).map(|v| next.pinned = v),
                 "claudeStatusLine" => parse(value).map(|v| next.claude_status_line = v),
                 "warnAt" => ranged(value, |v| v > 0.0 && v < 100.0).map(|v| next.warn_at = v),
@@ -1382,6 +1387,34 @@ mod tests {
         assert!(!future.writable());
         assert_eq!((future.config.warn_at, future.config.pinned), (55.0, false));
         remove(&store);
+    }
+
+    #[test]
+    fn fullscreen_auto_hide_is_off_unless_a_saved_config_turns_it_on() {
+        let key = "hideInFullscreen";
+        let saved = |c: &HudConfig| -> Value { serde_json::from_str(&c.to_json()).unwrap() };
+        assert_eq!(saved(&HudConfig::default())[key], false);
+        assert_eq!(
+            saved(&HudConfig::from_value(
+                &json!({"version": 1, "edgeSnap": true})
+            ))[key],
+            false
+        );
+        assert_eq!(
+            saved(&HudConfig::from_value(&json!({"hideInFullscreen": "yes"})))[key],
+            false
+        );
+        let on = HudConfig::default()
+            .patched(json!({"hideInFullscreen": true}).as_object().unwrap())
+            .unwrap();
+        assert!(!on.extra.contains_key(key));
+        assert_eq!(saved(&on)[key], true);
+        assert_eq!(HudConfig::from_value(&saved(&on)), on);
+        assert_eq!(
+            on.patched(json!({"hideInFullscreen": 1}).as_object().unwrap())
+                .unwrap_err(),
+            Rejected::from([(key.to_string(), Invalid::Type)])
+        );
     }
 
     #[test]

@@ -1230,6 +1230,18 @@ mod tests {
     }
 
     #[test]
+    fn fullscreen_auto_hide_survives_a_restart() {
+        let store = scratch("fullscreen");
+        let hub = Hub::new(None, Some(store.clone()), quiet);
+        hub.patch(&patch(json!({"hideInFullscreen": true})))
+            .unwrap();
+        let again = Hub::new(None, Some(store.clone()), quiet);
+        let saved = serde_json::to_value(again.config()).unwrap();
+        assert_eq!(saved["hideInFullscreen"], true);
+        let _ = std::fs::remove_dir_all(store.dir());
+    }
+
+    #[test]
     fn only_one_tool_carries_the_star_and_it_moves_with_updates() {
         type Seen = Vec<(Option<SnapshotDTO>, Vec<SnapshotDTO>)>;
         let seen: Arc<Mutex<Seen>> = Arc::new(Mutex::new(Vec::new()));

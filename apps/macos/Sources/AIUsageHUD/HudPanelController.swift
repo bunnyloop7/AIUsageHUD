@@ -4,7 +4,10 @@ import Combine
 import SwiftUI
 
 final class HudPanel: NSPanel {
-    init() {
+    let joinsFullScreen: Bool
+
+    init(joinsFullScreen: Bool = true) {
+        self.joinsFullScreen = joinsFullScreen
         super.init(
             contentRect: NSRect(x: 0, y: 0, width: HudGeometry.width, height: 40),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -18,7 +21,7 @@ final class HudPanel: NSPanel {
         isMovable = false
         isReleasedWhenClosed = false
         animationBehavior = .none
-        collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary]
+        collectionBehavior = [.canJoinAllSpaces, .stationary, joinsFullScreen ? .fullScreenAuxiliary : .fullScreenNone]
         title = "AIUsageHUD"
     }
 
@@ -69,9 +72,10 @@ final class HudPanelController {
     static let maxSide: Double = 640
     static let leaveDelay: TimeInterval = 0.15
     static let dragThreshold: Double = 4
+    static let spaceSettle: TimeInterval = 0.1
 
     let store: AppStore
-    let panel = HudPanel()
+    private(set) var panel = HudPanel()
     var openSettings: () -> Void = {}
     var onVisibilityChange: () -> Void = {}
 
@@ -86,6 +90,7 @@ final class HudPanelController {
     private var leaveTimer: Timer?
     private var queued = false
     private var topOffset: Double?
+    private var revealed = false
     private var items: [HudItem] = [.hint]
     private var layout = HudGeometry.panel([.hint], native: false)
     private var bag = Set<AnyCancellable>()
@@ -252,6 +257,7 @@ final class HudPanelController {
         let config = store.config
         let level: NSWindow.Level = config.pinned ? .floating : .normal
         if panel.level != level { panel.level = level }
+        joinSpaces()
         let sharing: NSWindow.SharingType = config.contentProtection ? .none : .readOnly
         if panel.sharingType != sharing { panel.sharingType = sharing }
         let solid = !store.native || store.accessibility.reduceTransparency
@@ -419,14 +425,51 @@ final class HudPanelController {
         return true
     }
 
-    func show() {
+    func show(reveal: Bool = true) {
         place()
+        joinSpaces()
         panel.level = store.config.pinned ? .floating : .normal
         panel.orderFrontRegardless()
+        if reveal, store.config.hideInFullscreen {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.spaceSettle) { [weak self] in
+                MainActor.assumeIsolated { self?.revealIfAbsent() }
+            }
+        }
         onVisibilityChange()
     }
 
+    private func revealIfAbsent() {
+        guard store.config.hideInFullscreen, panel.isVisible, !panel.isOnActiveSpace else { return }
+        revealed = true
+        joinSpaces()
+    }
+
+    func spaceChanged() {
+        guard revealed else { return }
+        revealed = false
+        joinSpaces()
+    }
+
+    private func joinSpaces() {
+        if !store.config.hideInFullscreen { revealed = false }
+        let joins = joinsFullScreen(store.config, revealed: revealed)
+        guard grab == nil, joins != panel.joinsFullScreen else { return }
+        let old = panel
+        let next = HudPanel(joinsFullScreen: joins)
+        next.level = old.level
+        next.sharingType = old.sharingType
+        next.ignoresMouseEvents = old.ignoresMouseEvents
+        next.setFrame(old.frame, display: false)
+        let content = old.contentView
+        old.contentView = NSView()
+        next.contentView = content
+        panel = next
+        if old.isVisible { next.orderFrontRegardless() }
+        old.close()
+    }
+
     func hide() {
+        revealed = false
         store.collapseDetail()
         panel.orderOut(nil)
         leaveTimer?.invalidate()
@@ -438,7 +481,7 @@ final class HudPanelController {
     }
 
     func toggle() {
-        isVisible ? hide() : show()
+        toggleHides(store.config, visible: isVisible, onActiveSpace: panel.isOnActiveSpace) ? hide() : show()
     }
 
     func resetPosition() {

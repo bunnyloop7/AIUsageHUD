@@ -4,6 +4,7 @@ use crate::tray::Tray;
 use aiusage_core::config::{Invalid, Language, Rejected};
 use aiusage_core::providers::login_command;
 use aiusage_core::{HudConfig, ProviderId, SnapshotDTO};
+use aiusage_shell::fullscreen::{AutoHide, Turn};
 use aiusage_shell::hub::{Cause, Change, Hub};
 use aiusage_shell::i18n::Lang;
 use aiusage_shell::notice::Notification;
@@ -36,6 +37,7 @@ pub struct Shell {
     pub material: Material,
     frame: Mutex<Frame>,
     shown: AtomicBool,
+    auto_hide: Mutex<AutoHide>,
     shortcut_error: Mutex<Option<String>>,
     star: Mutex<Option<ProviderId>>,
 }
@@ -52,6 +54,7 @@ impl Shell {
                 grab: None,
             }),
             shown: AtomicBool::new(false),
+            auto_hide: Mutex::new(AutoHide::default()),
             shortcut_error: Mutex::new(None),
             star: Mutex::new(None),
         }
@@ -59,6 +62,12 @@ impl Shell {
 
     fn frame(&self) -> MutexGuard<'_, Frame> {
         self.frame.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn auto_hide(&self) -> MutexGuard<'_, AutoHide> {
+        self.auto_hide
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn shortcut_error(&self) -> Option<String> {
@@ -289,6 +298,9 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     }
     let handle = app.clone();
     platform::prepare(&hud, material, Arc::new(move |s| signal(&handle, s)));
+    if hub(app).is_some_and(|h| h.config().hide_in_fullscreen) {
+        platform::watch_fullscreen(&hud, true);
+    }
     place(app);
     Ok(())
 }
@@ -297,7 +309,16 @@ fn signal(app: &AppHandle, s: Signal) {
     let cause = match s {
         Signal::Display => {
             let inner = app.clone();
-            let _ = app.run_on_main_thread(move || place(&inner));
+            let _ = app.run_on_main_thread(move || {
+                place(&inner);
+                follow_fullscreen(&inner);
+            });
+            return;
+        }
+        #[cfg(windows)]
+        Signal::Foreground => {
+            let inner = app.clone();
+            let _ = app.run_on_main_thread(move || follow_fullscreen(&inner));
             return;
         }
         Signal::Sleep(on) => (Cause::Sleep, on),
@@ -360,7 +381,10 @@ pub fn publish_refresh(app: &AppHandle, pending: &[ProviderId]) {
 pub fn notify(app: &AppHandle, notice: &Notification) {
     let (handle, notice) = (app.clone(), notice.clone());
     let _ = app.run_on_main_thread(move || {
-        let visible = window(&handle).is_some_and(|w| platform::is_visible(&w));
+        let visible = window(&handle).is_some_and(|w| platform::is_visible(&w))
+            || handle
+                .try_state::<Shell>()
+                .is_some_and(|shell| shell.auto_hide().holding());
         if !notice.due(visible) {
             return;
         }
@@ -443,6 +467,10 @@ fn applied(app: &AppHandle, c: &Change) {
             }
         }
     }
+    if before.hide_in_fullscreen != after.hide_in_fullscreen {
+        let (inner, on) = (app.clone(), after.hide_in_fullscreen);
+        let _ = app.run_on_main_thread(move || fullscreen_setting(&inner, on));
+    }
     if before.shortcut != after.shortcut {
         register_shortcut(app, after.shortcut.as_deref());
     }
@@ -473,6 +501,9 @@ pub fn reset_position(app: &AppHandle) {
 
 pub fn show(app: &AppHandle) {
     if let (Some(hud), Some(hub)) = (window(app), hub(app)) {
+        if let Some(shell) = app.try_state::<Shell>() {
+            shell.auto_hide().shown_by_user();
+        }
         place(app);
         platform::show(&hud, hub.config().pinned);
     }
@@ -487,14 +518,64 @@ pub fn hide(app: &AppHandle) {
     let Some(hud) = window(app) else {
         return;
     };
-    platform::hide(&hud);
+    if let Some(shell) = app.try_state::<Shell>() {
+        shell.auto_hide().hidden_by_user();
+    }
+    conceal(app, &hud);
+}
+
+fn conceal(app: &AppHandle, hud: &WebviewWindow) {
+    platform::hide(hud);
     if let Some(shell) = app.try_state::<Shell>() {
         let frame = collapse(&mut shell.frame());
         if frame.grab.is_none() {
-            apply(&hud, frame);
+            apply(hud, frame);
         }
     }
     let _ = app.emit("hidden", ());
+}
+
+fn take_turn(app: &AppHandle, hud: &WebviewWindow, turn: Option<Turn>, pinned: bool) {
+    match turn {
+        Some(Turn::Hide) => conceal(app, hud),
+        Some(Turn::Restore) => {
+            place(app);
+            platform::restore(hud, pinned);
+        }
+        None => {}
+    }
+}
+
+fn follow_fullscreen(app: &AppHandle) {
+    let (Some(hud), Some(shell), Some(hub)) = (window(app), app.try_state::<Shell>(), hub(app))
+    else {
+        return;
+    };
+    let config = hub.config();
+    if !config.hide_in_fullscreen || shell.frame().grab.is_some() {
+        return;
+    }
+    let Some(covered) = platform::fullscreen_over(&hud) else {
+        return;
+    };
+    let turn = shell
+        .auto_hide()
+        .observe(covered, platform::is_visible(&hud));
+    take_turn(app, &hud, turn, config.pinned);
+}
+
+fn fullscreen_setting(app: &AppHandle, on: bool) {
+    let (Some(hud), Some(shell), Some(hub)) = (window(app), app.try_state::<Shell>(), hub(app))
+    else {
+        return;
+    };
+    platform::watch_fullscreen(&hud, on);
+    if on {
+        follow_fullscreen(app);
+    } else {
+        let turn = shell.auto_hide().release();
+        take_turn(app, &hud, turn, hub.config().pinned);
+    }
 }
 
 pub fn toggle(app: &AppHandle) {
@@ -649,6 +730,7 @@ pub fn resize_hud(
     }
     if !shell.shown.swap(true, Ordering::SeqCst) {
         platform::show(&window, hub.config().pinned);
+        follow_fullscreen(window.app_handle());
     }
     room(&frame, unit)
 }
@@ -770,9 +852,12 @@ pub fn drag_end(
     let side = frame
         .side
         .map(|_| placement::hover_side(settled, placement::band_px(unit), s.work));
-    let mut f = shell.frame();
-    f.home = Some((placement::anchor_of(settled), s.work));
-    f.side = side;
+    {
+        let mut f = shell.frame();
+        f.home = Some((placement::anchor_of(settled), s.work));
+        f.side = side;
+    }
+    follow_fullscreen(&app);
     side
 }
 

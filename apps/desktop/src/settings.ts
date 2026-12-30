@@ -363,6 +363,11 @@ function build(): void {
       ),
       check("lockPosition", "settings.lockPosition", t("settings.lockPosition.note")),
       check("edgeSnap", "settings.edgeSnap", t("settings.edgeSnap.note")),
+      check(
+        "hideInFullscreen",
+        "settings.hideInFullscreen",
+        t(s.platform === "macos" ? "settings.hideInFullscreen.note.macos" : "settings.hideInFullscreen.note.windows"),
+      ),
       el(
         "div",
         { class: "field" },
@@ -488,6 +493,7 @@ function update(): void {
   setValue("clickThrough", c.clickThrough);
   setValue("lockPosition", c.lockPosition);
   setValue("edgeSnap", c.edgeSnap);
+  setValue("hideInFullscreen", c.hideInFullscreen);
   setValue("claudeStatusLine", c.claudeStatusLine);
   setValue("notifications", c.notifications);
   setValue("quietHours", c.quietHours !== null);
