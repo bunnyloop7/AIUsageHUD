@@ -1,3 +1,4 @@
+use crate::recover::Loss;
 use aiusage_shell::placement::Rect;
 use tauri::{Monitor, WebviewWindow};
 
@@ -92,7 +93,7 @@ pub use self::mac::*;
 
 #[cfg(windows)]
 mod windows {
-    use super::{Accessibility, Material, OnSignal, Rect, Signal, tool_style};
+    use super::{Accessibility, Loss, Material, OnSignal, Rect, Signal, tool_style};
     use aiusage_shell::fullscreen::{self, Foreground};
     use std::cell::RefCell;
     use std::sync::OnceLock;
@@ -131,13 +132,14 @@ mod windows {
         DEVICE_NOTIFY_WINDOW_HANDLE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_SYSTEM_FOREGROUND,
         GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW,
         GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsIconic,
-        IsWindowVisible, IsZoomed, MA_NOACTIVATE, OBJID_WINDOW, PBT_APMRESUMEAUTOMATIC,
-        PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE, SPI_SETWORKAREA, STYLESTRUCT,
-        SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-        WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_DISPLAYCHANGE, WM_MOUSEACTIVATE,
-        WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_STYLECHANGING, WM_WTSSESSION_CHANGE, WS_CAPTION,
-        WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+        IsWindowVisible, IsZoomed, MA_NOACTIVATE, MB_ICONERROR, MB_OK, MB_SETFOREGROUND,
+        MessageBoxW, OBJID_WINDOW, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND,
+        PBT_POWERSETTINGCHANGE, SPI_SETWORKAREA, STYLESTRUCT, SW_HIDE, SW_SHOWNOACTIVATE,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+        SetWindowLongPtrW, SetWindowPos, ShowWindow, WINEVENT_OUTOFCONTEXT,
+        WINEVENT_SKIPOWNPROCESS, WM_DISPLAYCHANGE, WM_MOUSEACTIVATE, WM_POWERBROADCAST,
+        WM_SETTINGCHANGE, WM_STYLECHANGING, WM_WTSSESSION_CHANGE, WS_CAPTION, WTS_SESSION_LOCK,
+        WTS_SESSION_UNLOCK,
     };
 
     const CAPTURE_EXCLUSION_BUILD: u32 = 19041;
@@ -235,6 +237,52 @@ mod windows {
             on(signal);
         }
         unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+    }
+
+    pub fn watch_loss(window: &WebviewWindow, on: impl Fn(Loss) + Send + 'static) {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_PROCESS_FAILED_KIND,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+        };
+        use webview2_com::ProcessFailedEventHandler;
+        let _ = window.with_webview(move |view| {
+            let handler = ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                if let Some(args) = args {
+                    unsafe { args.ProcessFailedKind(&mut kind)? };
+                    match kind {
+                        COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => {
+                            on(Loss::Browser);
+                        }
+                        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => on(Loss::Page),
+                        _ => {}
+                    }
+                }
+                Ok(())
+            }));
+            let mut token = 0;
+            let watched = unsafe {
+                view.controller()
+                    .CoreWebView2()
+                    .and_then(|core| core.add_ProcessFailed(&handler, &mut token))
+            };
+            if let Err(e) = watched {
+                eprintln!("web view failures could not be watched: {e}");
+            }
+        });
+    }
+
+    pub fn alert(title: &str, body: &str) {
+        let text = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                text(body).as_ptr(),
+                text(title).as_ptr(),
+                MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
+            );
+        }
     }
 
     fn enforce_style(hwnd: HWND) {
@@ -638,7 +686,7 @@ mod windows {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::{Accessibility, Material, OnSignal, Rect, Signal};
+    use super::{Accessibility, Loss, Material, OnSignal, Rect, Signal};
     use block2::RcBlock;
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
@@ -711,6 +759,12 @@ mod mac {
             increase_contrast: workspace.accessibilityDisplayShouldIncreaseContrast(),
             reduce_motion: workspace.accessibilityDisplayShouldReduceMotion(),
         }
+    }
+
+    pub fn watch_loss(_window: &WebviewWindow, _on: impl Fn(Loss) + Send + 'static) {}
+
+    pub fn alert(title: &str, body: &str) {
+        eprintln!("{title}: {body}");
     }
 
     fn watch(center: &NSNotificationCenter, name: &NSNotificationName, act: impl Fn() + 'static) {

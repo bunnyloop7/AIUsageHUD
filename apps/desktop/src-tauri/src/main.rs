@@ -2,12 +2,13 @@
 
 mod hud;
 mod platform;
+mod recover;
 mod settings;
 mod tray;
 
 use aiusage_core::Store;
 use aiusage_shell::hub::{self, Hub};
-use aiusage_shell::i18n::Lang;
+use aiusage_shell::i18n::{self, Lang};
 use platform::Material;
 use std::path::Path;
 use std::sync::Arc;
@@ -15,8 +16,18 @@ use tauri::{Manager, RunEvent, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_global_shortcut::ShortcutState;
 
+fn quit(lang: Lang, key: &str, detail: &str) -> ! {
+    let body = i18n::text(lang, key).replace("{t}", detail);
+    platform::alert("AIUsageHUD", &body);
+    std::process::exit(1)
+}
+
 fn main() {
     let os_lang = Lang::from_locale(&platform::locale());
+    #[cfg(windows)]
+    if let Err(e) = tauri::webview_version() {
+        quit(os_lang, "start.noWebView", &e.to_string());
+    }
     let fixture = std::env::var_os("AIUSAGEHUD_FIXTURE").map(|p| hub::load_fixture(Path::new(&p)));
     let store = if fixture.is_none() {
         Store::open_default()
@@ -97,21 +108,27 @@ fn main() {
             let config = hub.config();
             let lang = app.state::<hud::Shell>().lang(&config);
             app.manage(tray::build(app.handle(), lang, &config)?);
-            hud::create(app.handle())?;
+            if let Err(e) = hud::create(app.handle()) {
+                quit(lang, "start.failed", &e.to_string());
+            }
             hud::register_shortcut(app.handle(), config.shortcut.as_deref());
             hub.start();
             Ok(())
         })
         .build(tauri::generate_context!());
     match built {
-        Ok(app) => app.run(|app, event| {
-            if let RunEvent::Exit = event
-                && let Some(hub) = app.try_state::<Arc<Hub>>()
-            {
-                hub.shutdown();
+        Ok(app) => app.run(|app, event| match event {
+            RunEvent::ExitRequested {
+                api, code: None, ..
+            } => api.prevent_exit(),
+            RunEvent::Exit => {
+                if let Some(hub) = app.try_state::<Arc<Hub>>() {
+                    hub.shutdown();
+                }
             }
+            _ => {}
         }),
-        Err(e) => eprintln!("AIUsageHUD failed to start: {e}"),
+        Err(e) => quit(os_lang, "start.failed", &e.to_string()),
     }
 }
 

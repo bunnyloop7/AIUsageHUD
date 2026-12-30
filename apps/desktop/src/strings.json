@@ -1,5 +1,7 @@
 {
   "ko": {
+    "start.noWebView": "Microsoft Edge WebView2 런타임을 찾지 못해 시작할 수 없습니다. https://developer.microsoft.com/microsoft-edge/webview2/ 에서 설치한 뒤 다시 실행하세요.",
+    "start.failed": "시작하지 못했습니다: {t}",
     "tray.toggle": "HUD 표시/숨기기",
     "tray.settings": "설정…",
     "tray.pin": "항상 위",
@@ -203,6 +205,8 @@
     "settings.notifications.macos": "처음 켤 때 macOS 알림 권한을 묻고 집중 모드를 따릅니다. 거부했거나 앱 번들이 아니거나 서명이 바뀌어 보낼 수 없으면 배지로만 알립니다."
   },
   "en": {
+    "start.noWebView": "The Microsoft Edge WebView2 Runtime was not found, so the app cannot start. Install it from https://developer.microsoft.com/microsoft-edge/webview2/ and open the app again.",
+    "start.failed": "The app could not start: {t}",
     "tray.toggle": "Show/Hide HUD",
     "tray.settings": "Settings…",
     "tray.pin": "Always on Top",

@@ -1,4 +1,5 @@
 use crate::platform::{self, Accessibility, Material, Signal};
+use crate::recover::{Loss, Recovery};
 use crate::settings;
 use crate::tray::Tray;
 use aiusage_core::config::{Invalid, Language, Rejected};
@@ -13,6 +14,8 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
 use tauri::{
     AppHandle, Emitter, Manager, Monitor, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
@@ -23,6 +26,8 @@ const WIDTH: f64 = 264.0;
 const START_HEIGHT: f64 = 140.0;
 const MIN_SIDE: f64 = 20.0;
 const MAX_SIDE: f64 = 640.0;
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
+const CLOSE_STEP: Duration = Duration::from_millis(20);
 
 #[derive(Clone, Copy)]
 struct Frame {
@@ -41,6 +46,7 @@ pub struct Shell {
     auto_hide: Mutex<AutoHide>,
     shortcut_error: Mutex<Option<String>>,
     star: Mutex<Option<ProviderId>>,
+    recovery: Mutex<Recovery>,
 }
 
 impl Shell {
@@ -59,6 +65,7 @@ impl Shell {
             auto_hide: Mutex::new(AutoHide::default()),
             shortcut_error: Mutex::new(None),
             star: Mutex::new(None),
+            recovery: Mutex::new(Recovery::default()),
         }
     }
 
@@ -70,6 +77,10 @@ impl Shell {
         self.auto_hide
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn recovery(&self) -> MutexGuard<'_, Recovery> {
+        self.recovery.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn shortcut_error(&self) -> Option<String> {
@@ -274,7 +285,12 @@ pub fn place(app: &AppHandle) {
 }
 
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
-    let material = app.state::<Shell>().material;
+    let hud = build(app)?;
+    finish(app, &hud);
+    Ok(())
+}
+
+fn build(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let (protect, ghost) = hub(app).map_or((false, false), |h| {
         let c = h.config();
         (c.content_protection, c.click_through)
@@ -302,13 +318,97 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     if ghost {
         platform::set_click_through(&hud, true);
     }
+    Ok(hud)
+}
+
+fn finish(app: &AppHandle, hud: &WebviewWindow) {
+    let material = app.state::<Shell>().material;
     let handle = app.clone();
-    platform::prepare(&hud, material, Arc::new(move |s| signal(&handle, s)));
+    platform::prepare(hud, material, Arc::new(move |s| signal(&handle, s)));
+    watch_loss(app, hud);
     if hub(app).is_some_and(|h| h.config().hide_in_fullscreen) {
-        platform::watch_fullscreen(&hud, true);
+        platform::watch_fullscreen(hud, true);
     }
     place(app);
-    Ok(())
+}
+
+pub fn watch_loss(app: &AppHandle, window: &WebviewWindow) {
+    let (handle, label) = (app.clone(), window.label().to_string());
+    platform::watch_loss(window, move |loss| lost(&handle, &label, loss));
+}
+
+fn lost(app: &AppHandle, label: &str, loss: Loss) {
+    let Some(shell) = app.try_state::<Shell>() else {
+        return;
+    };
+    let (app, label) = (app.clone(), label.to_string());
+    match loss {
+        Loss::Page => {
+            let Some(wait) = shell.recovery().reload(Instant::now()) else {
+                return;
+            };
+            thread::spawn(move || {
+                thread::sleep(wait);
+                if label == LABEL {
+                    settle(&app);
+                }
+                if let Some(w) = app.get_webview_window(&label) {
+                    let _ = w.reload();
+                }
+            });
+        }
+        Loss::Browser => {
+            let Some(wait) = shell.recovery().rebuild(Instant::now()) else {
+                return;
+            };
+            thread::spawn(move || {
+                thread::sleep(wait);
+                rebuild(&app);
+            });
+        }
+    }
+}
+
+fn settle(app: &AppHandle) {
+    let (Some(hud), Some(shell)) = (window(app), app.try_state::<Shell>()) else {
+        return;
+    };
+    let frame = {
+        let mut f = shell.frame();
+        f.grab = None;
+        collapse(&mut f)
+    };
+    apply(&hud, frame);
+}
+
+fn rebuild(app: &AppHandle) {
+    let shell = app.state::<Shell>();
+    settle(app);
+    if window(app).is_some_and(|w| platform::is_visible(&w)) {
+        shell.shown.store(false, Ordering::SeqCst);
+    }
+    for w in app.webview_windows().values() {
+        let _ = w.destroy();
+    }
+    let until = Instant::now() + CLOSE_WAIT;
+    while !app.webview_windows().is_empty() && Instant::now() < until {
+        thread::sleep(CLOSE_STEP);
+    }
+    let built = build(app);
+    shell.recovery().rebuilt();
+    match built {
+        Ok(hud) => {
+            let inner = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                finish(&inner, &hud);
+                follow_fullscreen(&inner);
+            });
+        }
+        Err(e) => {
+            eprintln!("the HUD window could not be rebuilt: {e}");
+            lost(app, LABEL, Loss::Browser);
+        }
+    }
 }
 
 fn signal(app: &AppHandle, s: Signal) {

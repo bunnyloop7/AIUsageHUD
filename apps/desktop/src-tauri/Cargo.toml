@@ -24,6 +24,7 @@ tauri-plugin-global-shortcut = "2.3"
 tauri-plugin-single-instance = "2.4"
 
 [target.'cfg(windows)'.dependencies]
+webview2-com = "0.38"
 windows-sys = { version = "0.101", features = [
     "Wdk_System_SystemServices",
     "Win32_Devices_Display",

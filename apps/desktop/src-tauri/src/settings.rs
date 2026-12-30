@@ -62,6 +62,7 @@ pub fn open(app: &AppHandle) {
         .build();
     match built {
         Ok(w) => {
+            hud::watch_loss(app, &w);
             platform::activate(app);
             let _ = w.set_focus();
         }
