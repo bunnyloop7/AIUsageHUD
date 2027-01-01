@@ -332,13 +332,14 @@ public struct Config: Codable, Equatable, Sendable {
     public var antigravityGroup: String?
     public var notifications: NotifyMode
     public var quietHours: QuietHours?
+    public var resetPing: Bool
     public var backgroundOpacity: Double?
 
     private enum CodingKeys: String, CodingKey {
         case providers, layout, compactWindows, display, resetFormat, appearance, highContrast, contentProtection
         case warnAt, critAt, language, topOffset, cliPaths, pinned, pill, shortcut, positions, lastMonitor
         case claudeStatusLine, antigravityGroup, clickThrough, lockPosition, edgeSnap, notifications, quietHours
-        case backgroundOpacity, hideInFullscreen, sharedUsageCache
+        case resetPing, backgroundOpacity, hideInFullscreen, sharedUsageCache
     }
 
     public init(
@@ -367,6 +368,7 @@ public struct Config: Codable, Equatable, Sendable {
         antigravityGroup: String? = nil,
         notifications: NotifyMode = .off,
         quietHours: QuietHours? = nil,
+        resetPing: Bool = true,
         backgroundOpacity: Double? = nil,
         hideInFullscreen: Bool = false,
         sharedUsageCache: Bool = false
@@ -396,6 +398,7 @@ public struct Config: Codable, Equatable, Sendable {
         self.antigravityGroup = antigravityGroup
         self.notifications = notifications
         self.quietHours = quietHours
+        self.resetPing = resetPing
         self.backgroundOpacity = backgroundOpacity
         self.hideInFullscreen = hideInFullscreen
         self.sharedUsageCache = sharedUsageCache
@@ -430,6 +433,7 @@ public struct Config: Codable, Equatable, Sendable {
         antigravityGroup = try? c.decodeIfPresent(String.self, forKey: .antigravityGroup)
         notifications = try c.decodeIfPresent(NotifyMode.self, forKey: .notifications) ?? .off
         quietHours = try? c.decodeIfPresent(QuietHours.self, forKey: .quietHours)
+        resetPing = try c.decodeIfPresent(Bool.self, forKey: .resetPing) ?? true
         backgroundOpacity = try? c.decodeIfPresent(Double.self, forKey: .backgroundOpacity)
     }
 }

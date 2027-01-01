@@ -125,6 +125,7 @@ export interface Config {
   antigravityGroup: string | null;
   notifications: NotifyMode;
   quietHours: QuietHours | null;
+  resetPing: boolean;
 }
 
 export interface DataRow {

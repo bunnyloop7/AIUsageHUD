@@ -246,6 +246,7 @@ struct SettingsView: View {
                     select("notifications", "settings.notifications.mode")
                     note(store.t("settings.notifications.macos"))
                     quietHours
+                    check("resetPing", "settings.resetPing", store.config.resetPing, note: store.t("settings.resetPing.note"))
                 }
                 section("settings.window") {
                     check("pinned", "settings.pinned", store.config.pinned)

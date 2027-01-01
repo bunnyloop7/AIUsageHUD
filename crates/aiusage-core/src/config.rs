@@ -27,7 +27,7 @@ const MAX_TOP_OFFSET: f64 = 1000.0;
 const MAX_SHORTCUT: usize = 64;
 const MAX_GROUP: usize = 128;
 const OPACITY: std::ops::RangeInclusive<f64> = 75.0..=100.0;
-const KNOWN: [&str; 30] = [
+const KNOWN: [&str; 31] = [
     "version",
     "providers",
     "layout",
@@ -57,6 +57,7 @@ const KNOWN: [&str; 30] = [
     "antigravityGroup",
     "notifications",
     "quietHours",
+    "resetPing",
     "backgroundOpacity",
 ];
 const READ_ONLY: [&str; 4] = ["version", "pill", "positions", "lastMonitor"];
@@ -222,6 +223,7 @@ pub struct HudConfig {
     pub antigravity_group: Option<String>,
     pub notifications: NotifyMode,
     pub quiet_hours: Option<QuietHours>,
+    pub reset_ping: bool,
     pub background_opacity: Option<f64>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -268,6 +270,7 @@ impl Default for HudConfig {
             antigravity_group: None,
             notifications: NotifyMode::default(),
             quiet_hours: None,
+            reset_ping: true,
             background_opacity: None,
             extra: Map::new(),
         }
@@ -404,6 +407,7 @@ impl HudConfig {
                 .get("quietHours")
                 .and_then(|v| quiet_patch(v).ok())
                 .unwrap_or(d.quiet_hours),
+            reset_ping: field(obj, "resetPing", any).unwrap_or(d.reset_ping),
             background_opacity: field(obj, "backgroundOpacity", |v: &f64| OPACITY.contains(v)),
             extra: obj
                 .iter()
@@ -442,6 +446,7 @@ impl HudConfig {
                 "antigravityGroup" => group_patch(value).map(|v| next.antigravity_group = v),
                 "notifications" => parse(value).map(|v| next.notifications = v),
                 "quietHours" => quiet_patch(value).map(|v| next.quiet_hours = v),
+                "resetPing" => parse(value).map(|v| next.reset_ping = v),
                 "backgroundOpacity" => opacity_patch(value).map(|v| next.background_opacity = v),
                 "cliPaths" => cli_patch(value, &mut next.cli_paths, &mut errors),
                 k if READ_ONLY.contains(&k) => Err(Invalid::ReadOnly),

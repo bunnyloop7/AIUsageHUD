@@ -8,9 +8,10 @@ use aiusage_core::pace::PACE_FILE;
 use aiusage_core::poll::SCAN_EVERY;
 use aiusage_core::providers::claude::STATUS_LINE_FILE;
 use aiusage_core::{
-    Alerts, Cache, HudConfig, Outcome, Pace, Poller, ProviderId, QueryOptions, SnapshotDTO, Start,
-    Store, UsageWindow, activity, apply_recommendations, decorate, discover, format_summary,
-    load_config, mark_resets, merge_snapshot, persist_locks, query, save_config, shared_cache,
+    Alerts, Cache, HudConfig, Outcome, Pace, PingTarget, Poller, ProviderId, QueryOptions,
+    RESET_PING_FILE, ResetPinger, SnapshotDTO, Start, Store, UsageWindow, activity,
+    apply_recommendations, decorate, discover, format_summary, load_config, mark_resets,
+    merge_snapshot, persist_locks, query, save_config, send_ping, shared_cache,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -94,6 +95,7 @@ struct Inner {
     cache: Cache,
     pace: Pace,
     alerts: Alerts,
+    reset_pinger: ResetPinger,
     next_scan: i64,
     rescan: bool,
     dirty: bool,
@@ -244,6 +246,7 @@ impl Hub {
         let mut cache = Cache::default();
         let mut pace = Pace::default();
         let mut alerts = Alerts::default();
+        let mut reset_pinger = ResetPinger::default();
         if let Some(list) = &fixture {
             for p in &mut config.providers {
                 p.enabled = list.iter().any(|s| s.provider == p.id);
@@ -276,6 +279,7 @@ impl Hub {
             cache = Cache::load(store);
             pace = Pace::load(store, now);
             alerts = Alerts::load(store);
+            reset_pinger = ResetPinger::load(store);
             persist_locks(store.path(LOCKS_FILE));
         }
         let snapshots = cache
@@ -298,6 +302,7 @@ impl Hub {
                 cache,
                 pace,
                 alerts,
+                reset_pinger,
                 next_scan: now,
                 rescan: false,
                 dirty: false,
@@ -389,6 +394,14 @@ impl Hub {
             && let Err(e) = alerts.save(store)
         {
             eprintln!("the {ALERTS_FILE} file could not be written: {e}");
+        }
+    }
+
+    fn save_reset_ping(&self, pinger: &ResetPinger) {
+        if let Some(store) = &self.store
+            && let Err(e) = pinger.save(store)
+        {
+            eprintln!("the {RESET_PING_FILE} file could not be written: {e}");
         }
     }
 
@@ -527,11 +540,26 @@ impl Hub {
             let (plan, paths, status, until) = {
                 let mut inner = self.lock();
                 inner.dirty = false;
-                let plan = inner.poller.poll(now_ms());
+                let now = now_ms();
+                if inner.config.reset_ping {
+                    for p in inner.reset_pinger.take_due_providers(now) {
+                        if inner.config.is_enabled(p) {
+                            inner.poller.nudge(p, now);
+                        }
+                    }
+                }
+                let plan = inner.poller.poll(now);
                 self.running.fetch_add(plan.start.len(), Ordering::SeqCst);
-                let until = plan
-                    .wake_at
-                    .map_or(inner.next_scan, |w| w.min(inner.next_scan));
+                let next_ping = inner
+                    .config
+                    .reset_ping
+                    .then(|| inner.reset_pinger.next_due_at(now))
+                    .flatten();
+                let until = [plan.wake_at, Some(inner.next_scan), next_ping]
+                    .into_iter()
+                    .flatten()
+                    .min()
+                    .unwrap_or(inner.next_scan);
                 (
                     plan.start,
                     inner.config.cli_paths.clone(),
@@ -623,10 +651,13 @@ impl Hub {
                     previous,
                 };
                 let fresh = query(start.provider, &opts);
-                hub.finish(start.provider, fresh);
+                let (pings, paths) = hub.finish(start.provider, fresh);
+                for target in pings {
+                    hub.spawn_reset_ping(target, paths.clone());
+                }
             });
         if spawned.is_err() {
-            self.finish(
+            let _ = self.finish(
                 start.provider,
                 SnapshotDTO::failed(
                     start.provider,
@@ -637,18 +668,71 @@ impl Hub {
         }
     }
 
-    fn finish(&self, provider: ProviderId, fresh: SnapshotDTO) {
+    fn finish(
+        &self,
+        provider: ProviderId,
+        fresh: SnapshotDTO,
+    ) -> (Vec<PingTarget>, BTreeMap<ProviderId, std::path::PathBuf>) {
         let now = now_ms();
         let outcome = Outcome::of(&fresh);
         let reset = fresh.next_reset(now);
-        self.store(fresh, true);
+        let pings = self.store(fresh, true);
         let mut inner = self.lock();
+        let paths = inner.config.cli_paths.clone();
         inner
             .poller
             .finished(provider, outcome, reset, jitter(), now_ms());
         self.running.fetch_sub(1, Ordering::SeqCst);
         self.poke(inner);
         self.report_refresh(false);
+        (pings, paths)
+    }
+
+    fn spawn_reset_ping(
+        self: &Arc<Self>,
+        target: PingTarget,
+        paths: BTreeMap<ProviderId, std::path::PathBuf>,
+    ) {
+        if self.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        let hub = Arc::clone(self);
+        let run_target = target.clone();
+        self.running.fetch_add(1, Ordering::SeqCst);
+        let spawned = thread::Builder::new()
+            .name(format!("reset-ping-{}", run_target.provider.as_str()))
+            .spawn(move || {
+                let _busy = Busy(&hub.running);
+                let outcome = send_ping(&run_target, &paths, Some(Arc::clone(&hub.cancel)));
+                if outcome.ok {
+                    eprintln!(
+                        "reset-ping {} ({}): sent",
+                        run_target.key,
+                        outcome.model.as_deref().unwrap_or("default")
+                    );
+                } else {
+                    eprintln!(
+                        "reset-ping {}: {} ({})",
+                        run_target.key,
+                        if outcome.skipped { "skipped" } else { "failed" },
+                        outcome.detail.as_deref().unwrap_or("unknown")
+                    );
+                }
+                let mut inner = hub.lock();
+                let now = now_ms();
+                if inner.reset_pinger.finish(&run_target, outcome.ok, now) {
+                    hub.save_reset_ping(&inner.reset_pinger);
+                }
+                if outcome.ok && !hub.closed.load(Ordering::SeqCst) {
+                    inner.poller.nudge(run_target.provider, now);
+                    hub.poke(inner);
+                }
+            });
+        if spawned.is_err() {
+            self.running.fetch_sub(1, Ordering::SeqCst);
+            let mut inner = self.lock();
+            inner.reset_pinger.finish(&target, false, now_ms());
+        }
     }
 
     pub fn refresh(&self) {
@@ -756,8 +840,8 @@ impl Hub {
         }
     }
 
-    fn store(&self, mut fresh: SnapshotDTO, merge: bool) {
-        let (merged, providers, all, notice) = {
+    fn store(&self, mut fresh: SnapshotDTO, merge: bool) -> Vec<PingTarget> {
+        let (merged, providers, all, notice, ping_targets) = {
             let mut inner = self.lock();
             let now = now_ms();
             if merge {
@@ -786,6 +870,19 @@ impl Hub {
             if observed.changed {
                 self.save_alerts(&inner.alerts);
             }
+            let reset_ping_enabled = inner.config.reset_ping;
+            let ping_targets = if self.fixture.is_none() && inner.config.is_enabled(merged.provider)
+            {
+                let res = inner
+                    .reset_pinger
+                    .observe(&merged, now, reset_ping_enabled, crit_at);
+                if res.changed {
+                    self.save_reset_ping(&inner.reset_pinger);
+                }
+                res.trigger
+            } else {
+                Vec::new()
+            };
             merged.alert = inner.alerts.kind_of(merged.provider);
             let notice = (self.fixture.is_none() && !observed.events.is_empty())
                 .then(|| {
@@ -811,7 +908,7 @@ impl Hub {
             merged.recommended_next = all
                 .iter()
                 .any(|s| s.provider == merged.provider && s.recommended_next);
-            (merged, inner.providers(), all, notice)
+            (merged, inner.providers(), all, notice, ping_targets)
         };
         self.emit(Some(&merged), &providers, &all);
         if let (Some(notice), Some(notify)) = (notice, &self.notify) {
@@ -821,6 +918,7 @@ impl Hub {
                 notify(&notice);
             }
         }
+        ping_targets
     }
 }
 

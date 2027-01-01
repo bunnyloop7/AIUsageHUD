@@ -20,6 +20,7 @@ pub struct Request {
     pub program: PathBuf,
     pub args: Vec<OsString>,
     pub env: Vec<(OsString, OsString)>,
+    pub env_remove: Vec<OsString>,
     pub timeout: Duration,
     pub cancel: Option<Arc<AtomicBool>>,
 }
@@ -34,6 +35,7 @@ impl Request {
             program: program.into(),
             args: args.into_iter().map(Into::into).collect(),
             env: Vec::new(),
+            env_remove: Vec::new(),
             timeout,
             cancel: None,
         }
@@ -41,6 +43,11 @@ impl Request {
 
     pub fn env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Request {
         self.env.push((key.into(), value.into()));
+        self
+    }
+
+    pub fn env_remove(mut self, key: impl Into<OsString>) -> Request {
+        self.env_remove.push(key.into());
         self
     }
 }
@@ -99,8 +106,11 @@ type Interaction<'a> = (&'a [String], &'a mut dyn FnMut(&str) -> Step);
 
 fn execute(request: &Request, mut interaction: Option<Interaction<'_>>) -> io::Result<Output> {
     let mut cmd = Command::new(&request.program);
-    cmd.args(&request.args)
-        .envs(request.env.iter().map(|(k, v)| (k, v)))
+    cmd.args(&request.args);
+    for key in &request.env_remove {
+        cmd.env_remove(key);
+    }
+    cmd.envs(request.env.iter().map(|(k, v)| (k, v)))
         .current_dir(std::env::temp_dir())
         .stdin(if interaction.is_some() {
             Stdio::piped()

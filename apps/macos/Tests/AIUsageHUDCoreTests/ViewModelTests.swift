@@ -1152,6 +1152,25 @@ private struct Shade {
     #expect(!Config().sharedUsageCache)
 }
 
+@Test func resetPingSettingDefaultsOnAndRoundTrips() throws {
+    _ = stringsLoaded
+    for lang in Lang.allCases {
+        #expect(text(lang, "settings.resetPing") != "settings.resetPing")
+        #expect(text(lang, "settings.resetPing.note") != "settings.resetPing.note")
+    }
+    let base = """
+    {"providers":[],"layout":"compact1Line","compactWindows":{},"display":"used","resetFormat":"countdown","appearance":"auto",
+     "highContrast":false,"contentProtection":true,"warnAt":75.0,"critAt":90.0,"language":"auto","topOffset":0.0,"cliPaths":{},
+     "pinned":false,"pill":false,"shortcut":null,"positions":{},"lastMonitor":null
+    """
+    let old = try JSONDecoder().decode(Config.self, from: Data((base + "}").utf8))
+    #expect(old.resetPing)
+    let off = try JSONDecoder().decode(Config.self, from: Data((base + #","resetPing":false}"#).utf8))
+    #expect(!off.resetPing)
+    #expect(try JSONDecoder().decode(Config.self, from: JSONEncoder().encode(off)) == off)
+    #expect(Config().resetPing)
+}
+
 private func readingSnapshot(_ observedAt: Int64?, stale: Bool = false, status: String = "ok", window: UsageWindow? = UsageWindow(usedPercent: 10)) -> Snapshot {
     Snapshot(provider: "codex", status: status, fiveHour: window, stale: stale, observedAt: observedAt)
 }

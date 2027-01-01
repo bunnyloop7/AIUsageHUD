@@ -2,7 +2,21 @@ use super::{Ctx, Parsed, contains_any, not_installed, parse_iso_ms, run_failure,
 use crate::model::{ProviderId, Slot, SnapshotDTO, Status, Trouble, TroubleSeverity, UsageWindow};
 use crate::runner::Output;
 use serde_json::Value;
+use std::collections::BTreeMap;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
+
+fn group_descriptions() -> &'static Mutex<BTreeMap<String, String>> {
+    static MAP: OnceLock<Mutex<BTreeMap<String, String>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+pub fn group_description(group: &str) -> Option<String> {
+    group_descriptions()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(group).cloned())
+}
 
 const USAGE_ARGS: &[&str] = &["usage", "--json"];
 const LEGACY_ARGS: &[&str] = &[
@@ -129,6 +143,11 @@ pub fn parse_usage(text: &str, now: i64) -> Parsed<Vec<Slot>> {
         .iter()
         .filter_map(|g| {
             let group = g.get("name").and_then(Value::as_str)?.to_string();
+            if let Some(desc) = g.get("description").and_then(Value::as_str)
+                && let Ok(mut map) = group_descriptions().lock()
+            {
+                map.insert(group.clone(), desc.to_string());
+            }
             let buckets = g.get("buckets").and_then(Value::as_array);
             let bucket = |window: &str| {
                 buckets?

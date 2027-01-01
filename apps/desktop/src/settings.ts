@@ -353,6 +353,7 @@ function build(): void {
         t(s.platform === "macos" ? "settings.notifications.macos" : "settings.notifications.windows"),
       ),
       quietHours(),
+      check("resetPing", "settings.resetPing", t("settings.resetPing.note")),
     ),
     section(
       "settings.window",
@@ -499,6 +500,7 @@ function update(): void {
   setValue("claudeStatusLine", c.claudeStatusLine);
   setValue("sharedUsageCache", c.sharedUsageCache);
   setValue("notifications", c.notifications);
+  setValue("resetPing", c.resetPing);
   setValue("quietHours", c.quietHours !== null);
   for (const edge of ["start", "end"] as const) {
     const input = find<HTMLInputElement>(`f-quiet-${edge}`);
