@@ -9,6 +9,7 @@
     "allow-refresh",
     "allow-set-pinned",
     "allow-set-pill",
+    "allow-quit-app",
     "allow-hide-hud",
     "allow-open-settings",
     "allow-resize-hud",

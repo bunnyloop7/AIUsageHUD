@@ -99,7 +99,8 @@ public enum HudGeometry {
     public static let toolSize: Double = 20
     public static let toolGap: Double = 1
     public static let toolbarPad: Double = 1
-    public static let toolCount = 5
+    public static let toolCount = 6
+    public static let quitSpacing: Double = 4
     public static let pillPad: Double = 12
     public static let pillGap: Double = 4
     public static let pillSep: Double = 1
@@ -281,7 +282,7 @@ public enum HudGeometry {
     }
 
     public static var toolbarWidth: Double {
-        Double(toolCount) * toolSize + Double(toolCount - 1) * toolGap + 2 * toolbarPad
+        Double(toolCount) * toolSize + Double(toolCount - 1) * toolGap + 2 * toolbarPad + quitSpacing
     }
 
     public static var toolbarHeight: Double { toolSize + 2 * toolbarPad }
@@ -292,7 +293,7 @@ public enum HudGeometry {
 
     public static func toolFrame(_ index: Int, _ side: Side) -> (x: Double, y: Double, w: Double, h: Double) {
         let left = width - toolbarWidth + toolbarPad + Double(index) * (toolSize + toolGap)
-        return (left, toolbarTop(side) + toolbarPad, toolSize, toolSize)
+        return (left + (index > 0 ? quitSpacing : 0), toolbarTop(side) + toolbarPad, toolSize, toolSize)
     }
 
     public static func pillItemWidth(text: Double, icon: Bool, urgent: Bool) -> Double {

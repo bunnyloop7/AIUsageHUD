@@ -4,6 +4,7 @@ fn main() {
         "refresh",
         "set_pinned",
         "set_pill",
+        "quit_app",
         "hide_hud",
         "open_settings",
         "resize_hud",

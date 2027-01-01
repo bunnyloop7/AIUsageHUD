@@ -107,6 +107,7 @@ final class HudPanelController {
             },
             collapse: { [weak self] in self?.store.setPill(true) },
             hide: { [weak self] in self?.hide() },
+            quit: { NSApp.terminate(nil) },
             refresh: { [weak self] in
                 guard let self, !self.store.refreshing else { return }
                 self.store.refresh()

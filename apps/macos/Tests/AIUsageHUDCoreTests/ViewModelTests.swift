@@ -379,9 +379,11 @@ private let m: Int64 = 60_000
     #expect(dual.height == 194 + 3 * 26)
     #expect(HudGeometry.panel([.hint], native: false).height == 38)
     #expect(HudGeometry.panel([.hint], native: true).height == 34)
-    #expect(HudGeometry.toolbarWidth == 106)
-    #expect(HudGeometry.toolFrame(0, .below) == (159, 3, 20, 20))
-    #expect(HudGeometry.toolFrame(4, .above).x == 243)
+    #expect(HudGeometry.toolbarWidth == 131)
+    #expect(HudGeometry.toolFrame(0, .below) == (134, 3, 20, 20))
+    #expect(HudGeometry.toolFrame(0, .above) == (134, 1, 20, 20))
+    #expect(HudGeometry.toolFrame(1, .below) == (159, 3, 20, 20))
+    #expect(HudGeometry.toolFrame(5, .above).x == 243)
     #expect(HudGeometry.pillJoin == 9 && HudGeometry.pillEdge == 24)
 }
 

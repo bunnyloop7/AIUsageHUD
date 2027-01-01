@@ -736,7 +736,7 @@ pub fn menu_action(app: &AppHandle, id: &str) {
                 hub.acknowledge(None);
             }
         }
-        "quit" => app.exit(0),
+        "quit" => quit_app(app.clone()),
         _ => {}
     }
 }
@@ -775,6 +775,11 @@ pub fn set_pill(app: AppHandle, shell: State<'_, Shell>, hub: State<'_, Arc<Hub>
     }
     hub.remember(|c| c.pill = pill);
     announce(&app, &hub.config());
+}
+
+#[tauri::command]
+pub fn quit_app(app: AppHandle) {
+    app.exit(0);
 }
 
 #[tauri::command]

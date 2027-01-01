@@ -117,7 +117,7 @@ struct Palette {
 
 enum Glyph {
     case warn, danger, blocked, reset, note, stale, urgent, star
-    case pin, pill, hide, refresh, settings, waiting
+    case quit, pin, pill, hide, refresh, settings, waiting
 
     init(_ tone: Tone) {
         switch tone {
@@ -130,7 +130,7 @@ enum Glyph {
 
     var box: CGFloat {
         switch self {
-        case .pin, .pill, .hide, .refresh, .settings, .waiting: return 14
+        case .quit, .pin, .pill, .hide, .refresh, .settings, .waiting: return 14
         default: return 10
         }
     }
@@ -180,6 +180,9 @@ enum Glyph {
                 (5, 0.8), (6.12, 3.86), (9.37, 3.98), (6.81, 5.99), (7.7, 9.12),
                 (5, 7.3), (2.3, 9.12), (3.19, 5.99), (0.63, 3.98), (3.88, 3.86),
             ], close: true)
+        case .quit:
+            p.addArc(center: CGPoint(x: 7, y: 7.5), radius: 4.75, startAngle: .degrees(-55), endAngle: .degrees(235), clockwise: false)
+            line([(7, 1.25), (7, 6.5)])
         case .pin:
             line([(5, 1.75), (9, 1.75), (8.4, 5.35), (10.75, 8), (3.25, 8), (5.6, 5.35)], close: true)
             line([(7, 8), (7, 12.25)])
@@ -297,6 +300,7 @@ struct HudActions {
     var togglePin: () -> Void
     var collapse: () -> Void
     var hide: () -> Void
+    var quit: () -> Void
     var refresh: () -> Void
     var settings: () -> Void
     var room: () -> Double
@@ -931,6 +935,7 @@ struct BandView: View {
     var body: some View {
         let native = store.native
         let tools: [(Glyph, String, () -> Void)] = [
+            (.quit, "tray.quit", actions.quit),
             (.pin, "ui.pin", actions.togglePin),
             (.pill, "ui.pill", actions.collapse),
             (.hide, "ui.hide.menubar", actions.hide),
@@ -956,11 +961,12 @@ struct BandView: View {
                             GlyphView(glyph: tool.0)
                         }
                     }
-                        .buttonStyle(ToolButtonStyle(palette: palette, hovered: !busy && store.hover == .tool(index), on: index == 0 && store.config.pinned, busy: busy))
+                        .buttonStyle(ToolButtonStyle(palette: palette, hovered: !busy && store.hover == .tool(index), on: tool.0 == .pin && store.config.pinned, busy: busy))
                         .disabled(busy)
                         .help(label)
                         .accessibilityLabel(label)
-                        .accessibilityValue(index == 0 ? (store.config.pinned ? "1" : "0") : "")
+                        .accessibilityValue(tool.0 == .pin ? (store.config.pinned ? "1" : "0") : "")
+                        .padding(.trailing, tool.0 == .quit ? HudGeometry.quitSpacing : 0)
                 }
             }
             .padding(HudGeometry.toolbarPad)

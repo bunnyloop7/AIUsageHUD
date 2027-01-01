@@ -111,6 +111,10 @@ body {
   color: var(--text-2);
 }
 
+#b-quit {
+  margin-right: 4px;
+}
+
 .tool:hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--hover);
   color: var(--text);

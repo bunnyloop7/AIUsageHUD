@@ -631,6 +631,7 @@ function scheduleMinute(): void {
 
 function labelButtons(platform: HudState["platform"]): void {
   const labels: [string, Key][] = [
+    ["b-quit", "tray.quit"],
     ["b-pin", "ui.pin"],
     ["b-pill", "ui.pill"],
     ["b-hide", platform === "macos" ? "ui.hide.menubar" : "ui.hide.tray"],
@@ -772,6 +773,7 @@ function wire(): void {
     },
     true,
   );
+  byId("b-quit").addEventListener("click", () => void invoke("quit_app"));
   pinBtn.addEventListener("click", () => void invoke("set_pinned", { pinned: !(hud?.config.pinned ?? true) }));
   byId("b-pill").addEventListener("click", () => void invoke("set_pill", { pill: true }));
   byId("b-hide").addEventListener("click", () => void invoke("hide_hud"));
