@@ -2,10 +2,10 @@ use crate::discover;
 use crate::model::{ProviderId, SnapshotDTO, Status, TroubleSeverity};
 use crate::providers::{antigravity, claude, codex};
 use crate::redact;
-use crate::runner::{self, Request};
+use crate::runner::{self, Request, Step};
 use crate::store::Store;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -41,8 +41,9 @@ const MAX_SHARED_ANCHOR_AGE_MS: i64 = 30 * 60_000;
 const NUDGE_MIN_GAP_MS: i64 = 5_000;
 const MAX_NUDGES_PER_DUE: u8 = 2;
 const PING_TIMEOUT: Duration = Duration::from_secs(45);
-const AGY_MODELS_TIMEOUT: Duration = Duration::from_secs(20);
-const AGY_MODELS_CACHE_TTL: Duration = Duration::from_secs(3600);
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(20);
+const HELP_TIMEOUT: Duration = Duration::from_secs(10);
+const DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(3600);
 
 pub const PING_WORDS: &[&str] = &[
     "hi", "hello", "hey", "no", "yes", "ok", "yo", "sup", "thanks", "cool", "nice", "good", "fine",
@@ -61,6 +62,12 @@ pub fn is_supported_provider(provider: ProviderId) -> bool {
         provider,
         ProviderId::Claude | ProviderId::Codex | ProviderId::Antigravity
     )
+}
+
+/// Excludes third-party Claude/GPT model groups in Antigravity from reset-ping.
+pub fn is_excluded_antigravity_group(group: &str) -> bool {
+    let trimmed = group.trim();
+    trimmed.is_empty() || has_token(trimmed, &["claude", "gpt", "3p"])
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -85,7 +92,7 @@ impl PingTarget {
             }),
             _ => {
                 let group = key.strip_prefix("antigravity|")?;
-                if group.is_empty() {
+                if is_excluded_antigravity_group(group) {
                     return None;
                 }
                 Some(PingTarget {
@@ -255,7 +262,7 @@ fn extract_samples(snap: &SnapshotDTO) -> Vec<WindowSample> {
             let Some(five) = slot.five_hour.as_ref() else {
                 continue;
             };
-            if slot.group.is_empty() || !seen.insert(slot.group.clone()) {
+            if is_excluded_antigravity_group(&slot.group) || !seen.insert(slot.group.clone()) {
                 continue;
             }
             let blocked = is_full(slot.seven_day.as_ref().map(|w| w.used_percent));
@@ -351,19 +358,29 @@ impl ResetPinger {
             .and_then(|v| v.get("version"))
             .and_then(Value::as_u64)
             .is_some_and(|v| v > VERSION);
-        let mut targets = value
+        let raw_targets = value
             .and_then(|v| PersistedFile::deserialize(v).ok())
             .filter(|f| f.version == VERSION)
             .map(|f| f.targets)
             .unwrap_or_default();
-        for entry in targets.values_mut() {
+        let before_len = raw_targets.len();
+        let mut targets = BTreeMap::new();
+        for (key, mut entry) in raw_targets {
+            if PingTarget::from_key(&key).is_none() {
+                continue;
+            }
             entry.migrate_legacy();
+            targets.insert(key, entry);
         }
-        ResetPinger {
+        let pinger = ResetPinger {
             targets,
             in_flight: BTreeSet::new(),
             frozen,
+        };
+        if pinger.targets.len() < before_len {
+            let _ = pinger.save(store);
         }
+        pinger
     }
 
     pub fn save(&self, store: &Store) -> io::Result<()> {
@@ -378,7 +395,8 @@ impl ResetPinger {
     }
 
     fn target_due_at(&self, key: &str, entry: &TargetState) -> Option<i64> {
-        if self.in_flight.contains(key) || entry.auth_blocked {
+        if PingTarget::from_key(key).is_none() || self.in_flight.contains(key) || entry.auth_blocked
+        {
             return None;
         }
         if let Some(verify_at) = entry.pending_verify_at {
@@ -653,7 +671,6 @@ impl ResetPinger {
                         }
                         let dr = resets_at.saturating_sub(probe_resets_at);
                         if dr.abs() <= PROBE_JITTER_MS {
-                            // `resets_at` stayed pinned -> timer IS ticking.
                             entry.active_resets_at = Some(resets_at);
                             entry.idle = None;
                             entry.consecutive_failures = 0;
@@ -757,29 +774,222 @@ fn base_request(
     req
 }
 
-pub fn claude_ping_args(prompt: &str) -> Vec<String> {
-    [
-        "-p",
-        prompt,
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--model",
-        "haiku",
-        "--effort",
-        "low",
-        "--system-prompt",
-        "Reply in one word.",
-        "--tools",
-        "",
-        "--strict-mcp-config",
-        "--setting-sources",
-        "project",
-        "--no-session-persistence",
-    ]
-    .into_iter()
-    .map(String::from)
-    .collect()
+fn effort_rank(effort: &str) -> Option<u8> {
+    match effort {
+        "off" => Some(0),
+        "none" => Some(1),
+        "minimal" | "min" => Some(2),
+        "low" => Some(3),
+        "medium" => Some(5),
+        "high" => Some(6),
+        "xhigh" => Some(7),
+        "max" => Some(8),
+        "ultra" => Some(9),
+        "persistent" => Some(10),
+        _ => None,
+    }
+}
+
+pub fn pick_lowest_effort<I, S>(levels: I) -> Option<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut cleaned: Vec<(u8, String)> = levels
+        .into_iter()
+        .filter_map(|raw| {
+            let e = raw.as_ref().trim().to_ascii_lowercase();
+            let rank = effort_rank(&e)?;
+            Some((rank, e))
+        })
+        .collect();
+    cleaned.sort();
+    cleaned.into_iter().next().map(|(_, e)| e)
+}
+
+pub fn parse_effort_choices(text: &str) -> Vec<String> {
+    let mut out = BTreeSet::new();
+    let lower = text.to_ascii_lowercase();
+    for needle in ["/effort", "--effort"] {
+        let mut start = 0;
+        while let Some(rel) = lower[start..].find(needle) {
+            let pos = start + rel + needle.len();
+            let slice = &lower[pos..lower.len().min(pos + 180)];
+            for (open, close) in [('<', '>'), ('(', ')')] {
+                let mut s = slice;
+                while let Some(o) = s.find(open) {
+                    let rest = &s[o + 1..];
+                    let Some(c) = rest.find(close) else {
+                        break;
+                    };
+                    let inner = &rest[..c];
+                    for tok in inner.split(['|', ',', '/', ' ', '\t']) {
+                        let t = tok.trim();
+                        if effort_rank(t).is_some() {
+                            out.insert(t.to_string());
+                        }
+                    }
+                    s = &rest[c + 1..];
+                }
+            }
+            start = pos;
+        }
+    }
+    out.into_iter().collect()
+}
+
+fn has_token(text: &str, words: &[&str]) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|tok| words.contains(&tok))
+}
+
+fn extract_claude_local_text(stdout: &str) -> String {
+    let mut parts = Vec::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        if let Some(s) = v.get("result").and_then(Value::as_str) {
+            parts.push(s.to_string());
+        }
+        if let Some(s) = v.get("local_command_source").and_then(Value::as_str) {
+            parts.push(s.to_string());
+        }
+    }
+    if parts.is_empty() {
+        stdout.to_string()
+    } else {
+        parts.join("\n")
+    }
+}
+
+pub fn parse_claude_available_models(text: &str) -> Vec<String> {
+    let plain = extract_claude_local_text(text);
+    let lower = plain.to_ascii_lowercase();
+    let Some(idx) = lower.find("available:") else {
+        return Vec::new();
+    };
+    let tail = &plain[idx + "available:".len()..];
+    let line = tail.split(['\n', '<']).next().unwrap_or("").trim();
+    let body = line
+        .strip_suffix("or a full model ID.")
+        .or_else(|| line.strip_suffix("or a full model ID"))
+        .unwrap_or(line);
+    body.split(',')
+        .filter_map(|raw| {
+            let tok = raw
+                .trim()
+                .trim_start_matches("or ")
+                .trim_end_matches('.')
+                .trim();
+            if tok.is_empty() || tok.chars().any(char::is_whitespace) {
+                None
+            } else {
+                Some(tok.to_string())
+            }
+        })
+        .collect()
+}
+
+/// Dynamically picks the lightest Claude Code model alias from `/model` output.
+/// Contains zero hardcoded vendor model names and fails closed (`None`) when ambiguous so 24/7
+/// pings never silently pick an expensive model:
+/// 1. Universal lightweight size/speed tokens (`nano|mini|micro|lite|flash|small|fast|tiny`), OR
+/// 2. When `[...]` long-context heavy siblings exist, the UNIQUE remaining non-heavy alias
+///    without a long-context sibling.
+pub fn pick_claude_ping_model(available: &[String]) -> Option<String> {
+    if available.is_empty() {
+        return None;
+    }
+    let long_context: BTreeSet<String> = available
+        .iter()
+        .filter_map(|a| a.split_once('[').map(|(base, _)| base.to_ascii_lowercase()))
+        .collect();
+    let plain_bases: BTreeSet<String> = available
+        .iter()
+        .filter(|a| !a.contains('['))
+        .map(|a| a.to_ascii_lowercase())
+        .collect();
+    let candidates: Vec<&String> = available
+        .iter()
+        .filter(|a| {
+            let l = a.to_ascii_lowercase();
+            if l.contains('[') || matches!(l.as_str(), "best" | "default" | "auto") {
+                return false;
+            }
+            if let Some(stem) = l.strip_suffix("plan")
+                && !stem.is_empty()
+                && plain_bases.contains(stem)
+            {
+                return false;
+            }
+            true
+        })
+        .collect();
+    if candidates.is_empty() {
+        return None;
+    }
+    let light_words = [
+        "nano", "mini", "micro", "lite", "flash", "small", "fast", "tiny",
+    ];
+    if let Some(light) = candidates
+        .iter()
+        .rev()
+        .find(|alias| has_token(alias, &light_words))
+    {
+        return Some((*light).clone());
+    }
+    let heavy_words = ["pro", "ultra", "max", "heavy", "flagship"];
+    if !long_context.is_empty() {
+        let non_long: Vec<&String> = candidates
+            .into_iter()
+            .filter(|alias| {
+                !long_context.contains(&alias.to_ascii_lowercase())
+                    && !has_token(alias, &heavy_words)
+            })
+            .collect();
+        if non_long.len() == 1 {
+            return Some(non_long[0].clone());
+        }
+    }
+    None
+}
+
+pub fn claude_ping_args(model: &str, effort: Option<&str>, prompt: &str) -> Vec<String> {
+    let mut args = vec![
+        "-p".to_string(),
+        prompt.to_string(),
+        "--output-format".to_string(),
+        "stream-json".to_string(),
+        "--verbose".to_string(),
+        "--model".to_string(),
+        model.to_string(),
+    ];
+    if let Some(e) = effort {
+        args.push("--effort".to_string());
+        args.push(e.to_string());
+    }
+    args.extend(
+        [
+            "--system-prompt",
+            "Reply in one word.",
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--setting-sources",
+            "project",
+            "--no-session-persistence",
+        ]
+        .into_iter()
+        .map(String::from),
+    );
+    args
 }
 
 fn claude_stream_error(stdout: &str) -> Option<String> {
@@ -830,33 +1040,11 @@ fn agy_json_error(stdout: &str) -> Option<String> {
     })
 }
 
-fn effort_rank(effort: &str) -> u8 {
-    match effort {
-        "none" => 0,
-        "minimal" => 1,
-        "low" => 2,
-        "medium" => 3,
-        "high" => 4,
-        "xhigh" => 5,
-        "max" => 6,
-        "ultra" => 7,
-        "persistent" => 8,
-        _ => 10,
-    }
-}
-
-fn has_token(text: &str, words: &[&str]) -> bool {
-    let lower = text.to_ascii_lowercase();
-    lower
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|tok| words.contains(&tok))
-}
-
 fn codex_light_tier(slug: &str, desc: &str) -> u8 {
     let d = desc.to_ascii_lowercase();
     if has_token(
         slug,
-        &["mini", "nano", "spark", "flash", "lite", "haiku", "luna"],
+        &["mini", "nano", "micro", "lite", "flash", "spark", "small"],
     ) || [
         "affordable",
         "easier tasks",
@@ -864,33 +1052,59 @@ fn codex_light_tier(slug: &str, desc: &str) -> u8 {
         "lightweight",
         "cheapest",
         "budget",
+        "economy",
+        "small",
     ]
     .iter()
     .any(|k| d.contains(k))
     {
         return 0;
     }
-    if has_token(slug, &["terra", "sol"]) || has_token(&d, &["fast", "efficient"]) {
+    let heavy = ["most capable", "complex", "flagship", "hardest"]
+        .iter()
+        .any(|k| d.contains(k));
+    if !heavy && has_token(&d, &["fast", "efficient"]) {
         return 1;
     }
     2
 }
 
-/// Picks the lightest visible Codex model and its lowest supported reasoning effort.
-pub fn pick_codex_ping_model(raw: Option<&Value>) -> (Option<String>, String) {
-    let Some(list) = raw.and_then(|v| v.get("models")).and_then(Value::as_array) else {
-        return (None, "low".to_string());
+struct CodexCandidate {
+    tier: u8,
+    legacy: u8,
+    low_rank: u8,
+    max_rank: u8,
+    priority: i64,
+    idx: usize,
+    slug: String,
+    effort: Option<String>,
+}
+
+/// Dynamically picks the lightest visible Codex model and lowest supported reasoning effort
+/// from `models_cache.json` (`models[]`) or `codex app-server model/list` (`data[]`).
+/// Contains zero hardcoded model names or codenames.
+pub fn pick_codex_ping_model(raw: Option<&Value>) -> (Option<String>, Option<String>) {
+    let Some(list) = raw.and_then(|v| {
+        v.get("models")
+            .or_else(|| v.get("data"))
+            .and_then(Value::as_array)
+    }) else {
+        return (None, None);
     };
-    let mut ranked: Vec<(u8, u8, u8, i64, String, String)> = Vec::new();
-    for item in list {
+    let mut ranked: Vec<CodexCandidate> = Vec::new();
+    for (idx, item) in list.iter().enumerate() {
         let Some(slug) = item
             .get("slug")
+            .or_else(|| item.get("model"))
+            .or_else(|| item.get("id"))
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
         else {
             continue;
         };
-        if item.get("visibility").and_then(Value::as_str) == Some("hide") {
+        if item.get("visibility").and_then(Value::as_str) == Some("hide")
+            || item.get("hidden").and_then(Value::as_bool) == Some(true)
+        {
             continue;
         }
         let desc = item
@@ -898,46 +1112,75 @@ pub fn pick_codex_ping_model(raw: Option<&Value>) -> (Option<String>, String) {
             .and_then(Value::as_str)
             .unwrap_or("");
         let tier = codex_light_tier(slug, desc);
-        let legacy = u8::from(has_token(desc, &["legacy"]));
-        let priority = item.get("priority").and_then(Value::as_i64).unwrap_or(999);
-        let mut efforts: Vec<String> = item
-            .get("supported_reasoning_levels")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|l| l.get("effort").and_then(Value::as_str))
-            .map(str::to_ascii_lowercase)
-            .filter(|e| !e.is_empty())
-            .collect();
-        let effort = if efforts.is_empty() {
-            item.get("default_reasoning_level")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_ascii_lowercase)
-                .unwrap_or_else(|| "low".to_string())
-        } else {
-            efforts.sort_by_key(|e| effort_rank(e));
-            efforts.remove(0)
-        };
-        ranked.push((
+        let d_lower = desc.to_ascii_lowercase();
+        let legacy =
+            u8::from(has_token(desc, &["legacy"]) || d_lower.contains("previous generation"));
+        let priority = item
+            .get("priority")
+            .and_then(Value::as_i64)
+            .unwrap_or((idx + 1) as i64);
+
+        let mut efforts: Vec<String> = Vec::new();
+        for (arr_key, field_key) in [
+            ("supported_reasoning_levels", "effort"),
+            ("supportedReasoningEfforts", "reasoningEffort"),
+        ] {
+            if let Some(arr) = item.get(arr_key).and_then(Value::as_array) {
+                for entry in arr {
+                    if let Some(e) = entry
+                        .get(field_key)
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        efforts.push(e.to_ascii_lowercase());
+                    }
+                }
+            }
+        }
+        let def_effort = item
+            .get("default_reasoning_level")
+            .or_else(|| item.get("defaultReasoningEffort"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase);
+        let picked_effort = pick_lowest_effort(&efforts)
+            .or_else(|| def_effort.as_deref().and_then(|d| pick_lowest_effort([d])));
+        let low_rank = picked_effort.as_deref().and_then(effort_rank).unwrap_or(20);
+        let max_rank = efforts
+            .iter()
+            .filter_map(|e| effort_rank(e))
+            .max()
+            .unwrap_or(20);
+        ranked.push(CodexCandidate {
             tier,
-            effort_rank(&effort),
             legacy,
+            low_rank,
+            max_rank,
             priority,
-            slug.to_string(),
-            effort,
-        ));
+            idx,
+            slug: slug.to_string(),
+            effort: picked_effort,
+        });
     }
-    ranked.sort_by_key(|a| (a.0, a.1, a.2, a.3));
+    ranked.sort_by_key(|a| {
+        (
+            a.tier,
+            a.legacy,
+            a.low_rank,
+            a.max_rank,
+            std::cmp::Reverse(a.priority),
+            std::cmp::Reverse(a.idx),
+        )
+    });
     match ranked.into_iter().next() {
-        Some((_, _, _, _, slug, effort)) => (Some(slug), effort),
-        None => (None, "low".to_string()),
+        Some(best) => (Some(best.slug), best.effort),
+        None => (None, None),
     }
 }
 
 pub fn codex_ping_args(
     model: Option<&str>,
-    effort: &str,
+    effort: Option<&str>,
     work_dir: &Path,
     prompt: &str,
 ) -> Vec<String> {
@@ -953,17 +1196,19 @@ pub fn codex_ping_args(
         "disabled",
         "--sandbox",
         "read-only",
-        "--effort",
-        effort,
-        "--verbosity",
-        "low",
-        "--reasoning-summary",
-        "none",
-        "-C",
     ]
     .into_iter()
     .map(String::from)
     .collect();
+    if let Some(e) = effort {
+        args.push("--effort".to_string());
+        args.push(e.to_string());
+    }
+    args.extend(
+        ["--verbosity", "low", "--reasoning-summary", "none", "-C"]
+            .into_iter()
+            .map(String::from),
+    );
     args.push(work_dir.to_string_lossy().into_owned());
     if let Some(m) = model {
         args.push("-m".to_string());
@@ -997,83 +1242,84 @@ pub fn parse_agy_models(text: &str) -> Vec<AgyModelEntry> {
         .collect()
 }
 
-fn agy_effort_rank(entry: &AgyModelEntry) -> u8 {
-    let id = entry.id.to_ascii_lowercase();
-    let label = entry.label.to_ascii_lowercase();
-    if id.ends_with("-none") || label.contains("(none)") {
-        0
-    } else if id.ends_with("-minimal") || label.contains("(minimal)") {
-        1
-    } else if id.ends_with("-low") || label.contains("(low)") {
-        2
-    } else if id.ends_with("-medium") || label.contains("(medium)") {
-        4
-    } else if id.ends_with("-xhigh") || label.contains("(xhigh)") {
-        6
-    } else if id.ends_with("-high") || label.contains("(high)") {
-        5
-    } else if id.ends_with("-max") || label.contains("(max)") {
-        7
-    } else {
-        3
+pub fn parse_agy_entry_effort(entry: &AgyModelEntry) -> Option<String> {
+    let label = entry.label.trim();
+    if let Some(inner) = label
+        .strip_suffix(')')
+        .and_then(|s| s.rsplit_once('('))
+        .map(|(_, e)| e.trim())
+    {
+        let lower = inner.to_ascii_lowercase();
+        if effort_rank(&lower).is_some() {
+            return Some(lower);
+        }
     }
+    if let Some((_, suffix)) = entry.id.rsplit_once('-') {
+        let lower = suffix.to_ascii_lowercase();
+        if effort_rank(&lower).is_some() {
+            return Some(lower);
+        }
+    }
+    None
 }
 
-fn agy_family_rank(entry: &AgyModelEntry) -> u8 {
+fn agy_generic_tier(entry: &AgyModelEntry) -> u8 {
     let s = format!("{} {}", entry.id, entry.label).to_ascii_lowercase();
+    if has_token(&s, &["orchestrator"]) {
+        return 4;
+    }
     if s.contains("flash-lite")
         || s.contains("flash lite")
-        || has_token(&s, &["nano", "mini", "haiku"])
+        || has_token(&s, &["nano", "mini", "micro", "lite"])
     {
-        0
-    } else if has_token(&s, &["flash", "lite", "spark"]) {
-        1
-    } else if has_token(&s, &["hydrogen", "helium", "sonnet"]) {
-        2
-    } else if has_token(&s, &["carbon"]) {
-        3
-    } else if has_token(&s, &["neon", "pro"]) {
-        4
-    } else if has_token(&s, &["opus", "ultra", "orchestrator"]) {
-        5
-    } else {
-        3
+        return 0;
     }
+    if has_token(&s, &["flash", "small", "fast", "spark"]) {
+        return 1;
+    }
+    if has_token(&s, &["ultra", "pro"]) {
+        return 3;
+    }
+    2
 }
 
 fn base_model_name(label: &str) -> String {
     let trimmed = label.trim();
-    for suffix in [
-        "(none)",
-        "(minimal)",
-        "(low)",
-        "(medium)",
-        "(high)",
-        "(xhigh)",
-        "(max)",
-    ] {
-        if trimmed.len() > suffix.len() {
-            let cut = trimmed.len() - suffix.len();
-            if trimmed[cut..].eq_ignore_ascii_case(suffix) {
-                return trimmed[..cut].trim().to_string();
-            }
-        }
+    if let Some((head, inner)) = trimmed.strip_suffix(')').and_then(|s| s.rsplit_once('('))
+        && effort_rank(&inner.trim().to_ascii_lowercase()).is_some()
+    {
+        return head.trim().to_string();
     }
     trimmed.to_string()
 }
 
+/// Dynamically picks the lightest lowest-effort Antigravity model for `group_name` using live
+/// catalog order, generic size modifiers, and parsed effort suffixes (zero hardcoded codenames).
+/// Excludes Claude/GPT groups.
 pub fn pick_agy_ping_model(
     models: &[AgyModelEntry],
     group_name: &str,
     group_description: Option<&str>,
-) -> Option<String> {
-    if models.is_empty() || group_name.is_empty() {
+    help_efforts: &[String],
+) -> Option<(String, Option<String>)> {
+    if models.is_empty() || is_excluded_antigravity_group(group_name) {
+        return None;
+    }
+    // Defense-in-depth: never pick a Claude/GPT/3p model entry even if Antigravity renames the group.
+    let allowed: Vec<&AgyModelEntry> = models
+        .iter()
+        .filter(|m| {
+            !is_excluded_antigravity_group(&m.id) && !is_excluded_antigravity_group(&m.label)
+        })
+        .collect();
+    if allowed.is_empty() {
         return None;
     }
     let desc = group_description.unwrap_or("").to_ascii_lowercase();
     let mut matched: Vec<&AgyModelEntry> = if !desc.is_empty() {
-        models
+        allowed
             .iter()
+            .copied()
             .filter(|m| {
                 let base = base_model_name(&m.label).to_ascii_lowercase();
                 !base.is_empty() && desc.contains(&base)
@@ -1083,60 +1329,116 @@ pub fn pick_agy_ping_model(
         Vec::new()
     };
     if matched.is_empty() {
-        let g = group_name.to_ascii_lowercase();
-        if g.contains("gemini") {
-            matched = models
+        let lead: String = group_name
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        if lead.len() >= 3 {
+            let prefix = format!("{lead}-");
+            matched = allowed
                 .iter()
+                .copied()
                 .filter(|m| {
                     let id = m.id.to_ascii_lowercase();
-                    id.starts_with("gemini-") && !id.contains("orchestrator")
-                })
-                .collect();
-        } else if g.contains("claude") || g.contains("gpt") {
-            matched = models
-                .iter()
-                .filter(|m| {
-                    let id = m.id.to_ascii_lowercase();
-                    id.starts_with("claude-") || id.starts_with("gpt-")
+                    id.starts_with(&prefix) && !id.contains("orchestrator")
                 })
                 .collect();
         }
     }
-    matched.sort_by(|a, b| {
-        (agy_effort_rank(a), agy_family_rank(a), a.id.as_str()).cmp(&(
-            agy_effort_rank(b),
-            agy_family_rank(b),
-            b.id.as_str(),
-        ))
-    });
-    matched.first().map(|m| m.id.clone())
+    if matched.is_empty() {
+        return None;
+    }
+    let non_orch: Vec<&AgyModelEntry> = matched
+        .iter()
+        .copied()
+        .filter(|m| !has_token(&format!("{} {}", m.id, m.label), &["orchestrator"]))
+        .collect();
+    let pool = if non_orch.is_empty() {
+        matched
+    } else {
+        non_orch
+    };
+
+    let mut family_order: BTreeMap<String, usize> = BTreeMap::new();
+    for m in &pool {
+        let key = base_model_name(&m.label).to_ascii_lowercase();
+        let next = family_order.len();
+        family_order.entry(key).or_insert(next);
+    }
+
+    let mut ranked: Vec<(u8, usize, u8, &AgyModelEntry, Option<String>)> = pool
+        .into_iter()
+        .map(|entry| {
+            let effort = parse_agy_entry_effort(entry);
+            let eff_rank = effort.as_deref().and_then(effort_rank).unwrap_or(4);
+            let tier = agy_generic_tier(entry);
+            let fam_idx = family_order
+                .get(&base_model_name(&entry.label).to_ascii_lowercase())
+                .copied()
+                .unwrap_or(0);
+            (tier, fam_idx, eff_rank, entry, effort)
+        })
+        .collect();
+    // Lightest model first (generic tier -> latest family in live catalog), then lowest effort -> stable ID.
+    ranked.sort_by_key(|a| (a.0, std::cmp::Reverse(a.1), a.2, a.3.id.as_str()));
+    let (_, _, _, entry, entry_effort) = ranked.into_iter().next()?;
+    let effort = entry_effort.or_else(|| pick_lowest_effort(help_efforts));
+    Some((entry.id.clone(), effort))
 }
 
-pub fn agy_ping_args(model: &str, prompt: &str) -> Vec<String> {
-    [
-        "--print",
-        prompt,
-        "--model",
-        model,
-        "--effort",
-        "low",
-        "--mode",
-        "plan",
-        "--disable-slash-commands",
-        "--print-timeout",
-        "45s",
-        "--output-format",
-        "json",
-    ]
-    .into_iter()
-    .map(String::from)
-    .collect()
+pub fn agy_ping_args(model: &str, effort: Option<&str>, prompt: &str) -> Vec<String> {
+    let mut args = vec![
+        "--print".to_string(),
+        prompt.to_string(),
+        "--model".to_string(),
+        model.to_string(),
+    ];
+    if let Some(e) = effort {
+        args.push("--effort".to_string());
+        args.push(e.to_string());
+    }
+    args.extend(
+        [
+            "--mode",
+            "plan",
+            "--disable-slash-commands",
+            "--print-timeout",
+            "45s",
+            "--output-format",
+            "json",
+        ]
+        .into_iter()
+        .map(String::from),
+    );
+    args
 }
 
-type AgyModelsCache = Mutex<Option<(Instant, Vec<AgyModelEntry>)>>;
+type ClaudeChoiceCache = Mutex<Option<(Instant, String, Option<String>)>>;
+type CodexModelsCache = Mutex<Option<(Instant, Value)>>;
+type CodexSkipFileCache = Mutex<Option<Instant>>;
+type AgyDiscoveryCache = Mutex<Option<(Instant, Vec<AgyModelEntry>, Vec<String>)>>;
 
-fn agy_models_cache() -> &'static AgyModelsCache {
-    static CACHE: OnceLock<AgyModelsCache> = OnceLock::new();
+fn claude_choice_cache() -> &'static ClaudeChoiceCache {
+    static CACHE: OnceLock<ClaudeChoiceCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn codex_models_cache() -> &'static CodexModelsCache {
+    static CACHE: OnceLock<CodexModelsCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn codex_skip_file_cache() -> &'static CodexSkipFileCache {
+    static CACHE: OnceLock<CodexSkipFileCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn agy_discovery_cache() -> &'static AgyDiscoveryCache {
+    static CACHE: OnceLock<AgyDiscoveryCache> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(None))
 }
 
@@ -1144,6 +1446,40 @@ fn read_codex_models_cache() -> Option<Value> {
     let path = codex::codex_home()?.join("models_cache.json");
     let text = fs::read_to_string(path).ok()?;
     serde_json::from_str(&text).ok()
+}
+
+fn fetch_codex_app_server_models(program: &Path, cancel: Option<Arc<AtomicBool>>) -> Option<Value> {
+    let req = base_request(
+        ProviderId::Codex,
+        program,
+        vec!["app-server".to_string()],
+        DISCOVERY_TIMEOUT,
+        cancel,
+    );
+    let init = json!({
+        "id": 1,
+        "method": "initialize",
+        "params": {"clientInfo": {"name": "aiusagehud", "title": "AIUsageHUD", "version": env!("CARGO_PKG_VERSION")}}
+    })
+    .to_string();
+    let mut answer = None;
+    let _ = runner::run_interactive(&req, &[init], &mut |line| {
+        let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
+            return Step::Continue;
+        };
+        match v.get("id").and_then(Value::as_i64) {
+            Some(1) if v.get("error").is_none() => Step::Send(vec![
+                json!({"method": "initialized"}).to_string(),
+                json!({"id": 2, "method": "model/list", "params": {}}).to_string(),
+            ]),
+            Some(2) => {
+                answer = v.get("result").cloned();
+                Step::Finish
+            }
+            _ => Step::Continue,
+        }
+    });
+    answer
 }
 
 fn failure_detail(name: &str, out: &runner::Output) -> String {
@@ -1169,6 +1505,20 @@ pub fn send_ping(
     custom_paths: &BTreeMap<ProviderId, PathBuf>,
     cancel: Option<Arc<AtomicBool>>,
 ) -> PingOutcome {
+    if target.provider == ProviderId::Antigravity
+        && target
+            .group
+            .as_deref()
+            .is_none_or(is_excluded_antigravity_group)
+    {
+        return PingOutcome {
+            ok: false,
+            skipped: true,
+            auth_error: false,
+            model: None,
+            detail: Some("Antigravity group excluded from reset ping".to_string()),
+        };
+    }
     let custom = custom_paths.get(&target.provider).map(PathBuf::as_path);
     let Some(program) = discover::find(target.provider, custom) else {
         return PingOutcome {
@@ -1182,10 +1532,117 @@ pub fn send_ping(
     let prompt = pick_ping_word();
     match target.provider {
         ProviderId::Claude => {
+            let cached = claude_choice_cache().lock().ok().and_then(|g| {
+                g.as_ref()
+                    .filter(|(at, _, _)| at.elapsed() < DISCOVERY_CACHE_TTL)
+                    .map(|(_, m, e)| (m.clone(), e.clone()))
+            });
+            let (model, effort) = match cached {
+                Some(pair) => pair,
+                None => {
+                    let probe_tail: Vec<String> = [
+                        "--output-format",
+                        "stream-json",
+                        "--verbose",
+                        "--tools",
+                        "",
+                        "--strict-mcp-config",
+                        "--setting-sources",
+                        "project",
+                        "--no-session-persistence",
+                    ]
+                    .into_iter()
+                    .map(String::from)
+                    .collect();
+                    let mut m_args = vec!["-p".to_string(), "/model".to_string()];
+                    m_args.extend(probe_tail.clone());
+                    let m_req = base_request(
+                        ProviderId::Claude,
+                        &program,
+                        m_args,
+                        DISCOVERY_TIMEOUT,
+                        cancel.clone(),
+                    )
+                    .env("DISABLE_AUTOUPDATER", "1")
+                    .env("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1")
+                    .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
+                    let m_out = match runner::run(&m_req) {
+                        Ok(o) => o,
+                        Err(e) => {
+                            return PingOutcome {
+                                ok: false,
+                                skipped: false,
+                                auth_error: false,
+                                model: None,
+                                detail: Some(redact::summarize(&e.to_string())),
+                            };
+                        }
+                    };
+                    if claude::is_auth_error(&m_out.text()) {
+                        return PingOutcome {
+                            ok: false,
+                            skipped: false,
+                            auth_error: true,
+                            model: None,
+                            detail: Some(failure_detail("claude", &m_out)),
+                        };
+                    }
+                    let Some(model) =
+                        pick_claude_ping_model(&parse_claude_available_models(&m_out.stdout))
+                    else {
+                        return PingOutcome {
+                            ok: false,
+                            skipped: true,
+                            auth_error: false,
+                            model: None,
+                            detail: Some(
+                                "could not discover lightest claude model from /model".to_string(),
+                            ),
+                        };
+                    };
+                    let h_req = base_request(
+                        ProviderId::Claude,
+                        &program,
+                        vec!["--help".to_string()],
+                        HELP_TIMEOUT,
+                        cancel.clone(),
+                    )
+                    .env("DISABLE_AUTOUPDATER", "1");
+                    let mut effort = runner::run(&h_req)
+                        .ok()
+                        .and_then(|o| pick_lowest_effort(parse_effort_choices(&o.text())));
+                    if effort.is_none() {
+                        let mut e_args = vec!["-p".to_string(), "/effort".to_string()];
+                        e_args.extend(probe_tail);
+                        let e_req = base_request(
+                            ProviderId::Claude,
+                            &program,
+                            e_args,
+                            DISCOVERY_TIMEOUT,
+                            cancel.clone(),
+                        )
+                        .env("DISABLE_AUTOUPDATER", "1")
+                        .env("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1")
+                        .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
+                        effort = runner::run(&e_req)
+                            .ok()
+                            .filter(|o| o.success())
+                            .and_then(|o| {
+                                pick_lowest_effort(parse_effort_choices(
+                                    &extract_claude_local_text(&o.stdout),
+                                ))
+                            });
+                    }
+                    if let Ok(mut guard) = claude_choice_cache().lock() {
+                        *guard = Some((Instant::now(), model.clone(), effort.clone()));
+                    }
+                    (model, effort)
+                }
+            };
             let req = base_request(
                 ProviderId::Claude,
                 &program,
-                claude_ping_args(prompt),
+                claude_ping_args(&model, effort.as_deref(), prompt),
                 PING_TIMEOUT,
                 cancel,
             )
@@ -1202,15 +1659,18 @@ pub fn send_ping(
                             ok: true,
                             skipped: false,
                             auth_error: false,
-                            model: Some("haiku".to_string()),
+                            model: Some(model),
                             detail: None,
                         }
                     } else {
+                        if !auth_error && let Ok(mut guard) = claude_choice_cache().lock() {
+                            *guard = None;
+                        }
                         PingOutcome {
                             ok: false,
                             skipped: false,
                             auth_error,
-                            model: Some("haiku".to_string()),
+                            model: Some(model),
                             detail: Some(
                                 stream_err
                                     .map(|s| redact::summarize(&s))
@@ -1220,46 +1680,107 @@ pub fn send_ping(
                         }
                     }
                 }
-                Err(e) => PingOutcome {
-                    ok: false,
-                    skipped: false,
-                    auth_error: false,
-                    model: Some("haiku".to_string()),
-                    detail: Some(redact::summarize(&e.to_string())),
-                },
+                Err(e) => {
+                    if let Ok(mut guard) = claude_choice_cache().lock() {
+                        *guard = None;
+                    }
+                    PingOutcome {
+                        ok: false,
+                        skipped: false,
+                        auth_error: false,
+                        model: Some(model),
+                        detail: Some(redact::summarize(&e.to_string())),
+                    }
+                }
             }
         }
         ProviderId::Codex => {
-            let cache = read_codex_models_cache();
-            let (model, effort) = pick_codex_ping_model(cache.as_ref());
-            let args = codex_ping_args(model.as_deref(), &effort, &std::env::temp_dir(), prompt);
+            let skip_file = codex_skip_file_cache()
+                .lock()
+                .ok()
+                .and_then(|g| *g)
+                .is_some_and(|at| at.elapsed() < DISCOVERY_CACHE_TTL);
+            let mut raw = if skip_file {
+                None
+            } else {
+                read_codex_models_cache()
+            };
+            let mut picked = pick_codex_ping_model(raw.as_ref());
+            let used_file_cache = picked.0.is_some();
+            if !used_file_cache {
+                let cached = codex_models_cache().lock().ok().and_then(|g| {
+                    g.as_ref()
+                        .filter(|(at, _)| at.elapsed() < DISCOVERY_CACHE_TTL)
+                        .map(|(_, v)| v.clone())
+                });
+                raw = match cached {
+                    Some(v) => Some(v),
+                    None => {
+                        let fetched = fetch_codex_app_server_models(&program, cancel.clone());
+                        if let Some(ref v) = fetched
+                            && let Ok(mut guard) = codex_models_cache().lock()
+                        {
+                            *guard = Some((Instant::now(), v.clone()));
+                        }
+                        fetched
+                    }
+                };
+                picked = pick_codex_ping_model(raw.as_ref());
+            }
+            let Some(model) = picked.0 else {
+                return PingOutcome {
+                    ok: false,
+                    skipped: true,
+                    auth_error: false,
+                    model: None,
+                    detail: Some("could not discover lightest codex model".to_string()),
+                };
+            };
+            let args = codex_ping_args(
+                Some(model.as_str()),
+                picked.1.as_deref(),
+                &std::env::temp_dir(),
+                prompt,
+            );
             let req = base_request(ProviderId::Codex, &program, args, PING_TIMEOUT, cancel);
-            let label = model.unwrap_or_else(|| format!("default({effort})"));
             match runner::run(&req) {
                 Ok(out) if out.success() => PingOutcome {
                     ok: true,
                     skipped: false,
                     auth_error: false,
-                    model: Some(label),
+                    model: Some(model),
                     detail: None,
                 },
                 Ok(out) => {
                     let auth_error = codex::is_auth_error(&out.text());
+                    if !auth_error {
+                        if let Ok(mut guard) = codex_models_cache().lock() {
+                            *guard = None;
+                        }
+                        if used_file_cache && let Ok(mut guard) = codex_skip_file_cache().lock() {
+                            *guard = Some(Instant::now());
+                        }
+                    }
                     PingOutcome {
                         ok: false,
                         skipped: false,
                         auth_error,
-                        model: Some(label),
+                        model: Some(model),
                         detail: Some(failure_detail("codex", &out)),
                     }
                 }
-                Err(e) => PingOutcome {
-                    ok: false,
-                    skipped: false,
-                    auth_error: false,
-                    model: Some(label),
-                    detail: Some(redact::summarize(&e.to_string())),
-                },
+                Err(e) => {
+                    if let Ok(mut guard) = codex_models_cache().lock() {
+                        *guard = None;
+                    }
+                    PingOutcome {
+                        ok: false,
+                        skipped: false,
+                        auth_error: false,
+                        model: Some(model),
+                        detail: Some(redact::summarize(&e.to_string())),
+                    }
+                }
             }
         }
         ProviderId::Antigravity => {
@@ -1272,20 +1793,20 @@ pub fn send_ping(
                     detail: Some("missing Antigravity group".to_string()),
                 };
             };
-            let models = {
-                let cached = agy_models_cache().lock().ok().and_then(|g| {
+            let (models, help_efforts) = {
+                let cached = agy_discovery_cache().lock().ok().and_then(|g| {
                     g.as_ref()
-                        .filter(|(at, _)| at.elapsed() < AGY_MODELS_CACHE_TTL)
-                        .map(|(_, list)| list.clone())
+                        .filter(|(at, _, _)| at.elapsed() < DISCOVERY_CACHE_TTL)
+                        .map(|(_, list, efforts)| (list.clone(), efforts.clone()))
                 });
                 match cached {
-                    Some(list) => list,
+                    Some(pair) => pair,
                     None => {
                         let list_req = base_request(
                             ProviderId::Antigravity,
                             &program,
                             vec!["models".to_string()],
-                            AGY_MODELS_TIMEOUT,
+                            DISCOVERY_TIMEOUT,
                             cancel.clone(),
                         )
                         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
@@ -1311,17 +1832,33 @@ pub fn send_ping(
                             }
                         };
                         let parsed = parse_agy_models(&out.stdout);
-                        if !parsed.is_empty()
-                            && let Ok(mut guard) = agy_models_cache().lock()
-                        {
-                            *guard = Some((Instant::now(), parsed.clone()));
+                        let mut help_efforts = Vec::new();
+                        if parsed.iter().any(|m| parse_agy_entry_effort(m).is_none()) {
+                            let h_req = base_request(
+                                ProviderId::Antigravity,
+                                &program,
+                                vec!["--help".to_string()],
+                                HELP_TIMEOUT,
+                                cancel.clone(),
+                            )
+                            .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+                            if let Ok(h_out) = runner::run(&h_req) {
+                                help_efforts = parse_effort_choices(&h_out.text());
+                            }
                         }
-                        parsed
+                        if !parsed.is_empty()
+                            && let Ok(mut guard) = agy_discovery_cache().lock()
+                        {
+                            *guard = Some((Instant::now(), parsed.clone(), help_efforts.clone()));
+                        }
+                        (parsed, help_efforts)
                     }
                 }
             };
             let desc = antigravity::group_description(group);
-            let Some(picked) = pick_agy_ping_model(&models, group, desc.as_deref()) else {
+            let Some((picked_model, picked_effort)) =
+                pick_agy_ping_model(&models, group, desc.as_deref(), &help_efforts)
+            else {
                 return PingOutcome {
                     ok: false,
                     skipped: true,
@@ -1333,7 +1870,7 @@ pub fn send_ping(
             let req = base_request(
                 ProviderId::Antigravity,
                 &program,
-                agy_ping_args(&picked, prompt),
+                agy_ping_args(&picked_model, picked_effort.as_deref(), prompt),
                 PING_TIMEOUT,
                 cancel,
             )
@@ -1348,15 +1885,18 @@ pub fn send_ping(
                             ok: true,
                             skipped: false,
                             auth_error: false,
-                            model: Some(picked),
+                            model: Some(picked_model),
                             detail: None,
                         }
                     } else {
+                        if !auth_error && let Ok(mut guard) = agy_discovery_cache().lock() {
+                            *guard = None;
+                        }
                         PingOutcome {
                             ok: false,
                             skipped: false,
                             auth_error,
-                            model: Some(picked),
+                            model: Some(picked_model),
                             detail: Some(
                                 json_err
                                     .map(|s| redact::summarize(&s))
@@ -1366,13 +1906,18 @@ pub fn send_ping(
                         }
                     }
                 }
-                Err(e) => PingOutcome {
-                    ok: false,
-                    skipped: false,
-                    auth_error: false,
-                    model: Some(picked),
-                    detail: Some(redact::summarize(&e.to_string())),
-                },
+                Err(e) => {
+                    if let Ok(mut guard) = agy_discovery_cache().lock() {
+                        *guard = None;
+                    }
+                    PingOutcome {
+                        ok: false,
+                        skipped: false,
+                        auth_error: false,
+                        model: Some(picked_model),
+                        detail: Some(redact::summarize(&e.to_string())),
+                    }
+                }
             }
         }
         ProviderId::Kiro | ProviderId::Opencode => PingOutcome {
@@ -1427,6 +1972,9 @@ mod tests {
         assert!(is_supported_provider(ProviderId::Antigravity));
         assert!(!is_supported_provider(ProviderId::Kiro));
         assert!(!is_supported_provider(ProviderId::Opencode));
+        assert!(!is_excluded_antigravity_group("Gemini Models"));
+        assert!(is_excluded_antigravity_group("Claude and GPT models"));
+        assert!(is_excluded_antigravity_group("3p models"));
 
         assert!(removed_env_keys(ProviderId::Claude).contains(&"ANTHROPIC_API_KEY"));
         assert!(removed_env_keys(ProviderId::Codex).contains(&"OPENAI_API_KEY"));
@@ -1444,14 +1992,20 @@ mod tests {
         assert_eq!(POST_PING_VERIFY_MS, 75_000);
         assert!(PING_WORDS.len() >= 30);
         assert!(PING_WORDS.contains(&pick_ping_word()));
-        assert_eq!(claude_ping_args("hello")[1], "hello");
         assert_eq!(
-            codex_ping_args(Some("gpt-6-luna"), "low", Path::new("/tmp"), "no")
+            claude_ping_args("pebble", Some("minimal"), "hello")[1],
+            "hello"
+        );
+        assert_eq!(
+            codex_ping_args(Some("gpt-9-pebble"), Some("none"), Path::new("/tmp"), "no")
                 .last()
                 .map(String::as_str),
             Some("no")
         );
-        assert_eq!(agy_ping_args("gemini-4-hydrogen-low", "hi")[1], "hi");
+        assert_eq!(
+            agy_ping_args("gemini-9-quartz-none", Some("none"), "hi")[1],
+            "hi"
+        );
         assert!(
             claude_stream_error(r#"{"type":"result","is_error":true,"result":"Not logged in"}"#)
                 .is_some()
@@ -1461,41 +2015,101 @@ mod tests {
     }
 
     #[test]
-    fn picks_lightest_codex_model_including_luna_and_lowest_effort() {
+    fn dynamically_discovers_claude_model_and_effort_without_hardcoding() {
+        let live = parse_claude_available_models(
+            r#"{"type":"result","result":"Current model: `Opus 5.6`\nUsage: /model <name>. Available: sonnet, opus, haiku, fable, best, sonnet[1m], opus[1m], fable[1m], opusplan, default, or a full model ID."}"#,
+        );
+        assert_eq!(pick_claude_ping_model(&live).as_deref(), Some("haiku"));
+
+        let future = parse_claude_available_models(
+            "Available: alpha, beta, pebble, best, alpha[1m], beta[1m], betaplan, default, or a full model ID.",
+        );
+        assert_eq!(pick_claude_ping_model(&future).as_deref(), Some("pebble"));
+        // Fail closed when ambiguous (no `[1m]` signal or 2+ non-`[1m]` aliases) so expensive models are never auto-pinged.
+        assert_eq!(
+            pick_claude_ping_model(&parse_claude_available_models(
+                "Available: alpha, beta, gamma, default."
+            )),
+            None
+        );
+        assert_eq!(
+            pick_claude_ping_model(&parse_claude_available_models(
+                "Available: alpha, beta, pebble, quartz, alpha[1m], beta[1m], default."
+            )),
+            None
+        );
+        assert_eq!(
+            pick_claude_ping_model(&parse_claude_available_models(
+                "Available: alpha, beta-mini, gamma, default."
+            ))
+            .as_deref(),
+            Some("beta-mini")
+        );
+
+        assert_eq!(
+            pick_lowest_effort(parse_effort_choices(
+                "  --effort <level>   Effort level (low, medium, high, xhigh, max)\n"
+            ))
+            .as_deref(),
+            Some("low")
+        );
+
+        assert_eq!(
+            pick_lowest_effort(parse_effort_choices(
+                "Usage: /effort <minimal|low|medium|high|auto>"
+            ))
+            .as_deref(),
+            Some("minimal")
+        );
+        assert_eq!(
+            pick_lowest_effort(parse_effort_choices(
+                "Usage: /effort <low|medium|high|xhigh|max|auto>"
+            ))
+            .as_deref(),
+            Some("low")
+        );
+    }
+
+    #[test]
+    fn dynamically_picks_lightest_codex_model_and_lowest_effort_without_codenames() {
         let raw = json!({
             "models": [
-                {"slug": "gpt-6.3-astra", "description": "Our most capable model.", "visibility": "list", "priority": 1, "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}]},
-                {"slug": "gpt-6.2-sol", "description": "Fast, go-to model for coding.", "visibility": "list", "priority": 3, "supported_reasoning_levels": [{"effort": "low"}]},
-                {"slug": "gpt-6-luna", "description": "Fast and affordable model for easier tasks.", "visibility": "list", "priority": 9, "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}]},
-                {"slug": "gpt-5.6-luna", "description": "Legacy fast model for simpler tasks.", "visibility": "list", "priority": 10, "supported_reasoning_levels": [{"effort": "low"}]},
+                {"slug": "gpt-7.3-zenith", "description": "Our most capable model.", "visibility": "list", "priority": 1, "supported_reasoning_levels": [{"effort": "low"}, {"effort": "persistent"}]},
+                {"slug": "gpt-7.2-swift", "description": "Fast, go-to model for coding.", "visibility": "list", "priority": 3, "supported_reasoning_levels": [{"effort": "low"}, {"effort": "ultra"}]},
+                {"slug": "gpt-7-pebble", "description": "Fast and affordable model for easier tasks.", "visibility": "list", "priority": 9, "supported_reasoning_levels": [{"effort": "low"}, {"effort": "max"}]},
+                {"slug": "gpt-6.6-pebble", "description": "Legacy fast model for simpler tasks.", "visibility": "list", "priority": 10, "supported_reasoning_levels": [{"effort": "low"}, {"effort": "max"}]},
                 {"slug": "gpt-hidden-mini", "description": "Fast and affordable.", "visibility": "hide", "priority": 0, "supported_reasoning_levels": [{"effort": "none"}]}
             ]
         });
         assert_eq!(
             pick_codex_ping_model(Some(&raw)),
-            (Some("gpt-6-luna".to_string()), "low".to_string())
+            (Some("gpt-7-pebble".to_string()), Some("low".to_string()))
         );
 
-        let with_mini = json!({
-            "models": [
-                {"slug": "gpt-6-luna", "description": "Fast and affordable.", "visibility": "list", "priority": 2, "supported_reasoning_levels": [{"effort": "low"}]},
-                {"slug": "gpt-6-mini", "description": "Fast and affordable.", "visibility": "list", "priority": 3, "supported_reasoning_levels": [{"effort": "minimal"}, {"effort": "low"}]}
+        let neutral = json!({
+            "data": [
+                {"id": "gpt-8-alpha", "description": "Model A", "hidden": false, "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "ultra"}]},
+                {"id": "gpt-8-beta", "description": "Model B", "hidden": false, "supportedReasoningEfforts": [{"reasoningEffort": "minimal"}, {"reasoningEffort": "max"}]}
             ]
         });
         assert_eq!(
-            pick_codex_ping_model(Some(&with_mini)),
-            (Some("gpt-6-mini".to_string()), "minimal".to_string())
+            pick_codex_ping_model(Some(&neutral)),
+            (Some("gpt-8-beta".to_string()), Some("minimal".to_string()))
         );
+        assert_eq!(pick_codex_ping_model(None), (None, None));
     }
 
     #[test]
-    fn picks_lightest_antigravity_low_model_per_group() {
+    fn dynamically_picks_lightest_antigravity_gemini_model_and_excludes_claude_gpt() {
         let sample = "\
 Fetching available models...\n\
 gemini-4-neon-high\tGemini Neon (High)\n\
 gemini-4-neon-low\tGemini Neon (Low)\n\
 gemini-4-carbon-low\tGemini Carbon (Low)\n\
+gemini-helium-low\tGemini Helium (Low)\n\
+gemini-4-hydrogen-high\tGemini Hydrogen (High)\n\
 gemini-4-hydrogen-low\tGemini Hydrogen (Low)\n\
+gemini-pro-orchestrator\tOrchestrator (Carbon)\n\
 claude-opus-5-5-low\tClaude Opus 5.5 (Low)\n\
 claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
         let models = parse_agy_models(sample);
@@ -1503,20 +2117,60 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
             pick_agy_ping_model(
                 &models,
                 "Gemini Models",
-                Some("Models within this group: Gemini Neon, Gemini Carbon, Gemini Hydrogen")
+                Some(
+                    "Models within this group: Gemini Neon, Gemini Carbon, Gemini Helium, Gemini Hydrogen"
+                ),
+                &[],
             ),
-            Some("gemini-4-hydrogen-low".to_string())
+            Some(("gemini-4-hydrogen-low".to_string(), Some("low".to_string())))
         );
         assert_eq!(
             pick_agy_ping_model(
                 &models,
                 "Claude and GPT models",
-                Some("Models within this group: Claude Opus 5.5, Claude Sonnet 5.5")
+                Some("Models within this group: Claude Opus 5.5, Claude Sonnet 5.5"),
+                &[],
             ),
-            Some("claude-sonnet-5-5-low".to_string())
+            None
+        );
+
+        let future = parse_agy_models(
+            "gemini-7-cobalt-none\tGemini Cobalt (None)\n\
+             gemini-7-cobalt-low\tGemini Cobalt (Low)\n\
+             gemini-7-quartz-low\tGemini Quartz (Low)\n\
+             gemini-7-quartz-none\tGemini Quartz (None)\n",
         );
         assert_eq!(
-            pick_agy_ping_model(&models, "Unknown Group", Some("Other")),
+            pick_agy_ping_model(
+                &future,
+                "Gemini Models",
+                Some("Models within this group: Gemini Cobalt, Gemini Quartz"),
+                &[],
+            ),
+            Some(("gemini-7-quartz-none".to_string(), Some("none".to_string())))
+        );
+        // Lightest model family wins even if a flagship family offers a lower effort; `"gemini"` never falsely matches `"mini"`.
+        let flagship_none = parse_agy_models(
+            "gemini-7-cobalt-none\tGemini Cobalt (None)\n\
+             gemini-7-quartz-low\tGemini Quartz (Low)\n",
+        );
+        assert_eq!(
+            pick_agy_ping_model(
+                &flagship_none,
+                "Gemini Models",
+                Some("Models within this group: Gemini Cobalt, Gemini Quartz"),
+                &[],
+            ),
+            Some(("gemini-7-quartz-low".to_string(), Some("low".to_string())))
+        );
+        // Defense-in-depth: even if Antigravity renames the group, Claude/GPT model entries are still excluded.
+        assert_eq!(
+            pick_agy_ping_model(
+                &models,
+                "Partner Models",
+                Some("Models within this group: Claude Opus 5.5, Claude Sonnet 5.5"),
+                &[],
+            ),
             None
         );
     }
@@ -1527,7 +2181,6 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
         let mut pinger = ResetPinger::load(&store);
         let mut now = T;
 
-        // 1. Already idle at startup (0% used, rolling resets_at = now + 5h + 1.5s).
         let r0 = pinger.observe(
             &snap(
                 ProviderId::Codex,
@@ -1542,7 +2195,6 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
         assert!(r0.trigger.is_empty());
         assert_eq!(pinger.next_due_at(now), Some(T + RESET_GRACE_MS));
 
-        // 2. At stagger slot -> nudges -> Probe 1 records rolling baseline.
         now = T + RESET_GRACE_MS;
         assert_eq!(pinger.take_due_providers(now), [ProviderId::Codex]);
         let r1 = pinger.observe(
@@ -1559,7 +2211,6 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
         assert!(r1.trigger.is_empty());
         assert_eq!(pinger.next_due_at(now), Some(now + PROBE_GAP_MS));
 
-        // 3. At +25s -> Probe 2 shows resets_at slid forward (-0.6s jitter) -> confirmed stopped -> fires!
         now += PROBE_GAP_MS;
         assert_eq!(pinger.take_due_providers(now), [ProviderId::Codex]);
         let r2 = pinger.observe(
@@ -1577,7 +2228,6 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
         assert_eq!(r2.trigger[0].provider, ProviderId::Codex);
         pinger.save(&store).unwrap();
 
-        // Reload mid-attempt (crash recovery) must not immediately double-send.
         let mut crashed = ResetPinger::load(&store);
         assert!(
             crashed
@@ -1596,7 +2246,6 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
                 .is_empty()
         );
 
-        // 4. Ping finishes ok -> waits 75s verify window -> confirms active even at 0% used.
         let ping_time = now;
         let pinned_reset = ping_time + 5 * HOUR + 2000;
         pinger.finish(&r2.trigger[0], &ok_outcome(), ping_time);
@@ -1625,7 +2274,6 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
         );
         assert_eq!(pinger.next_due_at(now), Some(pinned_reset + RESET_GRACE_MS));
 
-        // 5. 5 hours later (24/7 unattended): starts the next 5-hour window automatically!
         now = pinned_reset + RESET_GRACE_MS;
         assert_eq!(pinger.take_due_providers(now), [ProviderId::Codex]);
         assert!(
@@ -1663,7 +2311,6 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
 
     #[test]
     fn skips_rolling_when_pinned_by_other_device_and_handles_mid_gap_ambiguity() {
-        // Case A: Another device already pinned resets_at (dr == 0 across 25s).
         let mut pinger = ResetPinger::default();
         let mut now = T;
         pinger.observe(
@@ -1693,7 +2340,6 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
         assert!(res.trigger.is_empty());
         assert_eq!(pinger.next_due_at(now), Some(pinned + RESET_GRACE_MS));
 
-        // Case B: Another device pings 13s into the 25s gap -> ambiguous -> re-probe -> pinned -> cancel!
         let mut mid = ResetPinger::default();
         now = T;
         mid.observe(
@@ -1737,7 +2383,6 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
         let reset1 = T + HOUR;
         let mut now = T;
 
-        // 0.1% is real usage, not idle.
         pinger.observe(
             &snap(ProviderId::Claude, now, 0.1, Some(reset1), None),
             now,
@@ -1745,7 +2390,6 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
         );
         assert_eq!(pinger.next_due_at(now), Some(reset1 + RESET_GRACE_MS));
 
-        // Pre-reset locally normalized 0% tick does NOT fire.
         now = reset1 + RESET_GRACE_MS + 5 * SEC;
         assert!(
             pinger
@@ -1758,12 +2402,10 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
                 .is_empty()
         );
 
-        // Fresh post-reset observation fires immediately at R + grace.
         let fired = pinger.observe(&snap(ProviderId::Claude, now, 0.0, None, None), now, true);
         assert_eq!(fired.trigger.len(), 1);
         pinger.finish(&fired.trigger[0], &ok_outcome(), now);
 
-        // Waking 2 hours past reset2 starts Claude after stagger delay.
         let reset2 = now + 5 * HOUR;
         now += 10 * SEC;
         pinger.observe(
@@ -1788,7 +2430,6 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
     fn skips_exhausted_blocked_stale_disabled_unsupported_and_backs_off() {
         let mut now = T;
 
-        // Weekly 100% cap -> never arms.
         let mut weekly = ResetPinger::default();
         weekly.observe(
             &snap(ProviderId::Claude, now, 0.0, None, Some(100.0)),
@@ -1797,7 +2438,6 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
         );
         assert_eq!(weekly.next_due_at(now), None);
 
-        // 5h 100% used -> active, never triggers before reset.
         let mut full5 = ResetPinger::default();
         full5.observe(
             &snap(ProviderId::Codex, now, 100.0, Some(now + HOUR), None),
@@ -1806,7 +2446,6 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
         );
         assert!(full5.take_due_providers(now).is_empty());
 
-        // blocked_by -> skipped.
         let mut blocked = ResetPinger::default();
         let mut bsnap = snap(ProviderId::Claude, now, 0.0, None, None);
         bsnap.blocked_by = Some(BlockedBy {
@@ -1817,14 +2456,12 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
         blocked.observe(&bsnap, now, true);
         assert_eq!(blocked.next_due_at(now), None);
 
-        // Disabled & unsupported -> skipped.
         let mut off = ResetPinger::default();
         off.observe(&snap(ProviderId::Claude, now, 0.0, None, None), now, false);
         assert_eq!(off.next_due_at(now), None);
         off.observe(&snap(ProviderId::Opencode, now, 0.0, None, None), now, true);
         assert_eq!(off.next_due_at(now), None);
 
-        // Failure exponential backoff (15m -> 1h -> 4h) and auth pause.
         let mut fail = ResetPinger::default();
         fail.observe(&snap(ProviderId::Claude, now, 0.0, None, None), now, true);
         now += RESET_GRACE_MS;
@@ -1859,7 +2496,6 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
                 .is_empty()
         );
 
-        // Unverified exit-0 ping backs off 15m after 75s instead of 4h lockout.
         let mut nopin = ResetPinger::default();
         nopin.observe(&snap(ProviderId::Claude, now, 0.0, None, None), now, true);
         now += RESET_GRACE_MS;
@@ -1886,15 +2522,17 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
     }
 
     #[test]
-    fn loads_legacy_v1_state_and_tracks_antigravity_groups_independently() {
-        let store = scratch("reset-ping-legacy");
+    fn prunes_excluded_antigravity_claude_gpt_and_only_pings_gemini() {
+        let store = scratch("reset-ping-ag-prune");
         let reset1 = T + HOUR;
         let legacy = json!({
             "version": 1,
             "targets": {
                 "claude": {
-                    "armed": { "resetsAt": reset1, "peakUsed": 40.0, "wasHigh": false, "origin": "ping" },
-                    "lastPingAt": T - 2 * HOUR
+                    "armed": { "resetsAt": reset1, "peakUsed": 40.0, "wasHigh": false, "origin": "ping" }
+                },
+                "antigravity|Claude and GPT models": {
+                    "activeResetsAt": T + 10 * MIN
                 }
             }
         });
@@ -1903,42 +2541,37 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
             .unwrap();
         let mut pinger = ResetPinger::load(&store);
         assert_eq!(pinger.next_due_at(T), Some(reset1 + RESET_GRACE_MS));
+        let saved: Value =
+            serde_json::from_str(&store.read(RESET_PING_FILE).unwrap().unwrap()).unwrap();
+        assert!(
+            saved["targets"]
+                .get("antigravity|Claude and GPT models")
+                .is_none()
+        );
 
-        let mut now = reset1 + RESET_GRACE_MS;
-        let fired = pinger.observe(&snap(ProviderId::Claude, now, 0.0, None, None), now, true);
-        assert_eq!(fired.trigger.len(), 1);
-        assert_eq!(fired.trigger[0].provider, ProviderId::Claude);
-
-        let ag = |at: i64, g_used: f64, g_r: Option<i64>, c_used: f64, c_r: Option<i64>| {
+        let mut now = T;
+        let ag = |at: i64| {
             let mut s = SnapshotDTO::ok(ProviderId::Antigravity, at);
             s.slots = vec![
                 Slot {
                     group: "Gemini Models".into(),
-                    five_hour: Some(UsageWindow::new(g_used, g_r)),
+                    five_hour: Some(UsageWindow::new(0.0, Some(at + 5 * HOUR))),
                     seven_day: Some(UsageWindow::new(30.0, Some(T + 5 * 24 * HOUR))),
                 },
                 Slot {
                     group: "Claude and GPT models".into(),
-                    five_hour: Some(UsageWindow::new(c_used, c_r)),
+                    five_hour: Some(UsageWindow::new(0.0, None)),
                     seven_day: Some(UsageWindow::new(20.0, Some(T + 5 * 24 * HOUR))),
                 },
             ];
             s
         };
-        pinger.observe(&ag(now, 0.0, Some(now + 5 * HOUR), 0.0, None), now, true);
+        pinger.observe(&ag(now), now, true);
         now += RESET_GRACE_MS;
-        let first = pinger.observe(&ag(now, 0.0, Some(now + 5 * HOUR), 0.0, None), now, true);
-        assert_eq!(first.trigger.len(), 1);
-        assert_eq!(
-            first.trigger[0].group.as_deref(),
-            Some("Claude and GPT models")
-        );
+        let first = pinger.observe(&ag(now), now, true);
+        assert!(first.trigger.is_empty());
         now += PROBE_GAP_MS;
-        let second = pinger.observe(
-            &ag(now, 0.0, Some(now + 5 * HOUR), 1.0, Some(now + 5 * HOUR)),
-            now,
-            true,
-        );
+        let second = pinger.observe(&ag(now), now, true);
         assert_eq!(second.trigger.len(), 1);
         assert_eq!(second.trigger[0].group.as_deref(), Some("Gemini Models"));
         remove(&store);
