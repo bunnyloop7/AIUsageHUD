@@ -893,9 +893,7 @@ impl Hub {
             let reset_ping_enabled = inner.config.reset_ping;
             let ping_targets = if self.fixture.is_none() && inner.config.is_enabled(merged.provider)
             {
-                let res = inner
-                    .reset_pinger
-                    .observe(&merged, now, reset_ping_enabled);
+                let res = inner.reset_pinger.observe(&merged, now, reset_ping_enabled);
                 if res.changed {
                     self.save_reset_ping(&inner.reset_pinger);
                 }

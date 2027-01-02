@@ -1529,7 +1529,13 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
 
         // 1. Already idle at startup (0% used, rolling resets_at = now + 5h + 1.5s).
         let r0 = pinger.observe(
-            &snap(ProviderId::Codex, now, 0.0, Some(now + 5 * HOUR + 1500), None),
+            &snap(
+                ProviderId::Codex,
+                now,
+                0.0,
+                Some(now + 5 * HOUR + 1500),
+                None,
+            ),
             now,
             true,
         );
@@ -1540,7 +1546,13 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
         now = T + RESET_GRACE_MS;
         assert_eq!(pinger.take_due_providers(now), [ProviderId::Codex]);
         let r1 = pinger.observe(
-            &snap(ProviderId::Codex, now, 0.0, Some(now + 5 * HOUR + 1000), None),
+            &snap(
+                ProviderId::Codex,
+                now,
+                0.0,
+                Some(now + 5 * HOUR + 1000),
+                None,
+            ),
             now,
             true,
         );
@@ -1551,7 +1563,13 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
         now += PROBE_GAP_MS;
         assert_eq!(pinger.take_due_providers(now), [ProviderId::Codex]);
         let r2 = pinger.observe(
-            &snap(ProviderId::Codex, now, 0.0, Some(now + 5 * HOUR - 600), None),
+            &snap(
+                ProviderId::Codex,
+                now,
+                0.0,
+                Some(now + 5 * HOUR - 600),
+                None,
+            ),
             now,
             true,
         );
@@ -1564,7 +1582,13 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
         assert!(
             crashed
                 .observe(
-                    &snap(ProviderId::Codex, now + MIN, 0.0, Some(now + MIN + 5 * HOUR), None),
+                    &snap(
+                        ProviderId::Codex,
+                        now + MIN,
+                        0.0,
+                        Some(now + MIN + 5 * HOUR),
+                        None
+                    ),
                     now + MIN,
                     true,
                 )
@@ -1579,7 +1603,11 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
         now = ping_time + 25 * SEC;
         assert!(
             pinger
-                .observe(&snap(ProviderId::Codex, now, 0.0, Some(pinned_reset), None), now, true)
+                .observe(
+                    &snap(ProviderId::Codex, now, 0.0, Some(pinned_reset), None),
+                    now,
+                    true
+                )
                 .trigger
                 .is_empty()
         );
@@ -1587,7 +1615,11 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
         assert_eq!(pinger.take_due_providers(now), [ProviderId::Codex]);
         assert!(
             pinger
-                .observe(&snap(ProviderId::Codex, now, 0.0, Some(pinned_reset), None), now, true)
+                .observe(
+                    &snap(ProviderId::Codex, now, 0.0, Some(pinned_reset), None),
+                    now,
+                    true
+                )
                 .trigger
                 .is_empty()
         );
@@ -1599,7 +1631,13 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
         assert!(
             pinger
                 .observe(
-                    &snap(ProviderId::Codex, now, 0.0, Some(now + 5 * HOUR + 1000), None),
+                    &snap(
+                        ProviderId::Codex,
+                        now,
+                        0.0,
+                        Some(now + 5 * HOUR + 1000),
+                        None
+                    ),
                     now,
                     true,
                 )
@@ -1609,7 +1647,13 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
         now += PROBE_GAP_MS;
         assert_eq!(pinger.take_due_providers(now), [ProviderId::Codex]);
         let next_fire = pinger.observe(
-            &snap(ProviderId::Codex, now, 0.0, Some(now + 5 * HOUR + 1200), None),
+            &snap(
+                ProviderId::Codex,
+                now,
+                0.0,
+                Some(now + 5 * HOUR + 1200),
+                None,
+            ),
             now,
             true,
         );
@@ -1623,36 +1667,66 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
         let mut pinger = ResetPinger::default();
         let mut now = T;
         pinger.observe(
-            &snap(ProviderId::Codex, now, 0.0, Some(now + 5 * HOUR - 15 * SEC), None),
+            &snap(
+                ProviderId::Codex,
+                now,
+                0.0,
+                Some(now + 5 * HOUR - 15 * SEC),
+                None,
+            ),
             now,
             true,
         );
         now = T + RESET_GRACE_MS;
         let pinned = now + 5 * HOUR - 20 * SEC;
-        pinger.observe(&snap(ProviderId::Codex, now, 0.0, Some(pinned), None), now, true);
+        pinger.observe(
+            &snap(ProviderId::Codex, now, 0.0, Some(pinned), None),
+            now,
+            true,
+        );
         now += PROBE_GAP_MS;
-        let res = pinger.observe(&snap(ProviderId::Codex, now, 0.0, Some(pinned), None), now, true);
+        let res = pinger.observe(
+            &snap(ProviderId::Codex, now, 0.0, Some(pinned), None),
+            now,
+            true,
+        );
         assert!(res.trigger.is_empty());
         assert_eq!(pinger.next_due_at(now), Some(pinned + RESET_GRACE_MS));
 
         // Case B: Another device pings 13s into the 25s gap -> ambiguous -> re-probe -> pinned -> cancel!
         let mut mid = ResetPinger::default();
         now = T;
-        mid.observe(&snap(ProviderId::Codex, now, 0.0, Some(now + 5 * HOUR), None), now, true);
+        mid.observe(
+            &snap(ProviderId::Codex, now, 0.0, Some(now + 5 * HOUR), None),
+            now,
+            true,
+        );
         now = T + RESET_GRACE_MS;
-        mid.observe(&snap(ProviderId::Codex, now, 0.0, Some(now + 5 * HOUR), None), now, true);
+        mid.observe(
+            &snap(ProviderId::Codex, now, 0.0, Some(now + 5 * HOUR), None),
+            now,
+            true,
+        );
         let pinned_mid = now + 13 * SEC + 5 * HOUR;
         now += PROBE_GAP_MS;
         assert!(
-            mid.observe(&snap(ProviderId::Codex, now, 0.0, Some(pinned_mid), None), now, true)
-                .trigger
-                .is_empty()
+            mid.observe(
+                &snap(ProviderId::Codex, now, 0.0, Some(pinned_mid), None),
+                now,
+                true
+            )
+            .trigger
+            .is_empty()
         );
         now += PROBE_GAP_MS;
         assert!(
-            mid.observe(&snap(ProviderId::Codex, now, 0.0, Some(pinned_mid), None), now, true)
-                .trigger
-                .is_empty()
+            mid.observe(
+                &snap(ProviderId::Codex, now, 0.0, Some(pinned_mid), None),
+                now,
+                true
+            )
+            .trigger
+            .is_empty()
         );
         assert_eq!(mid.next_due_at(now), Some(pinned_mid + RESET_GRACE_MS));
     }
@@ -1664,14 +1738,22 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
         let mut now = T;
 
         // 0.1% is real usage, not idle.
-        pinger.observe(&snap(ProviderId::Claude, now, 0.1, Some(reset1), None), now, true);
+        pinger.observe(
+            &snap(ProviderId::Claude, now, 0.1, Some(reset1), None),
+            now,
+            true,
+        );
         assert_eq!(pinger.next_due_at(now), Some(reset1 + RESET_GRACE_MS));
 
         // Pre-reset locally normalized 0% tick does NOT fire.
         now = reset1 + RESET_GRACE_MS + 5 * SEC;
         assert!(
             pinger
-                .observe(&snap(ProviderId::Claude, T + 55 * MIN, 0.0, None, None), now, true)
+                .observe(
+                    &snap(ProviderId::Claude, T + 55 * MIN, 0.0, None, None),
+                    now,
+                    true
+                )
                 .trigger
                 .is_empty()
         );
@@ -1684,7 +1766,11 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
         // Waking 2 hours past reset2 starts Claude after stagger delay.
         let reset2 = now + 5 * HOUR;
         now += 10 * SEC;
-        pinger.observe(&snap(ProviderId::Claude, now, 0.0, Some(reset2), None), now, true);
+        pinger.observe(
+            &snap(ProviderId::Claude, now, 0.0, Some(reset2), None),
+            now,
+            true,
+        );
         let wake = reset2 + 2 * HOUR;
         now = wake;
         assert!(
@@ -1704,7 +1790,11 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
 
         // Weekly 100% cap -> never arms.
         let mut weekly = ResetPinger::default();
-        weekly.observe(&snap(ProviderId::Claude, now, 0.0, None, Some(100.0)), now, true);
+        weekly.observe(
+            &snap(ProviderId::Claude, now, 0.0, None, Some(100.0)),
+            now,
+            true,
+        );
         assert_eq!(weekly.next_due_at(now), None);
 
         // 5h 100% used -> active, never triggers before reset.
