@@ -1,0 +1,16 @@
+{
+  "identifier": "settings",
+  "description": "Settings window: reads state, applies settings and retries tools",
+  "windows": ["settings"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-settings-state",
+    "allow-refresh",
+    "allow-patch-config",
+    "allow-retry-provider",
+    "allow-set-autostart",
+    "allow-open-data-dir",
+    "allow-close-settings"
+  ]
+}

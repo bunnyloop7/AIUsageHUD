@@ -1,0 +1,30 @@
+{
+  "location": {
+    "directory": "/tmp/example"
+  },
+  "data": {
+    "workspace": {
+      "id": "wrk_EXAMPLE",
+      "name": "Default",
+      "usageURL": "https://example.invalid/usage"
+    },
+    "go": {
+      "rolling": {
+        "percent": 0,
+        "limited": false,
+        "resetsAt": 1798464933000
+      },
+      "weekly": {
+        "percent": 1,
+        "limited": false,
+        "resetsAt": 1799020800000
+      },
+      "monthly": {
+        "percent": 50,
+        "limited": false,
+        "resetsAt": 1799470299000
+      }
+    },
+    "budgets": []
+  }
+}

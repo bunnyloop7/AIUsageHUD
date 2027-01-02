@@ -1,0 +1,4 @@
+module CAiusageFFI {
+    header "aiusage_ffi.h"
+    export *
+}

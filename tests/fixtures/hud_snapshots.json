@@ -1,0 +1,101 @@
+[
+  {
+    "provider": "claude",
+    "status": "ok",
+    "installed": true,
+    "sevenDay": { "usedPercent": 80.0, "resetsAt": 1798886734000 },
+    "modelWeekly": { "usedPercent": 40.0, "resetsAt": 1798973134000 },
+    "extraUsage": { "usedPercent": 85.0, "resetsAt": 1799058934000 },
+    "stale": false,
+    "observedAt": 1798454734000,
+    "name": "Claude",
+    "short": "Cl",
+    "headline": { "name": "Claude", "short": "Cl", "kind": "extraUsage", "label": "Mo", "percent": 85.0, "resetsAt": 1799058934000, "level": "warn", "outlook": "unknown" },
+    "rows": [
+      { "name": "Claude", "short": "Cl", "kind": "sevenDay", "label": "7d", "percent": 80.0, "resetsAt": 1798886734000, "level": "warn", "outlook": "runsOut", "runsOutAt": 1798497934000, "urgentAt": 1798437454000, "paceExpectedPercent": 28.6, "paceDeltaPercent": 51.4 },
+      { "name": "Claude", "short": "Cl", "kind": "modelWeekly", "label": "7d", "percent": 40.0, "resetsAt": 1798973134000, "level": "normal", "outlook": "runsOut", "runsOutAt": 1798584334000, "urgentAt": 1798523854000, "paceExpectedPercent": 14.3, "paceDeltaPercent": 25.7 }
+    ],
+    "compact": { "name": "Claude", "short": "Cl", "kind": "sevenDay", "label": "7d", "percent": 80.0, "resetsAt": 1798886734000, "level": "warn", "outlook": "runsOut", "runsOutAt": 1798497934000, "urgentAt": 1798437454000, "paceExpectedPercent": 28.6, "paceDeltaPercent": 51.4 },
+    "details": [
+      { "name": "Claude", "short": "Cl", "kind": "sevenDay", "label": "7d", "percent": 80.0, "resetsAt": 1798886734000, "level": "warn", "outlook": "runsOut", "runsOutAt": 1798497934000, "urgentAt": 1798437454000, "paceExpectedPercent": 28.6, "paceDeltaPercent": 51.4 },
+      { "name": "Claude", "short": "Cl", "kind": "modelWeekly", "label": "7d", "percent": 40.0, "resetsAt": 1798973134000, "level": "normal", "outlook": "runsOut", "runsOutAt": 1798584334000, "urgentAt": 1798523854000, "paceExpectedPercent": 14.3, "paceDeltaPercent": 25.7 },
+      { "name": "Claude", "short": "Cl", "kind": "extraUsage", "label": "Mo", "percent": 85.0, "resetsAt": 1799058934000, "level": "warn", "outlook": "unknown" }
+    ]
+  },
+  {
+    "provider": "codex",
+    "status": "ok",
+    "installed": true,
+    "fiveHour": { "usedPercent": 2.0, "resetsAt": 1798471954000, "resetSeenAt": 1798453954000 },
+    "sevenDay": { "usedPercent": 12.0, "resetsAt": 1798973134000 },
+    "stale": true,
+    "observedAt": 1798454014000,
+    "trouble": "codex app-server timed out",
+    "troubleSeverity": "transient",
+    "name": "Codex",
+    "short": "Cx",
+    "headline": { "name": "Codex", "short": "Cx", "kind": "sevenDay", "label": "7d", "percent": 12.0, "resetsAt": 1798973134000, "level": "normal", "outlook": "safe", "paceExpectedPercent": 14.2 },
+    "rows": [
+      { "name": "Codex", "short": "Cx", "kind": "fiveHour", "label": "5h", "percent": 2.0, "resetsAt": 1798471954000, "level": "normal", "outlook": "unknown", "resetSeenAt": 1798453954000, "paceExpectedPercent": 0.3 },
+      { "name": "Codex", "short": "Cx", "kind": "sevenDay", "label": "7d", "percent": 12.0, "resetsAt": 1798973134000, "level": "normal", "outlook": "safe", "paceExpectedPercent": 14.2 }
+    ],
+    "compact": { "name": "Codex", "short": "Cx", "kind": "fiveHour", "label": "5h", "percent": 2.0, "resetsAt": 1798471954000, "level": "normal", "outlook": "unknown", "resetSeenAt": 1798453954000, "paceExpectedPercent": 0.3 },
+    "details": [
+      { "name": "Codex", "short": "Cx", "kind": "fiveHour", "label": "5h", "percent": 2.0, "resetsAt": 1798471954000, "level": "normal", "outlook": "unknown", "resetSeenAt": 1798453954000, "paceExpectedPercent": 0.3 },
+      { "name": "Codex", "short": "Cx", "kind": "sevenDay", "label": "7d", "percent": 12.0, "resetsAt": 1798973134000, "level": "normal", "outlook": "safe", "paceExpectedPercent": 14.2 }
+    ]
+  },
+  {
+    "provider": "antigravity",
+    "status": "ok",
+    "installed": true,
+    "slots": [
+      {
+        "group": "Gemini Models",
+        "fiveHour": { "usedPercent": 90.0, "resetsAt": 1798469134000 },
+        "sevenDay": { "usedPercent": 100.0, "resetsAt": 1798886734000 }
+      },
+      {
+        "group": "Claude and GPT models",
+        "fiveHour": { "usedPercent": 20.0, "resetsAt": 1798461934000 },
+        "sevenDay": { "usedPercent": 55.0, "resetsAt": 1798541134000 }
+      }
+    ],
+    "stale": false,
+    "observedAt": 1798454734000,
+    "name": "Antigravity",
+    "short": "AG",
+    "headline": { "name": "AG·Gem", "short": "AG", "kind": "sevenDay", "label": "7d", "percent": 100.0, "resetsAt": 1798886734000, "level": "blocked", "outlook": "exhausted", "paceExpectedPercent": 28.6, "paceDeltaPercent": 71.4 },
+    "rows": [
+      { "name": "AG·Gem", "short": "AG", "kind": "fiveHour", "label": "5h", "percent": 90.0, "resetsAt": 1798469134000, "level": "danger", "outlook": "unknown", "paceExpectedPercent": 20.0, "paceDeltaPercent": 70.0 },
+      { "name": "AG·Gem", "short": "AG", "kind": "sevenDay", "label": "7d", "percent": 100.0, "resetsAt": 1798886734000, "level": "blocked", "outlook": "exhausted", "paceExpectedPercent": 28.6, "paceDeltaPercent": 71.4 }
+    ],
+    "compact": { "name": "AG·Gem", "short": "AG", "kind": "sevenDay", "label": "7d", "percent": 100.0, "resetsAt": 1798886734000, "level": "blocked", "outlook": "exhausted", "instead": "5h", "paceExpectedPercent": 28.6, "paceDeltaPercent": 71.4 },
+    "blockedBy": { "kind": "sevenDay", "label": "7d", "resetsAt": 1798886734000 },
+    "activeGroup": "Gemini Models",
+    "details": [
+      { "name": "AG·Gem", "short": "AG", "kind": "fiveHour", "label": "5h", "percent": 90.0, "resetsAt": 1798469134000, "level": "danger", "outlook": "unknown", "paceExpectedPercent": 20.0, "paceDeltaPercent": 70.0 },
+      { "name": "AG·Gem", "short": "AG", "kind": "sevenDay", "label": "7d", "percent": 100.0, "resetsAt": 1798886734000, "level": "blocked", "outlook": "exhausted", "paceExpectedPercent": 28.6, "paceDeltaPercent": 71.4 }
+    ]
+  },
+  {
+    "provider": "kiro",
+    "status": "error",
+    "installed": true,
+    "stale": false,
+    "trouble": "kiro-cli chat timed out",
+    "troubleSeverity": "transient",
+    "name": "Kiro",
+    "short": "Ki"
+  },
+  {
+    "provider": "opencode",
+    "status": "setup",
+    "installed": true,
+    "stale": false,
+    "trouble": "OpenCode is not signed in (run: opencode auth login)",
+    "troubleSeverity": "auth",
+    "name": "OpenCode",
+    "short": "OC"
+  }
+]

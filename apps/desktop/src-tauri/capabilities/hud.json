@@ -1,0 +1,26 @@
+{
+  "identifier": "hud",
+  "description": "HUD window: data events and its own window commands only",
+  "windows": ["hud"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-hud-state",
+    "allow-refresh",
+    "allow-set-pinned",
+    "allow-set-pill",
+    "allow-quit-app",
+    "allow-hide-hud",
+    "allow-open-settings",
+    "allow-resize-hud",
+    "allow-hover-hud",
+    "allow-drag-start",
+    "allow-drag-move",
+    "allow-drag-end",
+    "allow-copy-summary",
+    "allow-copy-login-command",
+    "allow-trigger-login",
+    "allow-set-antigravity-group",
+    "allow-retry-provider"
+  ]
+}
