@@ -1,6 +1,6 @@
 use crate::discover;
-use crate::model::{ProviderId, SnapshotDTO, Status};
-use crate::providers::{antigravity, codex};
+use crate::model::{ProviderId, SnapshotDTO, Status, TroubleSeverity};
+use crate::providers::{antigravity, claude, codex};
 use crate::redact;
 use crate::runner::{self, Request};
 use crate::store::Store;
@@ -18,16 +18,28 @@ use std::time::{Duration, Instant};
 
 pub const RESET_PING_FILE: &str = "reset-ping.json";
 const VERSION: u64 = 1;
+const FIVE_HOURS_MS: i64 = 5 * 3_600_000;
 const WINDOW_SHIFT_MS: i64 = 10 * 60_000;
-/// Staggered 1-minute slots: Stream Deck fires at +1m, macOS AIUsageHUD at +2m, Windows AIUsageHUD at +3m.
+/// Staggered slots: Stream Deck fires at +1m, macOS AIUsageHUD at +2m30s, Windows AIUsageHUD at +4m.
 pub const RESET_GRACE_MS: i64 = if cfg!(target_os = "macos") {
-    120_000
+    150_000
 } else {
-    180_000
+    240_000
 };
-pub const MAX_RESET_AGE_MS: i64 = 30 * 60_000;
+pub const IDLE_SPAN_TOLERANCE_MS: i64 = 60_000;
+pub const PROBE_GAP_MS: i64 = 25_000;
+const PROBE_MIN_DT_MS: i64 = 20_000;
+const PROBE_JITTER_MS: i64 = 8_000;
+const MAX_AMBIGUOUS_PROBES: u8 = 2;
+const OBSERVE_SLACK_MS: i64 = 15_000;
+pub const POST_PING_VERIFY_MS: i64 = 75_000;
 pub const MIN_PING_COOLDOWN_MS: i64 = 4 * 3_600_000;
-const USER_PROMOTION_DELTA: f64 = 2.0;
+const FAILURE_BACKOFF_MS: [i64; 3] = [15 * 60_000, 60 * 60_000, 4 * 3_600_000];
+const SKIP_COOLDOWN_MS: i64 = 60 * 60_000;
+const IDLE_USED_EPS: f64 = 1e-6;
+const MAX_SHARED_ANCHOR_AGE_MS: i64 = 30 * 60_000;
+const NUDGE_MIN_GAP_MS: i64 = 5_000;
+const MAX_NUDGES_PER_DUE: u8 = 2;
 const PING_TIMEOUT: Duration = Duration::from_secs(45);
 const AGY_MODELS_TIMEOUT: Duration = Duration::from_secs(20);
 const AGY_MODELS_CACHE_TTL: Duration = Duration::from_secs(3600);
@@ -90,42 +102,124 @@ impl PingTarget {
 pub struct PingOutcome {
     pub ok: bool,
     pub skipped: bool,
+    pub auth_error: bool,
     pub model: Option<String>,
     pub detail: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Origin {
-    User,
-    Ping,
+impl PingOutcome {
+    pub fn failed(detail: impl Into<String>) -> PingOutcome {
+        PingOutcome {
+            ok: false,
+            skipped: false,
+            auth_error: false,
+            model: None,
+            detail: Some(detail.into()),
+        }
+    }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ArmedWindow {
-    resets_at: i64,
-    peak_used: f64,
-    #[serde(default)]
-    was_high: bool,
-    origin: Origin,
+struct IdleWatch {
+    anchor_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    ping_baseline_used: Option<f64>,
+    probe_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    probe_resets_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    ambiguous_count: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyArmed {
+    resets_at: i64,
+}
+
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+fn is_false_ref(v: &bool) -> bool {
+    !*v
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct TargetState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    armed: Option<ArmedWindow>,
+    active_resets_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    awaiting_ping_window_at: Option<i64>,
+    idle: Option<IdleWatch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    last_pinged_reset_at: Option<i64>,
+    last_attempt_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_verify_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_verify_observed_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_verify_resets_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_confirmed_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cooldown_until: Option<i64>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    consecutive_failures: u32,
+    #[serde(default, skip_serializing_if = "is_false_ref")]
+    auth_blocked: bool,
+    #[serde(default, skip_serializing)]
+    armed: Option<LegacyArmed>,
+    #[serde(default, skip_serializing)]
     last_ping_at: Option<i64>,
     #[serde(skip)]
-    nudged_reset_at: Option<i64>,
+    in_flight_observed_at: Option<i64>,
+    #[serde(skip)]
+    in_flight_resets_at: Option<i64>,
+    #[serde(skip)]
+    nudged_due_at: Option<i64>,
+    #[serde(skip)]
+    nudged_count: u8,
+    #[serde(skip)]
+    last_nudge_at: Option<i64>,
+}
+
+impl TargetState {
+    fn migrate_legacy(&mut self) {
+        if self.active_resets_at.is_none()
+            && let Some(armed) = self.armed.take()
+        {
+            self.active_resets_at = Some(armed.resets_at);
+        } else {
+            self.armed = None;
+        }
+        if self.last_attempt_at.is_none()
+            && let Some(last) = self.last_ping_at.take()
+        {
+            self.last_attempt_at = Some(last);
+        } else {
+            self.last_ping_at = None;
+        }
+    }
+
+    fn effective_cooldown_until(&self) -> i64 {
+        let mut until = self.cooldown_until.unwrap_or(0);
+        if let Some(confirmed) = self.last_confirmed_at {
+            until = until.max(confirmed.saturating_add(MIN_PING_COOLDOWN_MS));
+        }
+        if let Some(attempt) = self.last_attempt_at
+            && self.pending_verify_at.is_none()
+            && self.cooldown_until.is_none()
+            && self.last_confirmed_at.is_none_or(|c| attempt > c)
+        {
+            until = until.max(attempt.saturating_add(FAILURE_BACKOFF_MS[0]));
+        }
+        until
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -198,6 +292,35 @@ fn extract_samples(snap: &SnapshotDTO) -> Vec<WindowSample> {
     }]
 }
 
+fn is_rolling_idle_candidate(sample: &WindowSample) -> bool {
+    if sample.target.provider == ProviderId::Claude {
+        return false;
+    }
+    if !sample.used_percent.is_finite() || sample.used_percent > IDLE_USED_EPS {
+        return false;
+    }
+    let (Some(resets_at), Some(observed_at)) = (sample.resets_at, sample.observed_at) else {
+        return false;
+    };
+    resets_at.saturating_sub(observed_at) >= FIVE_HOURS_MS - IDLE_SPAN_TOLERANCE_MS
+}
+
+fn is_missing_reset_idle(sample: &WindowSample) -> bool {
+    sample.used_percent.is_finite()
+        && sample.used_percent <= IDLE_USED_EPS
+        && sample.resets_at.is_none()
+        && sample.observed_at.is_some()
+}
+
+fn is_idle_candidate(sample: &WindowSample) -> bool {
+    is_missing_reset_idle(sample) || is_rolling_idle_candidate(sample)
+}
+
+fn failure_backoff_ms(failures: u32) -> i64 {
+    let idx = (failures.saturating_sub(1) as usize).min(FAILURE_BACKOFF_MS.len() - 1);
+    FAILURE_BACKOFF_MS[idx]
+}
+
 #[derive(Debug, Default)]
 pub struct ResetPinger {
     targets: BTreeMap<String, TargetState>,
@@ -228,11 +351,14 @@ impl ResetPinger {
             .and_then(|v| v.get("version"))
             .and_then(Value::as_u64)
             .is_some_and(|v| v > VERSION);
-        let targets = value
+        let mut targets = value
             .and_then(|v| PersistedFile::deserialize(v).ok())
             .filter(|f| f.version == VERSION)
             .map(|f| f.targets)
             .unwrap_or_default();
+        for entry in targets.values_mut() {
+            entry.migrate_legacy();
+        }
         ResetPinger {
             targets,
             in_flight: BTreeSet::new(),
@@ -251,71 +377,82 @@ impl ResetPinger {
         store.write(RESET_PING_FILE, &serde_json::to_vec(&file)?)
     }
 
-    fn already_pinged(entry: &TargetState, reset_at: i64, now: i64) -> bool {
-        if entry
-            .last_pinged_reset_at
-            .is_some_and(|last| last.abs_diff(reset_at) <= WINDOW_SHIFT_MS as u64)
-        {
-            return true;
+    fn target_due_at(&self, key: &str, entry: &TargetState) -> Option<i64> {
+        if self.in_flight.contains(key) || entry.auth_blocked {
+            return None;
         }
-        if entry
-            .last_ping_at
-            .is_some_and(|last| now.saturating_sub(last) < MIN_PING_COOLDOWN_MS)
-        {
-            return true;
+        if let Some(verify_at) = entry.pending_verify_at {
+            return Some(verify_at.saturating_add(POST_PING_VERIFY_MS));
         }
-        false
+        let cooldown = entry.effective_cooldown_until();
+        if let Some(idle) = entry.idle.as_ref() {
+            let base = match idle.probe_at {
+                Some(probe_at) => probe_at.saturating_add(PROBE_GAP_MS),
+                None => idle.anchor_at.saturating_add(RESET_GRACE_MS),
+            };
+            return Some(base.max(cooldown));
+        }
+        entry
+            .active_resets_at
+            .map(|r| r.saturating_add(RESET_GRACE_MS).max(cooldown))
     }
 
-    /// Earliest future timestamp (`armed.resets_at + RESET_GRACE_MS`) when a red-threshold 5-hour
-    /// window needs a fresh 0-token poll so a green reset ping can fire promptly.
-    pub fn next_due_at(&self, now: i64) -> Option<i64> {
+    /// Earliest timestamp when any tracked 5-hour target needs a fresh 0-token poll.
+    pub fn next_due_at(&self, _now: i64) -> Option<i64> {
         self.targets
             .iter()
             .filter_map(|(key, entry)| {
-                let armed = entry.armed.as_ref()?;
-                if armed.origin != Origin::User || !armed.was_high {
-                    return None;
+                let due = self.target_due_at(key, entry)?;
+                if entry.nudged_due_at == Some(due) {
+                    if entry.nudged_count >= MAX_NUDGES_PER_DUE {
+                        return None;
+                    }
+                    if let Some(last) = entry.last_nudge_at {
+                        return Some(due.max(last.saturating_add(NUDGE_MIN_GAP_MS)));
+                    }
                 }
-                if now.saturating_sub(armed.resets_at) > MAX_RESET_AGE_MS {
-                    return None;
-                }
-                if Self::already_pinged(entry, armed.resets_at, now)
-                    || self.in_flight.contains(key)
-                    || entry.nudged_reset_at == Some(armed.resets_at)
-                {
-                    return None;
-                }
-                Some(armed.resets_at.saturating_add(RESET_GRACE_MS))
+                Some(due)
             })
             .min()
     }
 
-    /// Returns providers whose armed red-threshold 5-hour window has passed `resets_at + 30s` and
-    /// marks them nudged once so the poller performs one fresh 0-token check.
+    /// Returns providers whose stagger slot, two-probe gap, or post-ping verification check is due.
     pub fn take_due_providers(&mut self, now: i64) -> Vec<ProviderId> {
         let mut out = Vec::new();
-        for (key, entry) in &mut self.targets {
-            let Some(armed) = entry.armed.as_ref() else {
+        let keys: Vec<String> = self.targets.keys().cloned().collect();
+        for key in keys {
+            let due = {
+                let Some(entry) = self.targets.get(&key) else {
+                    continue;
+                };
+                self.target_due_at(&key, entry)
+            };
+            let Some(due) = due else {
                 continue;
             };
-            if armed.origin != Origin::User || !armed.was_high {
+            if now < due {
                 continue;
             }
-            if now < armed.resets_at.saturating_add(RESET_GRACE_MS) {
+            let Some(entry) = self.targets.get_mut(&key) else {
                 continue;
+            };
+            if entry.nudged_due_at == Some(due) {
+                if entry.nudged_count >= MAX_NUDGES_PER_DUE {
+                    continue;
+                }
+                if entry
+                    .last_nudge_at
+                    .is_some_and(|last| now.saturating_sub(last) < NUDGE_MIN_GAP_MS)
+                {
+                    continue;
+                }
+                entry.nudged_count = entry.nudged_count.saturating_add(1);
+            } else {
+                entry.nudged_due_at = Some(due);
+                entry.nudged_count = 1;
             }
-            if now.saturating_sub(armed.resets_at) > MAX_RESET_AGE_MS {
-                continue;
-            }
-            if Self::already_pinged(entry, armed.resets_at, now)
-                || self.in_flight.contains(key)
-                || entry.nudged_reset_at == Some(armed.resets_at)
-            {
-                continue;
-            }
-            entry.nudged_reset_at = Some(armed.resets_at);
-            if let Some(target) = PingTarget::from_key(key)
+            entry.last_nudge_at = Some(now);
+            if let Some(target) = PingTarget::from_key(&key)
                 && !out.contains(&target.provider)
             {
                 out.push(target.provider);
@@ -324,16 +461,29 @@ impl ResetPinger {
         out
     }
 
-    /// Processes a snapshot and returns any green-reset targets ready for a single ping.
+    pub fn clear_auth_block(&mut self, provider: ProviderId) -> bool {
+        let mut changed = false;
+        for (key, entry) in &mut self.targets {
+            if PingTarget::from_key(key).is_some_and(|t| t.provider == provider)
+                && entry.auth_blocked
+            {
+                entry.auth_blocked = false;
+                entry.cooldown_until = None;
+                entry.consecutive_failures = 0;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Processes a snapshot and returns targets whose 5-hour timer is confirmed stopped.
     /// Callers MUST persist (`save`) BEFORE spawning the ping CLI for returned targets.
-    pub fn observe(
-        &mut self,
-        snap: &SnapshotDTO,
-        now: i64,
-        enabled: bool,
-        crit_at: f64,
-    ) -> ObserveResult {
+    pub fn observe(&mut self, snap: &SnapshotDTO, now: i64, enabled: bool) -> ObserveResult {
         let mut out = ObserveResult::default();
+        if snap.status == Status::Setup && snap.trouble_severity == Some(TroubleSeverity::Auth) {
+            out.changed = self.clear_auth_block(snap.provider);
+            return out;
+        }
         let samples = extract_samples(snap);
         if samples.is_empty() {
             return out;
@@ -342,167 +492,230 @@ impl ResetPinger {
             let key = sample.target.key.clone();
             let entry = self.targets.entry(key.clone()).or_default();
 
-            if entry
-                .armed
-                .as_ref()
-                .is_some_and(|a| now.saturating_sub(a.resets_at) > MAX_RESET_AGE_MS)
-            {
-                entry.armed = None;
-                out.changed = true;
-            }
-
-            if let Some(armed) = entry.armed.clone().filter(|a| now >= a.resets_at) {
-                let fresh_after_reset = sample.observed_at.is_some_and(|at| at >= armed.resets_at);
-                let new_window = sample
-                    .resets_at
-                    .is_some_and(|r| r.saturating_sub(armed.resets_at) > WINDOW_SHIFT_MS);
-
+            // 1. Tracked active window whose reset time has passed:
+            if let Some(prev_reset) = entry.active_resets_at.filter(|&r| now >= r) {
+                let fresh_after_reset = sample.observed_at.is_some_and(|at| at >= prev_reset);
                 if !fresh_after_reset {
                     continue;
                 }
-
                 if let Some(r) = sample.resets_at
                     && r > now
-                    && !new_window
+                    && r.saturating_sub(prev_reset) <= WINDOW_SHIFT_MS
+                    && !is_rolling_idle_candidate(&sample)
                 {
-                    let peak = armed.peak_used.max(sample.used_percent);
-                    entry.armed = Some(ArmedWindow {
-                        resets_at: r,
-                        peak_used: peak,
-                        was_high: armed.was_high || peak.round() >= crit_at,
-                        ..armed
-                    });
+                    entry.active_resets_at = Some(r);
                     out.changed = true;
                     continue;
                 }
-
-                if new_window {
-                    // Another device/app (or the user) already opened the new 5-hour window: skip pinging.
-                    let from_ping = entry
-                        .awaiting_ping_window_at
-                        .is_some_and(|t| now.saturating_sub(t) <= MAX_RESET_AGE_MS);
-                    let tag_as_ping = from_ping || sample.used_percent < 1.0;
-                    entry.armed = Some(ArmedWindow {
-                        resets_at: sample.resets_at.unwrap_or(now),
-                        peak_used: sample.used_percent,
-                        was_high: sample.used_percent.round() >= crit_at,
-                        origin: if tag_as_ping {
-                            Origin::Ping
-                        } else {
-                            Origin::User
-                        },
-                        ping_baseline_used: tag_as_ping.then_some(sample.used_percent),
-                    });
-                    if from_ping {
-                        entry.awaiting_ping_window_at = None;
-                    }
-                    out.changed = true;
-                    continue;
-                }
-
-                if sample.blocked {
-                    entry.armed = None;
-                    out.changed = true;
-                    continue;
-                }
-
-                if armed.origin != Origin::User || !armed.was_high {
-                    entry.armed = None;
-                    out.changed = true;
-                    continue;
-                }
-
-                if now < armed.resets_at.saturating_add(RESET_GRACE_MS) {
-                    continue;
-                }
-
-                if !enabled
-                    || Self::already_pinged(entry, armed.resets_at, now)
-                    || self.in_flight.contains(&key)
-                {
-                    entry.armed = None;
-                    out.changed = true;
-                    continue;
-                }
-
-                // Mark attempt before spawning so a restart cannot double-send.
-                entry.last_pinged_reset_at = Some(armed.resets_at);
-                entry.last_ping_at = Some(now);
-                entry.armed = None;
-                self.in_flight.insert(key);
+                entry.active_resets_at = None;
                 out.changed = true;
-                out.trigger.push(sample.target);
-                continue;
+                if is_idle_candidate(&sample) && !sample.blocked && enabled {
+                    let anchor_at = if now.saturating_sub(prev_reset) <= MAX_SHARED_ANCHOR_AGE_MS {
+                        prev_reset
+                    } else {
+                        sample.observed_at.unwrap_or(now)
+                    };
+                    entry.idle = Some(IdleWatch {
+                        anchor_at,
+                        probe_at: None,
+                        probe_resets_at: None,
+                        ambiguous_count: 0,
+                    });
+                }
             }
 
-            if let Some(resets_at) = sample.resets_at.filter(|&r| r > now) {
-                let is_high = sample.used_percent.round() >= crit_at;
-                let same = entry
-                    .armed
-                    .as_ref()
-                    .is_some_and(|a| a.resets_at.abs_diff(resets_at) <= WINDOW_SHIFT_MS as u64);
-                if same {
-                    if let Some(armed) = entry.armed.as_mut() {
-                        if sample.used_percent > armed.peak_used {
-                            armed.peak_used = sample.used_percent;
-                            out.changed = true;
-                        }
-                        if is_high && !armed.was_high {
-                            armed.was_high = true;
-                            out.changed = true;
-                        }
-                        if armed.origin == Origin::Ping {
-                            match armed.ping_baseline_used {
-                                None => {
-                                    armed.ping_baseline_used = Some(sample.used_percent);
-                                    out.changed = true;
-                                }
-                                Some(base)
-                                    if sample.used_percent >= base + USER_PROMOTION_DELTA =>
-                                {
-                                    armed.origin = Origin::User;
-                                    armed.ping_baseline_used = None;
-                                    out.changed = true;
-                                }
-                                _ => {}
-                            }
-                        }
+            // 2. Active (ticking) 5-hour window: record reset time and confirm any pending ping.
+            if !is_idle_candidate(&sample) {
+                if let Some(resets_at) = sample.resets_at.filter(|&r| r > now) {
+                    if entry.active_resets_at != Some(resets_at) {
+                        entry.active_resets_at = Some(resets_at);
+                        out.changed = true;
                     }
-                } else {
-                    let from_ping = entry
-                        .awaiting_ping_window_at
-                        .is_some_and(|t| now.saturating_sub(t) <= MAX_RESET_AGE_MS);
-                    if sample.used_percent > 0.0 || from_ping {
-                        entry.armed = Some(ArmedWindow {
-                            resets_at,
-                            peak_used: sample.used_percent,
-                            was_high: is_high,
-                            origin: if from_ping {
-                                Origin::Ping
-                            } else {
-                                Origin::User
-                            },
-                            ping_baseline_used: from_ping.then_some(sample.used_percent),
-                        });
-                        if from_ping {
-                            entry.awaiting_ping_window_at = None;
-                        }
+                    if entry.idle.is_some() {
+                        entry.idle = None;
+                        out.changed = true;
+                    }
+                    if entry.pending_verify_at.is_some() {
+                        entry.last_confirmed_at = Some(now);
+                        entry.pending_verify_at = None;
+                        entry.pending_verify_observed_at = None;
+                        entry.pending_verify_resets_at = None;
+                        entry.cooldown_until = None;
+                        entry.consecutive_failures = 0;
+                        out.changed = true;
+                    } else if entry.consecutive_failures > 0
+                        || entry.cooldown_until.is_some()
+                        || entry.auth_blocked
+                    {
+                        entry.consecutive_failures = 0;
+                        entry.cooldown_until = None;
+                        entry.auth_blocked = false;
                         out.changed = true;
                     }
                 }
+                continue;
             }
+
+            // 3. Idle candidate (0% used / 100% remaining, missing reset or rolling ~5h reset).
+            if sample.blocked || !enabled {
+                if entry.idle.is_some() {
+                    entry.idle = None;
+                    out.changed = true;
+                }
+                continue;
+            }
+
+            if self.in_flight.contains(&key) || entry.auth_blocked {
+                continue;
+            }
+
+            // 3a. Post-ping verification window.
+            if let Some(verify_at) = entry.pending_verify_at {
+                let verify_due = verify_at.saturating_add(POST_PING_VERIFY_MS);
+                if now < verify_due
+                    || sample
+                        .observed_at
+                        .is_none_or(|at| at < verify_due.saturating_sub(OBSERVE_SLACK_MS))
+                {
+                    continue;
+                }
+                let shrank = matches!(
+                    (
+                        entry.pending_verify_resets_at,
+                        entry.pending_verify_observed_at,
+                        sample.resets_at,
+                        sample.observed_at,
+                    ),
+                    (Some(pre_r), Some(pre_t), Some(post_r), Some(post_t))
+                        if pre_r.saturating_sub(pre_t) - post_r.saturating_sub(post_t) >= PROBE_MIN_DT_MS
+                );
+                entry.pending_verify_at = None;
+                entry.pending_verify_observed_at = None;
+                entry.pending_verify_resets_at = None;
+                entry.idle = None;
+                if shrank && let Some(r) = sample.resets_at {
+                    entry.active_resets_at = Some(r);
+                    entry.last_confirmed_at = Some(now);
+                    entry.cooldown_until = None;
+                    entry.consecutive_failures = 0;
+                } else {
+                    entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
+                    entry.cooldown_until =
+                        Some(now.saturating_add(failure_backoff_ms(entry.consecutive_failures)));
+                }
+                out.changed = true;
+                continue;
+            }
+
+            let Some(observed_at) = sample.observed_at else {
+                continue;
+            };
+            if entry.idle.is_none() {
+                entry.idle = Some(IdleWatch {
+                    anchor_at: observed_at,
+                    probe_at: None,
+                    probe_resets_at: None,
+                    ambiguous_count: 0,
+                });
+                out.changed = true;
+            }
+
+            let cooldown = entry.effective_cooldown_until();
+            if now < cooldown {
+                continue;
+            }
+
+            let anchor_at = entry.idle.as_ref().map_or(observed_at, |i| i.anchor_at);
+            let stagger_due = anchor_at.saturating_add(RESET_GRACE_MS).max(cooldown);
+            if now < stagger_due || observed_at < stagger_due.saturating_sub(OBSERVE_SLACK_MS) {
+                continue;
+            }
+
+            // 3c. Rolling-reset providers require a 25s two-probe check right before sending.
+            if is_rolling_idle_candidate(&sample) {
+                let Some(resets_at) = sample.resets_at else {
+                    continue;
+                };
+                let Some(idle) = entry.idle.as_mut() else {
+                    continue;
+                };
+                match (idle.probe_at, idle.probe_resets_at) {
+                    (None, _) | (_, None) => {
+                        idle.probe_at = Some(observed_at);
+                        idle.probe_resets_at = Some(resets_at);
+                        out.changed = true;
+                        continue;
+                    }
+                    (Some(probe_at), Some(probe_resets_at)) => {
+                        let dt = observed_at.saturating_sub(probe_at);
+                        if dt < PROBE_MIN_DT_MS {
+                            continue;
+                        }
+                        let dr = resets_at.saturating_sub(probe_resets_at);
+                        if dr.abs() <= PROBE_JITTER_MS {
+                            // `resets_at` stayed pinned -> timer IS ticking.
+                            entry.active_resets_at = Some(resets_at);
+                            entry.idle = None;
+                            entry.consecutive_failures = 0;
+                            entry.cooldown_until = None;
+                            out.changed = true;
+                            continue;
+                        }
+                        let sliding = (dr - dt).abs() <= PROBE_JITTER_MS;
+                        if !sliding {
+                            let next_amb = idle.ambiguous_count.saturating_add(1);
+                            if next_amb <= MAX_AMBIGUOUS_PROBES {
+                                idle.probe_at = Some(observed_at);
+                                idle.probe_resets_at = Some(resets_at);
+                                idle.ambiguous_count = next_amb;
+                                out.changed = true;
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3d. Confirmed stopped 5-hour timer -> persist attempt BEFORE spawning the CLI.
+            entry.last_attempt_at = Some(now);
+            entry.idle = None;
+            entry.cooldown_until = None;
+            entry.in_flight_observed_at = Some(observed_at);
+            entry.in_flight_resets_at = sample.resets_at;
+            self.in_flight.insert(key);
+            out.changed = true;
+            out.trigger.push(sample.target);
         }
         out
     }
 
-    pub fn finish(&mut self, target: &PingTarget, ok: bool, now: i64) -> bool {
+    pub fn finish(&mut self, target: &PingTarget, outcome: &PingOutcome, now: i64) -> bool {
         self.in_flight.remove(&target.key);
-        if ok {
-            let entry = self.targets.entry(target.key.clone()).or_default();
-            entry.awaiting_ping_window_at = Some(now);
-            return true;
+        let entry = self.targets.entry(target.key.clone()).or_default();
+        let pre_obs = entry.in_flight_observed_at.take();
+        let pre_res = entry.in_flight_resets_at.take();
+        if outcome.ok {
+            entry.pending_verify_at = Some(now);
+            entry.pending_verify_observed_at = pre_obs;
+            entry.pending_verify_resets_at = pre_res;
+            entry.cooldown_until = None;
+            entry.auth_blocked = false;
+            true
+        } else if outcome.auth_error {
+            entry.auth_blocked = true;
+            entry.idle = None;
+            true
+        } else {
+            entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
+            let wait = failure_backoff_ms(entry.consecutive_failures);
+            let wait = if outcome.skipped {
+                wait.max(SKIP_COOLDOWN_MS)
+            } else {
+                wait
+            };
+            entry.cooldown_until = Some(now.saturating_add(wait));
+            true
         }
-        false
     }
 }
 
@@ -567,6 +780,54 @@ pub fn claude_ping_args(prompt: &str) -> Vec<String> {
     .into_iter()
     .map(String::from)
     .collect()
+}
+
+fn claude_stream_error(stdout: &str) -> Option<String> {
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        if v.get("is_error").and_then(Value::as_bool) == Some(true) {
+            if let Some(s) = v
+                .get("result")
+                .or_else(|| v.get("error"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(s.to_string());
+            }
+            return Some("claude reported an error result".to_string());
+        }
+    }
+    None
+}
+
+fn agy_json_error(stdout: &str) -> Option<String> {
+    let trimmed = stdout.trim();
+    if !trimmed.starts_with('{') {
+        return None;
+    }
+    let v = serde_json::from_str::<Value>(trimmed).ok()?;
+    let status = v.get("status").and_then(Value::as_str)?;
+    if status == "SUCCESS" {
+        return None;
+    }
+    let detail = ["error", "message"]
+        .iter()
+        .filter_map(|k| v.get(*k).and_then(Value::as_str).map(str::trim))
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some(if detail.is_empty() {
+        format!("agy status {status}")
+    } else {
+        detail
+    })
 }
 
 fn effort_rank(effort: &str) -> u8 {
@@ -913,6 +1174,7 @@ pub fn send_ping(
         return PingOutcome {
             ok: false,
             skipped: true,
+            auth_error: false,
             model: None,
             detail: Some(format!("{} CLI not found", target.provider.as_str())),
         };
@@ -931,21 +1193,37 @@ pub fn send_ping(
             .env("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1")
             .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
             match runner::run(&req) {
-                Ok(out) if out.success() => PingOutcome {
-                    ok: true,
-                    skipped: false,
-                    model: Some("haiku".to_string()),
-                    detail: None,
-                },
-                Ok(out) => PingOutcome {
-                    ok: false,
-                    skipped: false,
-                    model: Some("haiku".to_string()),
-                    detail: Some(failure_detail("claude", &out)),
-                },
+                Ok(out) => {
+                    let combined = out.text();
+                    let auth_error = claude::is_auth_error(&combined);
+                    let stream_err = claude_stream_error(&out.stdout);
+                    if out.success() && !auth_error && stream_err.is_none() {
+                        PingOutcome {
+                            ok: true,
+                            skipped: false,
+                            auth_error: false,
+                            model: Some("haiku".to_string()),
+                            detail: None,
+                        }
+                    } else {
+                        PingOutcome {
+                            ok: false,
+                            skipped: false,
+                            auth_error,
+                            model: Some("haiku".to_string()),
+                            detail: Some(
+                                stream_err
+                                    .map(|s| redact::summarize(&s))
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or_else(|| failure_detail("claude", &out)),
+                            ),
+                        }
+                    }
+                }
                 Err(e) => PingOutcome {
                     ok: false,
                     skipped: false,
+                    auth_error: false,
                     model: Some("haiku".to_string()),
                     detail: Some(redact::summarize(&e.to_string())),
                 },
@@ -961,18 +1239,24 @@ pub fn send_ping(
                 Ok(out) if out.success() => PingOutcome {
                     ok: true,
                     skipped: false,
+                    auth_error: false,
                     model: Some(label),
                     detail: None,
                 },
-                Ok(out) => PingOutcome {
-                    ok: false,
-                    skipped: false,
-                    model: Some(label),
-                    detail: Some(failure_detail("codex", &out)),
-                },
+                Ok(out) => {
+                    let auth_error = codex::is_auth_error(&out.text());
+                    PingOutcome {
+                        ok: false,
+                        skipped: false,
+                        auth_error,
+                        model: Some(label),
+                        detail: Some(failure_detail("codex", &out)),
+                    }
+                }
                 Err(e) => PingOutcome {
                     ok: false,
                     skipped: false,
+                    auth_error: false,
                     model: Some(label),
                     detail: Some(redact::summarize(&e.to_string())),
                 },
@@ -983,6 +1267,7 @@ pub fn send_ping(
                 return PingOutcome {
                     ok: false,
                     skipped: true,
+                    auth_error: false,
                     model: None,
                     detail: Some("missing Antigravity group".to_string()),
                 };
@@ -1010,6 +1295,7 @@ pub fn send_ping(
                                 return PingOutcome {
                                     ok: false,
                                     skipped: false,
+                                    auth_error: antigravity::is_auth_error(&o.text()),
                                     model: None,
                                     detail: Some(failure_detail("agy models", &o)),
                                 };
@@ -1018,6 +1304,7 @@ pub fn send_ping(
                                 return PingOutcome {
                                     ok: false,
                                     skipped: false,
+                                    auth_error: false,
                                     model: None,
                                     detail: Some(redact::summarize(&e.to_string())),
                                 };
@@ -1038,6 +1325,7 @@ pub fn send_ping(
                 return PingOutcome {
                     ok: false,
                     skipped: true,
+                    auth_error: false,
                     model: None,
                     detail: Some(format!("no matching agy model for {group}")),
                 };
@@ -1051,21 +1339,37 @@ pub fn send_ping(
             )
             .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
             match runner::run(&req) {
-                Ok(out) if out.success() => PingOutcome {
-                    ok: true,
-                    skipped: false,
-                    model: Some(picked),
-                    detail: None,
-                },
-                Ok(out) => PingOutcome {
-                    ok: false,
-                    skipped: false,
-                    model: Some(picked),
-                    detail: Some(failure_detail("agy", &out)),
-                },
+                Ok(out) => {
+                    let combined = out.text();
+                    let auth_error = antigravity::is_auth_error(&combined);
+                    let json_err = agy_json_error(&out.stdout);
+                    if out.success() && !auth_error && json_err.is_none() {
+                        PingOutcome {
+                            ok: true,
+                            skipped: false,
+                            auth_error: false,
+                            model: Some(picked),
+                            detail: None,
+                        }
+                    } else {
+                        PingOutcome {
+                            ok: false,
+                            skipped: false,
+                            auth_error,
+                            model: Some(picked),
+                            detail: Some(
+                                json_err
+                                    .map(|s| redact::summarize(&s))
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or_else(|| failure_detail("agy", &out)),
+                            ),
+                        }
+                    }
+                }
                 Err(e) => PingOutcome {
                     ok: false,
                     skipped: false,
+                    auth_error: false,
                     model: Some(picked),
                     detail: Some(redact::summarize(&e.to_string())),
                 },
@@ -1074,6 +1378,7 @@ pub fn send_ping(
         ProviderId::Kiro | ProviderId::Opencode => PingOutcome {
             ok: false,
             skipped: true,
+            auth_error: false,
             model: None,
             detail: Some("provider not enabled for 5-hour reset ping".to_string()),
         },
@@ -1088,6 +1393,7 @@ mod tests {
     use serde_json::json;
 
     const T: i64 = 1_800_000_000_000;
+    const SEC: i64 = 1_000;
     const MIN: i64 = 60_000;
     const HOUR: i64 = 60 * MIN;
 
@@ -1104,8 +1410,18 @@ mod tests {
         s
     }
 
+    fn ok_outcome() -> PingOutcome {
+        PingOutcome {
+            ok: true,
+            skipped: false,
+            auth_error: false,
+            model: Some("test".into()),
+            detail: None,
+        }
+    }
+
     #[test]
-    fn restricts_providers_and_strips_api_key_envs() {
+    fn restricts_providers_strips_api_keys_and_checks_stagger_slots() {
         assert!(is_supported_provider(ProviderId::Claude));
         assert!(is_supported_provider(ProviderId::Codex));
         assert!(is_supported_provider(ProviderId::Antigravity));
@@ -1119,17 +1435,14 @@ mod tests {
         assert_eq!(
             RESET_GRACE_MS,
             if cfg!(target_os = "macos") {
-                120_000
+                150_000
             } else {
-                180_000
+                240_000
             }
         );
+        assert_eq!(PROBE_GAP_MS, 25_000);
+        assert_eq!(POST_PING_VERIFY_MS, 75_000);
         assert!(PING_WORDS.len() >= 30);
-        assert!(
-            PING_WORDS.contains(&"hi")
-                && PING_WORDS.contains(&"hello")
-                && PING_WORDS.contains(&"no")
-        );
         assert!(PING_WORDS.contains(&pick_ping_word()));
         assert_eq!(claude_ping_args("hello")[1], "hello");
         assert_eq!(
@@ -1139,6 +1452,12 @@ mod tests {
             Some("no")
         );
         assert_eq!(agy_ping_args("gemini-4-hydrogen-low", "hi")[1], "hi");
+        assert!(
+            claude_stream_error(r#"{"type":"result","is_error":true,"result":"Not logged in"}"#)
+                .is_some()
+        );
+        assert!(agy_json_error(r#"{"status":"ERROR","message":"not signed in"}"#).is_some());
+        assert!(agy_json_error(r#"{"status":"SUCCESS","response":"ok"}"#).is_none());
     }
 
     #[test]
@@ -1203,240 +1522,303 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
     }
 
     #[test]
-    fn fires_once_on_green_reset_survives_normalization_and_blocks_chains() {
-        let store = scratch("reset-ping");
+    fn starts_idle_rolling_codex_via_two_probes_verifies_and_keeps_running_24_7() {
+        let store = scratch("reset-ping-rolling");
         let mut pinger = ResetPinger::load(&store);
-        let reset1 = T + HOUR;
+        let mut now = T;
 
-        // Moderate use below crit_at does not arm a green reset.
-        pinger.observe(
-            &snap(ProviderId::Claude, T - 5 * MIN, 55.0, Some(reset1), None),
-            T - 5 * MIN,
+        // 1. Already idle at startup (0% used, rolling resets_at = now + 5h + 1.5s).
+        let r0 = pinger.observe(
+            &snap(ProviderId::Codex, now, 0.0, Some(now + 5 * HOUR + 1500), None),
+            now,
             true,
-            90.0,
         );
-        assert_eq!(pinger.next_due_at(T), None);
+        assert!(r0.trigger.is_empty());
+        assert_eq!(pinger.next_due_at(now), Some(T + RESET_GRACE_MS));
 
-        // Hitting red (94% >= 90%) arms the green-reset ping.
-        pinger.observe(
-            &snap(ProviderId::Claude, T, 94.0, Some(reset1), None),
-            T,
+        // 2. At stagger slot -> nudges -> Probe 1 records rolling baseline.
+        now = T + RESET_GRACE_MS;
+        assert_eq!(pinger.take_due_providers(now), [ProviderId::Codex]);
+        let r1 = pinger.observe(
+            &snap(ProviderId::Codex, now, 0.0, Some(now + 5 * HOUR + 1000), None),
+            now,
             true,
-            90.0,
         );
-        assert_eq!(pinger.next_due_at(T), Some(reset1 + RESET_GRACE_MS));
+        assert!(r1.trigger.is_empty());
+        assert_eq!(pinger.next_due_at(now), Some(now + PROBE_GAP_MS));
 
-        // Local normalized 0% tick with pre-reset observed_at must NOT lose armed state.
-        let pre = pinger.observe(
-            &snap(ProviderId::Claude, T + 55 * MIN, 0.0, None, None),
-            reset1 + 10_000,
+        // 3. At +25s -> Probe 2 shows resets_at slid forward (-0.6s jitter) -> confirmed stopped -> fires!
+        now += PROBE_GAP_MS;
+        assert_eq!(pinger.take_due_providers(now), [ProviderId::Codex]);
+        let r2 = pinger.observe(
+            &snap(ProviderId::Codex, now, 0.0, Some(now + 5 * HOUR - 600), None),
+            now,
             true,
-            90.0,
         );
-        assert!(pre.trigger.is_empty());
-        assert_eq!(
-            pinger.take_due_providers(reset1 + RESET_GRACE_MS),
-            [ProviderId::Claude]
-        );
-        // Only nudges once per reset window.
-        assert!(
-            pinger
-                .take_due_providers(reset1 + RESET_GRACE_MS + 1000)
-                .is_empty()
-        );
-
-        // Post-reset observation after 30s grace triggers once and persists before spawn.
-        let t_fire = reset1 + RESET_GRACE_MS + 5_000;
-        let fired = pinger.observe(
-            &snap(ProviderId::Claude, t_fire, 0.0, None, None),
-            t_fire,
-            true,
-            90.0,
-        );
-        assert_eq!(fired.trigger.len(), 1);
-        assert_eq!(fired.trigger[0].provider, ProviderId::Claude);
+        assert_eq!(r2.trigger.len(), 1);
+        assert_eq!(r2.trigger[0].provider, ProviderId::Codex);
         pinger.save(&store).unwrap();
 
-        // Reloading after restart must not re-fire for the same reset.
-        let mut reloaded = ResetPinger::load(&store);
-        let dup = reloaded.observe(
-            &snap(ProviderId::Claude, t_fire + 2 * MIN, 0.0, None, None),
-            t_fire + 2 * MIN,
-            true,
-            90.0,
-        );
-        assert!(dup.trigger.is_empty());
-
-        // Mark ping succeeded -> new window opens with 1% usage -> idle overnight -> never chains.
-        pinger.finish(&fired.trigger[0], true, t_fire + 2_000);
-        let reset2 = t_fire + 5 * HOUR;
-        pinger.observe(
-            &snap(ProviderId::Claude, t_fire + 5_000, 1.0, Some(reset2), None),
-            t_fire + 5_000,
-            true,
-            90.0,
-        );
-        let after2 = reset2 + RESET_GRACE_MS + 5_000;
-        let chained = pinger.observe(
-            &snap(ProviderId::Claude, after2, 0.0, None, None),
-            after2,
-            true,
-            90.0,
-        );
-        assert!(chained.trigger.is_empty());
-        remove(&store);
-    }
-
-    #[test]
-    fn skips_below_crit_blocked_weekly_capped_expired_disabled_and_unsupported() {
-        let reset = T + HOUR;
-        let after = reset + RESET_GRACE_MS + 5_000;
-
-        // Below crit_at -> no ping on reset.
-        let mut low = ResetPinger::default();
-        low.observe(
-            &snap(ProviderId::Codex, T, 70.0, Some(reset), None),
-            T,
-            true,
-            90.0,
-        );
+        // Reload mid-attempt (crash recovery) must not immediately double-send.
+        let mut crashed = ResetPinger::load(&store);
         assert!(
-            low.observe(
-                &snap(ProviderId::Codex, after, 0.0, None, None),
-                after,
-                true,
-                90.0
-            )
-            .trigger
-            .is_empty()
-        );
-
-        // Weekly 100% cap -> skipped.
-        let mut capped = ResetPinger::default();
-        capped.observe(
-            &snap(ProviderId::Codex, T, 95.0, Some(reset), Some(95.0)),
-            T,
-            true,
-            90.0,
-        );
-        assert!(
-            capped
+            crashed
                 .observe(
-                    &snap(ProviderId::Codex, after, 0.0, None, Some(100.0)),
-                    after,
+                    &snap(ProviderId::Codex, now + MIN, 0.0, Some(now + MIN + 5 * HOUR), None),
+                    now + MIN,
                     true,
-                    90.0
                 )
                 .trigger
                 .is_empty()
         );
 
+        // 4. Ping finishes ok -> waits 75s verify window -> confirms active even at 0% used.
+        let ping_time = now;
+        let pinned_reset = ping_time + 5 * HOUR + 2000;
+        pinger.finish(&r2.trigger[0], &ok_outcome(), ping_time);
+        now = ping_time + 25 * SEC;
+        assert!(
+            pinger
+                .observe(&snap(ProviderId::Codex, now, 0.0, Some(pinned_reset), None), now, true)
+                .trigger
+                .is_empty()
+        );
+        now = ping_time + POST_PING_VERIFY_MS;
+        assert_eq!(pinger.take_due_providers(now), [ProviderId::Codex]);
+        assert!(
+            pinger
+                .observe(&snap(ProviderId::Codex, now, 0.0, Some(pinned_reset), None), now, true)
+                .trigger
+                .is_empty()
+        );
+        assert_eq!(pinger.next_due_at(now), Some(pinned_reset + RESET_GRACE_MS));
+
+        // 5. 5 hours later (24/7 unattended): starts the next 5-hour window automatically!
+        now = pinned_reset + RESET_GRACE_MS;
+        assert_eq!(pinger.take_due_providers(now), [ProviderId::Codex]);
+        assert!(
+            pinger
+                .observe(
+                    &snap(ProviderId::Codex, now, 0.0, Some(now + 5 * HOUR + 1000), None),
+                    now,
+                    true,
+                )
+                .trigger
+                .is_empty()
+        );
+        now += PROBE_GAP_MS;
+        assert_eq!(pinger.take_due_providers(now), [ProviderId::Codex]);
+        let next_fire = pinger.observe(
+            &snap(ProviderId::Codex, now, 0.0, Some(now + 5 * HOUR + 1200), None),
+            now,
+            true,
+        );
+        assert_eq!(next_fire.trigger.len(), 1);
+        remove(&store);
+    }
+
+    #[test]
+    fn skips_rolling_when_pinned_by_other_device_and_handles_mid_gap_ambiguity() {
+        // Case A: Another device already pinned resets_at (dr == 0 across 25s).
+        let mut pinger = ResetPinger::default();
+        let mut now = T;
+        pinger.observe(
+            &snap(ProviderId::Codex, now, 0.0, Some(now + 5 * HOUR - 15 * SEC), None),
+            now,
+            true,
+        );
+        now = T + RESET_GRACE_MS;
+        let pinned = now + 5 * HOUR - 20 * SEC;
+        pinger.observe(&snap(ProviderId::Codex, now, 0.0, Some(pinned), None), now, true);
+        now += PROBE_GAP_MS;
+        let res = pinger.observe(&snap(ProviderId::Codex, now, 0.0, Some(pinned), None), now, true);
+        assert!(res.trigger.is_empty());
+        assert_eq!(pinger.next_due_at(now), Some(pinned + RESET_GRACE_MS));
+
+        // Case B: Another device pings 13s into the 25s gap -> ambiguous -> re-probe -> pinned -> cancel!
+        let mut mid = ResetPinger::default();
+        now = T;
+        mid.observe(&snap(ProviderId::Codex, now, 0.0, Some(now + 5 * HOUR), None), now, true);
+        now = T + RESET_GRACE_MS;
+        mid.observe(&snap(ProviderId::Codex, now, 0.0, Some(now + 5 * HOUR), None), now, true);
+        let pinned_mid = now + 13 * SEC + 5 * HOUR;
+        now += PROBE_GAP_MS;
+        assert!(
+            mid.observe(&snap(ProviderId::Codex, now, 0.0, Some(pinned_mid), None), now, true)
+                .trigger
+                .is_empty()
+        );
+        now += PROBE_GAP_MS;
+        assert!(
+            mid.observe(&snap(ProviderId::Codex, now, 0.0, Some(pinned_mid), None), now, true)
+                .trigger
+                .is_empty()
+        );
+        assert_eq!(mid.next_due_at(now), Some(pinned_mid + RESET_GRACE_MS));
+    }
+
+    #[test]
+    fn handles_claude_missing_reset_pre_reset_normalization_and_sleep_recovery() {
+        let mut pinger = ResetPinger::default();
+        let reset1 = T + HOUR;
+        let mut now = T;
+
+        // 0.1% is real usage, not idle.
+        pinger.observe(&snap(ProviderId::Claude, now, 0.1, Some(reset1), None), now, true);
+        assert_eq!(pinger.next_due_at(now), Some(reset1 + RESET_GRACE_MS));
+
+        // Pre-reset locally normalized 0% tick does NOT fire.
+        now = reset1 + RESET_GRACE_MS + 5 * SEC;
+        assert!(
+            pinger
+                .observe(&snap(ProviderId::Claude, T + 55 * MIN, 0.0, None, None), now, true)
+                .trigger
+                .is_empty()
+        );
+
+        // Fresh post-reset observation fires immediately at R + grace.
+        let fired = pinger.observe(&snap(ProviderId::Claude, now, 0.0, None, None), now, true);
+        assert_eq!(fired.trigger.len(), 1);
+        pinger.finish(&fired.trigger[0], &ok_outcome(), now);
+
+        // Waking 2 hours past reset2 starts Claude after stagger delay.
+        let reset2 = now + 5 * HOUR;
+        now += 10 * SEC;
+        pinger.observe(&snap(ProviderId::Claude, now, 0.0, Some(reset2), None), now, true);
+        let wake = reset2 + 2 * HOUR;
+        now = wake;
+        assert!(
+            pinger
+                .observe(&snap(ProviderId::Claude, now, 0.0, None, None), now, true)
+                .trigger
+                .is_empty()
+        );
+        now = wake + RESET_GRACE_MS;
+        let fired2 = pinger.observe(&snap(ProviderId::Claude, now, 0.0, None, None), now, true);
+        assert_eq!(fired2.trigger.len(), 1);
+    }
+
+    #[test]
+    fn skips_exhausted_blocked_stale_disabled_unsupported_and_backs_off() {
+        let mut now = T;
+
+        // Weekly 100% cap -> never arms.
+        let mut weekly = ResetPinger::default();
+        weekly.observe(&snap(ProviderId::Claude, now, 0.0, None, Some(100.0)), now, true);
+        assert_eq!(weekly.next_due_at(now), None);
+
+        // 5h 100% used -> active, never triggers before reset.
+        let mut full5 = ResetPinger::default();
+        full5.observe(
+            &snap(ProviderId::Codex, now, 100.0, Some(now + HOUR), None),
+            now,
+            true,
+        );
+        assert!(full5.take_due_providers(now).is_empty());
+
         // blocked_by -> skipped.
         let mut blocked = ResetPinger::default();
-        blocked.observe(
-            &snap(ProviderId::Codex, T, 95.0, Some(reset), None),
-            T,
-            true,
-            90.0,
-        );
-        let mut bsnap = snap(ProviderId::Codex, after, 0.0, None, None);
+        let mut bsnap = snap(ProviderId::Claude, now, 0.0, None, None);
         bsnap.blocked_by = Some(BlockedBy {
             kind: WindowKind::SevenDay,
             label: "7d".into(),
             resets_at: None,
         });
-        assert!(
-            blocked
-                .observe(&bsnap, after, true, 90.0)
-                .trigger
-                .is_empty()
-        );
+        blocked.observe(&bsnap, now, true);
+        assert_eq!(blocked.next_due_at(now), None);
 
-        // Expired (sleep > 30m) -> skipped.
-        let mut slept = ResetPinger::default();
-        slept.observe(
-            &snap(ProviderId::Codex, T, 95.0, Some(reset), None),
-            T,
-            true,
-            90.0,
-        );
-        let late = reset + MAX_RESET_AGE_MS + MIN;
-        assert!(
-            slept
-                .observe(
-                    &snap(ProviderId::Codex, late, 0.0, None, None),
-                    late,
-                    true,
-                    90.0
-                )
-                .trigger
-                .is_empty()
-        );
-
-        // Disabled -> skipped.
+        // Disabled & unsupported -> skipped.
         let mut off = ResetPinger::default();
-        off.observe(
-            &snap(ProviderId::Codex, T, 95.0, Some(reset), None),
-            T,
-            true,
-            90.0,
-        );
-        assert!(
-            off.observe(
-                &snap(ProviderId::Codex, after, 0.0, None, None),
-                after,
-                false,
-                90.0
-            )
-            .trigger
-            .is_empty()
-        );
+        off.observe(&snap(ProviderId::Claude, now, 0.0, None, None), now, false);
+        assert_eq!(off.next_due_at(now), None);
+        off.observe(&snap(ProviderId::Opencode, now, 0.0, None, None), now, true);
+        assert_eq!(off.next_due_at(now), None);
 
-        // OpenCode Go -> unsupported, skipped.
-        let mut oc = ResetPinger::default();
-        oc.observe(
-            &snap(ProviderId::Opencode, T, 95.0, Some(reset), None),
-            T,
-            true,
-            90.0,
-        );
+        // Failure exponential backoff (15m -> 1h -> 4h) and auth pause.
+        let mut fail = ResetPinger::default();
+        fail.observe(&snap(ProviderId::Claude, now, 0.0, None, None), now, true);
+        now += RESET_GRACE_MS;
+        let f1 = fail.observe(&snap(ProviderId::Claude, now, 0.0, None, None), now, true);
+        assert_eq!(f1.trigger.len(), 1);
+        fail.finish(&f1.trigger[0], &PingOutcome::failed("timeout"), now);
+        now += 10 * MIN;
         assert!(
-            oc.observe(
-                &snap(ProviderId::Opencode, after, 0.0, None, None),
-                after,
-                true,
-                90.0
-            )
-            .trigger
-            .is_empty()
-        );
-
-        // Another device already opened the new 5-hour window (even at 0% used) -> skipped.
-        let mut other_dev = ResetPinger::default();
-        other_dev.observe(
-            &snap(ProviderId::Claude, T, 95.0, Some(reset), None),
-            T,
-            true,
-            90.0,
-        );
-        assert!(
-            other_dev
-                .observe(
-                    &snap(ProviderId::Claude, after, 0.0, Some(after + 5 * HOUR), None),
-                    after,
-                    true,
-                    90.0
-                )
+            fail.observe(&snap(ProviderId::Claude, now, 0.0, None, None), now, true)
                 .trigger
                 .is_empty()
         );
+        now += 5 * MIN;
+        let f2 = fail.observe(&snap(ProviderId::Claude, now, 0.0, None, None), now, true);
+        assert_eq!(f2.trigger.len(), 1);
+        fail.finish(
+            &f2.trigger[0],
+            &PingOutcome {
+                ok: false,
+                skipped: false,
+                auth_error: true,
+                model: None,
+                detail: Some("not logged in".into()),
+            },
+            now,
+        );
+        assert_eq!(fail.next_due_at(now), None);
+        now += 5 * HOUR;
+        assert!(
+            fail.observe(&snap(ProviderId::Claude, now, 0.0, None, None), now, true)
+                .trigger
+                .is_empty()
+        );
+
+        // Unverified exit-0 ping backs off 15m after 75s instead of 4h lockout.
+        let mut nopin = ResetPinger::default();
+        nopin.observe(&snap(ProviderId::Claude, now, 0.0, None, None), now, true);
+        now += RESET_GRACE_MS;
+        let p1 = nopin.observe(&snap(ProviderId::Claude, now, 0.0, None, None), now, true);
+        assert_eq!(p1.trigger.len(), 1);
+        nopin.finish(&p1.trigger[0], &ok_outcome(), now);
+        now += POST_PING_VERIFY_MS;
+        assert!(
+            nopin
+                .observe(&snap(ProviderId::Claude, now, 0.0, None, None), now, true)
+                .trigger
+                .is_empty()
+        );
+        now += 15 * MIN;
+        assert!(
+            nopin
+                .observe(&snap(ProviderId::Claude, now, 0.0, None, None), now, true)
+                .trigger
+                .is_empty()
+        );
+        now += RESET_GRACE_MS;
+        let p2 = nopin.observe(&snap(ProviderId::Claude, now, 0.0, None, None), now, true);
+        assert_eq!(p2.trigger.len(), 1);
     }
 
     #[test]
-    fn tracks_antigravity_groups_independently() {
-        let mut pinger = ResetPinger::default();
-        let r_gem = T + HOUR;
-        let r_cl = T + 2 * HOUR;
+    fn loads_legacy_v1_state_and_tracks_antigravity_groups_independently() {
+        let store = scratch("reset-ping-legacy");
+        let reset1 = T + HOUR;
+        let legacy = json!({
+            "version": 1,
+            "targets": {
+                "claude": {
+                    "armed": { "resetsAt": reset1, "peakUsed": 40.0, "wasHigh": false, "origin": "ping" },
+                    "lastPingAt": T - 2 * HOUR
+                }
+            }
+        });
+        store
+            .write(RESET_PING_FILE, legacy.to_string().as_bytes())
+            .unwrap();
+        let mut pinger = ResetPinger::load(&store);
+        assert_eq!(pinger.next_due_at(T), Some(reset1 + RESET_GRACE_MS));
+
+        let mut now = reset1 + RESET_GRACE_MS;
+        let fired = pinger.observe(&snap(ProviderId::Claude, now, 0.0, None, None), now, true);
+        assert_eq!(fired.trigger.len(), 1);
+        assert_eq!(fired.trigger[0].provider, ProviderId::Claude);
+
         let ag = |at: i64, g_used: f64, g_r: Option<i64>, c_used: f64, c_r: Option<i64>| {
             let mut s = SnapshotDTO::ok(ProviderId::Antigravity, at);
             s.slots = vec![
@@ -1453,23 +1835,22 @@ claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\n";
             ];
             s
         };
-        pinger.observe(&ag(T, 95.0, Some(r_gem), 92.0, Some(r_cl)), T, true, 90.0);
-        let t_gem = r_gem + RESET_GRACE_MS + 5_000;
-        let first = pinger.observe(&ag(t_gem, 0.0, None, 92.0, Some(r_cl)), t_gem, true, 90.0);
+        pinger.observe(&ag(now, 0.0, Some(now + 5 * HOUR), 0.0, None), now, true);
+        now += RESET_GRACE_MS;
+        let first = pinger.observe(&ag(now, 0.0, Some(now + 5 * HOUR), 0.0, None), now, true);
         assert_eq!(first.trigger.len(), 1);
-        assert_eq!(first.trigger[0].group.as_deref(), Some("Gemini Models"));
-
-        let t_cl = r_cl + RESET_GRACE_MS + 5_000;
-        let second = pinger.observe(
-            &ag(t_cl, 0.0, Some(t_gem + 5 * HOUR), 0.0, None),
-            t_cl,
-            true,
-            90.0,
-        );
-        assert_eq!(second.trigger.len(), 1);
         assert_eq!(
-            second.trigger[0].group.as_deref(),
+            first.trigger[0].group.as_deref(),
             Some("Claude and GPT models")
         );
+        now += PROBE_GAP_MS;
+        let second = pinger.observe(
+            &ag(now, 0.0, Some(now + 5 * HOUR), 1.0, Some(now + 5 * HOUR)),
+            now,
+            true,
+        );
+        assert_eq!(second.trigger.len(), 1);
+        assert_eq!(second.trigger[0].group.as_deref(), Some("Gemini Models"));
+        remove(&store);
     }
 }

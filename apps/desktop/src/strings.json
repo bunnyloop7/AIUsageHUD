@@ -203,8 +203,8 @@
     "settings.notifications.note": "위험 기준 도달과 리셋 복구는 설정과 관계없이 HUD 가장자리와 아이콘 배지에 표시합니다. HUD 줄을 클릭하거나 메뉴의 ‘경고 표시 지우기’로 해제합니다.",
     "settings.notifications.windows": "설치본과 포터블에서 Windows 알림을 시도하며 집중 지원(방해 금지)을 따릅니다. 알림이 차단됐거나 보낼 수 없으면 배지로만 알립니다.",
     "settings.notifications.macos": "처음 켤 때 macOS 알림 권한을 묻고 집중 모드를 따릅니다. 거부했거나 앱 번들이 아니거나 서명이 바뀌어 보낼 수 없으면 배지로만 알립니다.",
-    "settings.resetPing": "5시간 녹색 리셋 시 다음 창 자동 시작 (Claude Code · Codex · Antigravity)",
-    "settings.resetPing.note": "위험 기준에 도달했던 5시간 한도가 초기화되면 각 도구의 최경량 모델·최저 추론으로 1회 응답을 보내 다음 5시간 창을 바로 시작합니다. 구독 로그인만 사용하며(API 키 환경변수 제거), 주간 차단·절전 30분 초과·연쇄 전송은 건너뜁니다. Kiro와 OpenCode Go에는 적용하지 않습니다."
+    "settings.resetPing": "5시간 타이머 멈춤 시 자동 시작 (Claude Code · Codex · Antigravity)",
+    "settings.resetPing.note": "5시간 한도가 100% 남아 있고 타이머가 멈춰 있으면 각 도구의 최경량 모델·최저 추론으로 1회 전송해 5시간 타이머를 바로 시작합니다(우선순위: Stream Deck +1분 → macOS +2분30초 → Windows +4분). 구독 로그인만 사용하며(API 키 환경변수 제거), 주간·월간 100% 소진이나 계정 차단 시 건너뜁니다. Kiro와 OpenCode Go에는 적용하지 않습니다."
   },
   "en": {
     "start.noWebView": "The Microsoft Edge WebView2 Runtime was not found, so the app cannot start. Install it from https://developer.microsoft.com/microsoft-edge/webview2/ and open the app again.",
@@ -410,7 +410,7 @@
     "settings.notifications.note": "Reaching the danger level and resets always show on the HUD edge and the icon badge. Click the HUD row or use Clear alerts in the menu to dismiss them.",
     "settings.notifications.windows": "Installed and portable builds try Windows notifications and follow Focus assist (Do not disturb). If they are blocked or cannot be sent, only the badges show.",
     "settings.notifications.macos": "macOS asks for permission the first time you turn this on, and Focus is respected. If it is denied, the build is not an app bundle, or a new signature blocks sending, only the badges show.",
-    "settings.resetPing": "Start next 5-hour window on green reset (Claude Code, Codex, Antigravity)",
-    "settings.resetPing.note": "When a red-threshold 5-hour window resets, sends one minimal reply using each tool's lightest model and lowest reasoning effort so the next 5-hour window starts right away. Uses subscription sign-in only (API-key env vars stripped), skips weekly-capped accounts, sleep past 30 minutes, and never chains overnight. Not used for Kiro or OpenCode Go."
+    "settings.resetPing": "Auto-start idle 5-hour timer (Claude Code, Codex, Antigravity)",
+    "settings.resetPing.note": "Whenever a 5-hour window is at 100% remaining with its timer stopped, sends one minimal reply using each tool's lightest model and lowest reasoning effort so the 5-hour timer starts right away (priority: Stream Deck +1m, macOS +2m30s, Windows +4m). Uses subscription sign-in only (API-key env vars stripped) and skips weekly/monthly-capped or blocked accounts. Not used for Kiro or OpenCode Go."
   }
 }

@@ -8,8 +8,8 @@ use aiusage_core::pace::PACE_FILE;
 use aiusage_core::poll::SCAN_EVERY;
 use aiusage_core::providers::claude::STATUS_LINE_FILE;
 use aiusage_core::{
-    Alerts, Cache, HudConfig, Outcome, Pace, PingTarget, Poller, ProviderId, QueryOptions,
-    RESET_PING_FILE, ResetPinger, SnapshotDTO, Start, Store, UsageWindow, activity,
+    Alerts, Cache, HudConfig, Outcome, Pace, PingOutcome, PingTarget, Poller, ProviderId,
+    QueryOptions, RESET_PING_FILE, ResetPinger, SnapshotDTO, Start, Store, UsageWindow, activity,
     apply_recommendations, decorate, discover, format_summary, load_config, mark_resets,
     merge_snapshot, persist_locks, query, save_config, send_ping, shared_cache,
 };
@@ -720,18 +720,30 @@ impl Hub {
                 }
                 let mut inner = hub.lock();
                 let now = now_ms();
-                if inner.reset_pinger.finish(&run_target, outcome.ok, now) {
+                if inner.reset_pinger.finish(&run_target, &outcome, now) {
                     hub.save_reset_ping(&inner.reset_pinger);
                 }
+                drop(inner);
                 if outcome.ok && !hub.closed.load(Ordering::SeqCst) {
-                    inner.poller.nudge(run_target.provider, now);
+                    for _ in 0..15 {
+                        if hub.closed.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        thread::sleep(Duration::from_millis(200));
+                    }
+                    let mut inner = hub.lock();
+                    inner.poller.nudge(run_target.provider, now_ms());
                     hub.poke(inner);
                 }
             });
         if spawned.is_err() {
             self.running.fetch_sub(1, Ordering::SeqCst);
             let mut inner = self.lock();
-            inner.reset_pinger.finish(&target, false, now_ms());
+            inner.reset_pinger.finish(
+                &target,
+                &PingOutcome::failed("could not spawn reset-ping thread"),
+                now_ms(),
+            );
         }
     }
 
@@ -747,8 +759,13 @@ impl Hub {
             return;
         }
         let now = now_ms();
+        let mut ping_changed = false;
         for p in inner.providers() {
+            ping_changed |= inner.reset_pinger.clear_auth_block(p);
             inner.poller.refresh(p, now);
+        }
+        if ping_changed {
+            self.save_reset_ping(&inner.reset_pinger);
         }
         drop(inner);
         self.report_refresh(false);
@@ -757,6 +774,9 @@ impl Hub {
 
     pub fn retry(&self, provider: ProviderId) {
         let mut inner = self.lock();
+        if inner.reset_pinger.clear_auth_block(provider) {
+            self.save_reset_ping(&inner.reset_pinger);
+        }
         inner.poller.request(provider, true, now_ms());
         self.poke(inner);
     }
@@ -875,7 +895,7 @@ impl Hub {
             {
                 let res = inner
                     .reset_pinger
-                    .observe(&merged, now, reset_ping_enabled, crit_at);
+                    .observe(&merged, now, reset_ping_enabled);
                 if res.changed {
                     self.save_reset_ping(&inner.reset_pinger);
                 }
